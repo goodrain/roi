@@ -1,349 +1,388 @@
-# Rainbond Offline Installer (ROI)
+# Rainbond Offline Installer (ROI) v2.0
 
-Rainbond Offline Installer 是一个基于 Golang 和 Cobra 构建的命令行工具，为 Rainbond 集群提供**在线**和**离线**两种部署模式。
-
-## 功能特性
-
-- 🚀 **双模部署**: 支持在线和离线两种安装模式
-- 🐳 **容器化**: 工具及所有依赖打包为容器镜像
-- 🔧 **自动化**: 一键式部署，减少手动操作
-- 📋 **环境检测**: 全面的系统环境检测和验证
-- 🛠️ **组件管理**: 自动安装 RKE2、Rainbond 等组件
-
-## 支持的组件
-
-- **操作系统**: Ubuntu, CentOS, RHEL, Rocky Linux, openEuler
-- **容器运行时**: Containerd (纯二进制安装)
-- **Kubernetes**: RKE2 (自动传输官方安装脚本)
-- **存储**: LVM 分区管理
-- **应用平台**: Rainbond
-
-## 快速开始
-
-### 前置要求
-
-**目标服务器：**
-- Linux x86_64 系统 (Ubuntu, CentOS, RHEL, Rocky Linux, openEuler)
-- 最少 4GB 内存
-- 最少 2 核 CPU
-- 50GB+ 可用磁盘空间
-- Root 权限
-
-**运行 ROI 的本地机器：**
-- 任意操作系统 (Linux, macOS, Windows)
-- SSH 客户端
-- 配置好的 SSH 密钥或 sshpass (用于密码认证)
-
-### SSH 配置
-
-**推荐使用 SSH 密钥认证：**
-
-```bash
-# 生成 SSH 密钥对
-ssh-keygen -t rsa -b 4096
-
-# 将公钥复制到目标服务器
-ssh-copy-id root@192.168.1.10
-ssh-copy-id root@192.168.1.11
-ssh-copy-id root@192.168.1.12
-
-# 测试连接
-ssh root@192.168.1.10 'echo "Connection successful"'
+```
+ ██████╗  █████╗ ██╗███╗   ██╗██████╗  ██████╗ ███╗   ██╗██████╗
+ ██╔══██╗██╔══██╗██║████╗  ██║██╔══██╗██╔═══██╗████╗  ██║██╔══██╗
+ ██████╔╝███████║██║██╔██╗ ██║██████╔╝██║   ██║██╔██╗ ██║██║  ██║
+ ██╔══██╗██╔══██║██║██║╚██╗██║██╔══██╗██║   ██║██║╚██╗██║██║  ██║
+ ██║  ██║██║  ██║██║██║ ╚████║██████╔╝╚██████╔╝██║ ╚████║██████╔╝
+ ╚═╝  ╚═╝╚═╝  ╚═╝╚═╝╚═╝  ╚═══╝╚═════╝  ╚═════╝ ╚═╝  ╚═══╝╚═════╝
 ```
 
-**如果使用密码认证：**
+> 🚀 一键部署生产级 Rainbond 云原生应用平台
+
+ROI v2.0 是一个强大的命令行工具，用于在离线环境中自动化部署 Rainbond 及其依赖组件（Kubernetes、MySQL、Harbor 等）。
+
+[![Go Version](https://img.shields.io/badge/Go-1.21+-00ADD8?style=flat&logo=go)](https://golang.org/)
+[![License](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](LICENSE)
+[![Release](https://img.shields.io/badge/Release-v2.0.0-green.svg)](https://github.com/rainbond/rainbond-offline-installer/releases)
+
+## ✨ 特性
+
+- **🎯 一键部署**: 单个命令完成从零到 Rainbond 的完整部署
+- **🔍 生产环境检查**: 自动检测硬件、磁盘 I/O、网络质量
+- **🎭 双模式支持**: 单机开发模式和多节点生产模式
+- **🔧 灵活配置**: YAML 声明式配置，支持高度自定义
+- **📦 组件化安装**: RKE2、MySQL、Harbor、NFS 等可选组件
+- **🛡️ 生产级部署**: LVM 存储、MySQL 主从、Harbor 镜像仓库
+- **📊 详细报告**: 生成 JSON 格式的环境检查报告
+- **🔄 智能恢复**: 支持断点续传和故障恢复
+
+## 📋 系统要求
+
+### 最小要求 (单机开发模式)
+
+- **CPU**: 2 核
+- **内存**: 4 GB
+- **磁盘**: 50 GB
+- **操作系统**: CentOS 7.9+, Ubuntu 20.04+, Debian 10+
+- **网络**: 单机模式不需要
+
+### 生产环境要求
+
+- **CPU**: 4 核 (每节点)
+- **内存**: 8 GB (每节点)
+- **磁盘**: 100 GB (每节点)
+- **操作系统**: CentOS 7.9+, Ubuntu 20.04+
+- **网络**:
+  - 延迟 < 10ms (节点间)
+  - 带宽 > 100 Mbps
+  - 丢包率 < 1%
+- **磁盘 I/O**:
+  - 顺序读 > 100 MB/s
+  - 顺序写 > 50 MB/s
+  - 随机读 > 500 IOPS
+  - 随机写 > 300 IOPS
+
+## 🚀 快速开始
+
+### 1. 编译 ROI
 
 ```bash
-# macOS 安装 sshpass
-brew install hudochenkov/sshpass/sshpass
+# 编译项目
+go build -o roi main.go
 
-# Ubuntu/Debian 安装 sshpass
-sudo apt-get install sshpass
+# 或安装到系统路径
+go build -o /usr/local/bin/roi main.go
 
-# CentOS/RHEL 安装 sshpass
-sudo yum install sshpass
+# 验证安装
+roi --version
 ```
 
-### 使用 Docker 运行 (推荐)
+### 2. 单机模式 (开发/测试)
+
+最简单的部署方式，无需配置文件，无需密码：
 
 ```bash
-# 拉取镜像
-docker pull rainbond-installer:latest
-
-# 准备配置文件
-cp examples/config.yaml ./config.yaml
-# 编辑配置文件...
-
-# 运行安装
-docker run -it --rm --privileged \
-  -v /:/host \
-  -v /var/run/docker.sock:/var/run/docker.sock \
-  -v $(pwd)/config.yaml:/config.yaml \
-  rainbond-installer:latest install --config /config.yaml
+# 一键安装,自动安装到本地机器
+roi up --single
 ```
 
-### 二进制安装
+**说明**:
+- 自动部署 RKE2 单节点 Kubernetes 集群
+- 自动安装 Rainbond 平台
+- 使用内置 MySQL 和镜像仓库
+- 无需 SSH 密码(使用 localhost)
+- 约 15-20 分钟完成
+
+访问控制台: http://localhost:7070
+
+### 3. 集群模式 (生产环境)
+
+#### 3.1 准备配置文件
 
 ```bash
-# 下载并安装
-wget https://github.com/rainbond/rainbond-offline-installer/releases/latest/download/roi-linux-amd64
-chmod +x roi-linux-amd64
-sudo mv roi-linux-amd64 /usr/local/bin/roi
-
-# 运行安装
-roi install --config config.yaml
+# 复制示例配置
+cp examples/cluster.yaml ./cluster.yaml
 ```
 
-## 配置文件
-
-创建 `config.yaml` 配置文件：
+#### 3.2 编辑配置文件
 
 ```yaml
+# 节点配置
 hosts:
-  # 第一个节点：etcd节点（必须包含etcd，专用etcd存储）
-  - ip: 192.168.1.10
+  - name: master1
+    address: 192.168.1.10
     user: root
-    ssh_key: ~/.ssh/id_rsa
-    role: etcd  # 专用etcd节点
-    lvm_config:
-      vg_name: vg_rainbond
-      pv_devices: ["/dev/sdb", "/dev/sdc"]
-      lvs:
-        - lv_name: lv_rke2
-          size: 100G
-          mount_point: /var/lib/rancher/rke2
+    password: "your-password"  # 修改为实际密码
 
-  # 第二个节点：master节点（专用control-plane）
-  - ip: 192.168.1.11
-    user: root  
-    ssh_key: ~/.ssh/id_rsa
-    role: master  # 专用control-plane节点
-    lvm_config:
-      vg_name: vg_rainbond
-      pv_devices: ["/dev/sdb"]
-      lvs:
-        - lv_name: lv_rke2
-          size: 50G
-          mount_point: /var/lib/rancher/rke2
-
-  # 第三个节点：worker节点（运行业务负载）
-  - ip: 192.168.1.12
+  - name: worker1
+    address: 192.168.1.11
     user: root
-    ssh_key: ~/.ssh/id_rsa  
-    role: worker  # 工作节点
-    lvm_config:
-      vg_name: vg_rainbond
-      pv_devices: ["/dev/sdb"]
-      lvs:
-        - lv_name: lv_rke2
-          size: 50G
-          mount_point: /var/lib/rancher/rke2
+    password: "your-password"
 
-rainbond:
-  version: "5.17.0"
-  namespace: "rbd-system"
-```
+  - name: worker2
+    address: 192.168.1.12
+    user: root
+    password: "your-password"
 
-### RKE2 节点角色说明
+  # 角色分配
+  roleGroups:
+    etcd: [master1]
+    master: [master1]
+    worker: [worker1, worker2]
 
-**单角色配置：**
-- **etcd**: 专用 etcd 存储节点（禁用 control-plane）
-- **master**: 专用 control-plane 节点（禁用 etcd）
-- **worker**: 工作节点（运行业务负载）
+  # Kubernetes 配置
+  kubernetes:
+    type: rke2
+    version: v1.28.8+rke2r1
 
-**多角色配置：**
-支持逗号分隔的多角色配置，如：
-- **master,etcd**: 混合节点（同时运行 etcd 和 control-plane）
-- **master,etcd,worker**: 全功能节点（适合小型集群）
+  # 存储配置
+  storage:
+    lvm:
+      enabled: true
+      configs:
+        worker1:
+          devices: [/dev/sdb]
+          vgName: vg-data
+          lvs:
+            - name: lv-docker
+              size: 100G
+              mountPath: /var/lib/docker
+            - name: lv-rainbond
+              size: 200G
+              mountPath: /opt/rainbond
 
-**配置示例：**
-```yaml
-hosts:
-  - ip: 192.168.1.10
-    role: master,etcd     # 混合节点
-  - ip: 192.168.1.11  
-    role: worker          # 纯工作节点
-  - ip: 192.168.1.12
-    role: master,etcd,worker  # 全功能节点
-```
+    nfs:
+      enabled: true
+      sharePath: /share/kubernetes
+      storageClass:
+        name: nfs-storage
+        isDefault: true
 
-## 命令参考
-
-### 配置预览
-
-```bash
-roi preview --config config.yaml
-```
-
-预览将要生成的配置文件和安装步骤，无需实际连接服务器，帮助您在真实安装前验证配置是否符合预期。
-
-### 环境检测
-
-```bash
-roi check --config config.yaml
-```
-
-检查系统环境、硬件要求、网络连接等。
-
-### 系统初始化
-
-```bash
-roi init --config config.yaml
-```
-
-初始化系统环境，包括：
-- 禁用 SWAP
-- 配置防火墙
-- 设置内核参数
-- 创建 LVM 分区
-- 安装 Docker
-
-### RKE2 Kubernetes 集群安装
-
-```bash
-roi install --rke2 --config config.yaml
-```
-
-安装和配置 RKE2 Kubernetes 集群，支持三种节点角色：
-- **etcd**: 专用 etcd 节点（第一个节点必须包含 etcd）
-- **master**: 专用 control-plane 节点（apiserver、controller-manager、scheduler）
-- **worker**: 工作节点（运行业务负载）
-
-特性：
-- 自动传输 RKE2 安装脚本到目标服务器
-- 根据节点角色生成专用配置
-- 禁用默认 Ingress（避免与 Rainbond 冲突）
-- 配置中国镜像源加速
-
-### 完整安装
-
-```bash
-roi install --config config.yaml
-```
-
-执行完整的 Rainbond 集群安装，包括：
-- 系统环境检测
-- LVM 分区配置
-- RKE2 Kubernetes 集群部署
-- 系统优化配置
-- Rainbond 平台安装
-
-## 安装模式
-
-### 在线模式
-
-在线模式下，工具会从互联网下载所需的组件和镜像：
-
-```yaml
-general:
-  installation_mode: online
+  # 镜像仓库配置
   registry:
-    address: registry.example.com
-    username: user
-    password: pass
+    harbor:
+      enabled: true
+
+  # 数据库配置
+  database:
+    mysql:
+      enabled: true
+      masterPassword: "YourSecurePassword123"
+      replicationPassword: "ReplSecurePass456"
+
+  # Rainbond 配置
+  rainbond:
+    version: v5.17.0
+    namespace: rbd-system
 ```
 
-### 离线模式
-
-离线模式下，工具使用预打包的资源和内置镜像仓库：
-
-```yaml
-general:
-  installation_mode: offline
-  offline_registry:
-    port: 5000
-```
-
-## 开发指南
-
-### 构建项目
+#### 3.3 验证配置
 
 ```bash
-# 构建二进制
-make build
-
-# 构建 Docker 镜像
-make docker-build
-
-# 运行测试
-make test
-
-# 代码检查
-make lint
+roi check config --config cluster.yaml
 ```
 
-### 准备离线资源
+#### 3.4 执行部署
 
 ```bash
-# 创建资源目录
-make prepare-offline
+# 自动识别当前目录的 cluster.yaml
+roi up
 
-# 手动下载资源到 resources/ 目录
-# - RKE2 二进制和镜像
-# - Helm 二进制
-# - Rainbond Charts 和镜像
-# - MySQL 镜像
+# 或指定配置文件
+roi up -f production.yaml
 ```
 
-### 项目结构
-
+**安装流程**:
 ```
-├── cmd/                    # 命令行入口
-│   ├── main.go
-│   └── roi/               # CLI 命令实现
-├── pkg/                   # 公共包
-│   ├── config/           # 配置管理
-│   ├── installer/        # 组件安装器
-│   └── resource/         # 资源管理
-├── internal/             # 内部包
-│   ├── check/           # 环境检测
-│   ├── init/            # 系统初始化
-│   └── install/         # 安装协调器
-├── examples/            # 配置示例
-├── resources/           # 离线资源（需手动准备）
-├── Dockerfile
-├── docker-compose.yml
-└── Makefile
+[1/9] check              → SSH 连接测试
+[2/9] production-check   → 生产环境检查
+[3/9] lvm                → LVM 存储配置
+[4/9] optimize           → 系统优化
+[5/9] rke2               → Kubernetes 集群安装
+[6/9] nfs                → NFS 存储配置
+[7/9] mysql              → MySQL 主从集群部署
+[8/9] harbor             → Harbor 镜像仓库安装
+[9/9] rainbond           → Rainbond 平台部署
 ```
 
-## 故障排除
+约 30-40 分钟完成全部安装。
+
+### 4. 阶段化执行(高级)
+
+ROI 支持单独执行任意安装阶段：
+
+```bash
+# 只执行环境检查
+roi up --check
+
+# 配置 LVM 和优化系统
+roi up --lvm --optimize
+
+# 只安装 RKE2
+roi up --rke2
+
+# 重新安装 Rainbond
+roi up --rainbond
+```
+
+可用阶段: `--check`, `--lvm`, `--optimize`, `--rke2`, `--nfs`, `--mysql`, `--harbor`, `--rainbond`
+
+## 📚 详细文档
+
+### 配置参考
+
+完整配置选项请参考：[配置参考手册](docs/configuration-reference.md)
+
+### 命令参考
+
+#### roi up - 安装集群
+
+```bash
+# 单机模式
+roi up --single
+
+# 集群模式(自动识别 cluster.yaml)
+roi up
+
+# 指定配置文件
+roi up -f production.yaml
+
+# 阶段化执行
+roi up --check
+roi up --lvm --optimize
+roi up --rke2 --rainbond
+```
+
+**主要Flags**:
+- `--single`: 单机安装模式(无需密码,无需配置)
+- `-f, --file`: 配置文件路径(默认 cluster.yaml)
+- `--skip-production-check`: 跳过生产环境检查
+- `--skip-optimize`: 跳过系统优化
+- `--k8s-version`: Kubernetes 版本(仅单机模式)
+- `--rainbond-version`: Rainbond 版本(仅单机模式)
+
+**阶段Flags**:
+- `--check`: 只执行环境检查
+- `--lvm`: 只执行 LVM 配置
+- `--optimize`: 只执行系统优化
+- `--rke2`: 只执行 RKE2 安装
+- `--nfs`: 只执行 NFS 配置
+- `--mysql`: 只执行 MySQL 安装
+- `--harbor`: 只执行 Harbor 安装
+- `--rainbond`: 只执行 Rainbond 安装
+
+#### roi check - 环境检查
+
+```bash
+# 验证配置文件
+roi check config --config cluster.yaml
+
+# 生产环境检查
+roi check production --config cluster.yaml
+```
+
+## 🔧 高级功能
+
+### 生产环境检查
+
+ROI 会自动检查生产环境是否满足要求：
+
+**硬件检查**: CPU、内存、磁盘、操作系统、SELinux/防火墙状态
+
+**磁盘 I/O 检查**: 顺序读写速度、随机 IOPS、延迟
+
+**网络检查**: 节点间延迟、带宽、丢包率
+
+检查结果保存在 `production-check-report.json`。
+
+如需跳过检查：
+```bash
+roi create cluster --config cluster.yaml --skip-production-check
+```
+
+### MySQL 主从集群
+
+启用 MySQL 后，ROI 会自动部署主从复制架构：
+
+- **Master**: 第 1 个 worker 节点（或第 1 个 master）
+- **Slave**: 第 2 个 worker 节点（或第 2 个 master）
+- **自动复制**: 数据自动同步到 Slave
+- **持久化**: hostPath 方式存储在 `/opt/rainbond/mysql`
+
+### Harbor 镜像仓库
+
+启用 Harbor 后，ROI 会通过 Helm 部署 Harbor：
+
+- **默认端口**: 30003 (HTTPS), 30002 (HTTP)
+- **默认账号**: admin
+- **默认密码**: 在配置中指定或自动生成
+
+## 📊 安装后验证
+
+### 检查 Kubernetes 集群
+
+```bash
+# 导出 kubeconfig
+export KUBECONFIG=./kubeconfig
+
+# 查看节点
+kubectl get nodes
+
+# 查看所有 Pod
+kubectl get pods -A
+
+# 查看 Rainbond 组件
+kubectl get pods -n rbd-system
+```
+
+### 访问 Rainbond 控制台
+
+```bash
+# 默认访问地址
+http://<gateway-node-ip>:7070
+```
+
+**默认账号**: admin
+
+## 🐛 故障排查
+
+详细的故障排查指南请参考：[TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md)
 
 ### 常见问题
 
-1. **权限错误**: 确保以 root 用户运行或使用 `sudo`
-2. **网络连接失败**: 检查防火墙设置和网络配置
-3. **磁盘空间不足**: 确保有足够的磁盘空间
-4. **Docker 守护进程未运行**: 启动 Docker 服务
+1. **SSH 连接失败**: 检查 SSH 连通性、防火墙、SSH 服务
+2. **生产环境检查失败**: 查看 `production-check-report.json` 或使用 `--skip-production-check`
+3. **RKE2 安装失败**: 检查 `journalctl -u rke2-server` 日志
+4. **MySQL 初始化失败**: 查看 MySQL Pod 日志和数据目录权限
+5. **Harbor 安装超时**: 检查 Pod 状态和 Helm release
 
-### 日志查看
+## 📖 更多文档
 
-```bash
-# 查看详细输出
-roi install --config config.yaml --verbose
+- [快速开始指南](docs/quick-start.md)
+- [生产环境部署指南](docs/production-checks-guide.md)
+- [故障排查指南](docs/TROUBLESHOOTING.md)
+- [Week 1-10 开发总结](docs/)
+- [v1 → v2 迁移指南](docs/v2-migration-guide.md)
 
-# 查看系统日志
-journalctl -u rke2-server
-journalctl -u docker
+## 🤝 贡献
 
-# 查看 Kubernetes 日志
-kubectl logs -n rbd-system <pod-name>
-```
+欢迎贡献代码、报告问题或提出建议！
 
-## 贡献指南
-
-1. Fork 本项目
-2. 创建特性分支 (`git checkout -b feature/amazing-feature`)
-3. 提交更改 (`git commit -m 'Add amazing feature'`)
-4. 推送到分支 (`git push origin feature/amazing-feature`)
+1. Fork 本仓库
+2. 创建特性分支 (`git checkout -b feature/AmazingFeature`)
+3. 提交更改 (`git commit -m 'Add some AmazingFeature'`)
+4. 推送到分支 (`git push origin feature/AmazingFeature`)
 5. 创建 Pull Request
 
-## 许可证
+## 📄 许可证
 
-本项目采用 [Apache 2.0](LICENSE) 许可证。
+本项目采用 Apache License 2.0 许可证。详见 [LICENSE](LICENSE) 文件。
 
-## 支持
+## 🙏 致谢
 
-- 📖 [文档](https://www.rainbond.com/docs/)
-- 💬 [社区论坛](https://t.goodrain.com/)
-- 🐛 [问题反馈](https://github.com/rainbond/rainbond-offline-installer/issues)
-- 📧 [邮件支持](mailto:support@goodrain.com)
+- [RKE2](https://docs.rke2.io/) - Kubernetes 发行版
+- [Harbor](https://goharbor.io/) - 镜像仓库
+- [Rainbond](https://www.rainbond.com/) - 云原生应用平台
+
+## 📞 支持
+
+- 📧 Email: support@goodrain.com
+- 💬 Slack: [Rainbond Community](https://slack.goodrain.com)
+- 📚 文档: https://www.rainbond.com/docs
+- 🐛 问题反馈: https://github.com/rainbond/rainbond-offline-installer/issues
+
+---
+
+**Made with ❤️ by Rainbond Team**

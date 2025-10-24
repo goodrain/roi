@@ -1,0 +1,224 @@
+# Production Rainbond Cluster Configuration
+# Full-featured production deployment with:
+# - Multi-node HA cluster
+# - LVM storage management
+# - NFS shared storage
+# - External Harbor registry
+# - External MySQL database
+# - Complete monitoring and logging
+
+# Host configuration
+hosts:
+  - name: master1
+    address: 192.168.1.10
+    internalAddress: 192.168.1.10
+    user: root
+    password: "your-password"
+    labels:
+      node-role: master
+
+  - name: master2
+    address: 192.168.1.11
+    internalAddress: 192.168.1.11
+    user: root
+    password: "your-password"
+    labels:
+      node-role: master
+
+  - name: master3
+    address: 192.168.1.12
+    internalAddress: 192.168.1.12
+    user: root
+    password: "your-password"
+    labels:
+      node-role: master
+
+  - name: worker1
+    address: 192.168.1.13
+    internalAddress: 192.168.1.13
+    user: root
+    password: "your-password"
+    labels:
+      node-role: worker
+
+  - name: worker2
+    address: 192.168.1.14
+    internalAddress: 192.168.1.14
+    user: root
+    password: "your-password"
+    labels:
+      node-role: worker
+
+# Role assignment
+roleGroups:
+  etcd:
+    - master1
+    - master2
+    - master3
+  master:
+    - master1
+    - master2
+    - master3
+  worker:
+    - worker1
+    - worker2
+  gateway:
+    - master1
+    - master2
+  chaos:
+    - worker1
+  nfs-server:
+    - master2  # Master2 as NFS server
+  registry:
+    - master1  # Master1 for Harbor
+
+# System configuration
+system:
+  timezone: "Asia/Shanghai"
+  ntpServers:
+    - ntp.aliyun.com
+    - time1.cloud.tencent.com
+  skipConfigureOS: false
+
+# Kubernetes configuration
+kubernetes:
+  version: v1.30.4+rke2r1
+  mirror: cn  # Mirror region: cn (China) or official (Global), default: cn
+  # Mirror URL: https://pkg.rainbond.com (for cn region)
+
+# Storage configuration
+storage:
+  # LVM configuration for all nodes
+  lvm:
+    enabled: true
+    configs:
+      master1:
+        devices:
+          - /dev/sdb
+        vgName: rainbond
+        lvs:
+          - name: containerd
+            size: 100G
+            mountPath: /var/lib/containerd
+          - name: rancher
+            size: 50G
+            mountPath: /var/lib/rancher
+      master2:
+        devices:
+          - /dev/sdb
+          - /dev/sdc
+        vgName: data
+        lvs:
+          - name: containerd
+            size: 100G
+            mountPath: /var/lib/containerd
+          - name: nfs
+            size: 500G
+            mountPath: /share/kubernetes
+      master3:
+        devices:
+          - /dev/sdb
+        vgName: rainbond
+        lvs:
+          - name: containerd
+            size: 100G
+            mountPath: /var/lib/containerd
+      worker1:
+        devices:
+          - /dev/sdb
+        vgName: rainbond
+        lvs:
+          - name: containerd
+            size: 200G
+            mountPath: /var/lib/containerd
+      worker2:
+        devices:
+          - /dev/sdb
+        vgName: rainbond
+        lvs:
+          - name: containerd
+            size: 200G
+            mountPath: /var/lib/containerd
+
+  # NFS configuration
+  nfs:
+    enabled: true
+    sharePath: /share/kubernetes
+    storageClass:
+      name: nfs-storage
+      isDefault: true
+      reclaimPolicy: Delete
+      archiveOnDelete: false
+
+# Registry configuration - Harbor via Helm
+registry:
+  harbor:
+    enabled: true
+    version: v2.11.0
+    helmChart:
+      version: 1.14.0
+      values:
+        expose:
+          type: nodePort
+          tls:
+            enabled: true
+            certSource: auto  # Auto-generate self-signed certificates
+          nodePort:
+            ports:
+              http: 30002
+              https: 30003
+        externalURL: https://harbor.example.com:30003
+        persistence:
+          enabled: true
+          persistentVolumeClaim:
+            registry:
+              storageClass: "nfs-storage"
+              size: 200Gi
+            database:
+              storageClass: "nfs-storage"
+              size: 10Gi
+            redis:
+              storageClass: "nfs-storage"
+              size: 10Gi
+            trivy:
+              storageClass: "nfs-storage"
+              size: 20Gi
+        harborAdminPassword: "Harbor12345"
+        trivy:
+          enabled: true
+        notary:
+          enabled: false
+        metrics:
+          enabled: true
+
+# Database configuration - MySQL with master-slave replication
+database:
+  mysql:
+    enabled: true
+    masterPassword: "RootPassword123!"
+    replicationPassword: "ReplPassword123!"
+    persistence:
+      enabled: true
+      storageClass: "nfs-storage"
+      size: 50Gi
+
+# Rainbond configuration
+rainbond:
+  version: v6.3.4-release
+  namespace: rbd-system
+  imageHub:
+    enable: true
+    domain: "harbor.example.com:30003"
+    namespace: "rainbond"
+    username: "admin"
+    password: "Harbor12345"
+  values:
+    # Additional Rainbond Helm chart values
+    operator:
+      resources:
+        limits:
+          cpu: 1000m
+          memory: 1Gi
+        requests:
+          cpu: 500m
+          memory: 512Mi

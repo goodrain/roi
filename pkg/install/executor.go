@@ -1,0 +1,449 @@
+package install
+
+import (
+	"fmt"
+	"strings"
+
+	"github.com/rainbond/rainbond-offline-installer/pkg/config/v1alpha1"
+	"github.com/rainbond/rainbond-offline-installer/pkg/logger"
+	"github.com/rainbond/rainbond-offline-installer/pkg/scope"
+	"github.com/rainbond/rainbond-offline-installer/pkg/service"
+)
+
+// Executor orchestrates the installation process
+type Executor struct {
+	clusterScope *scope.ClusterScope
+	mode         InstallMode
+	packageMode  PackageMode // online, offline, auto
+}
+
+// NewExecutor creates a new installation executor
+func NewExecutor(cluster *v1alpha1.Cluster, opts *InstallOptions) (*Executor, error) {
+	// Determine installation mode
+	mode := opts.Mode
+	if mode == ModeAuto {
+		mode = DetermineMode(cluster)
+	}
+
+	// Validate mode compatibility
+	if err := ValidateMode(mode, cluster); err != nil {
+		return nil, fmt.Errorf("mode validation failed: %w", err)
+	}
+
+	// Detect package mode (online/offline)
+	packageMode := DetectPackageMode(cluster)
+
+	// Validate package mode
+	if err := ValidatePackageMode(packageMode, cluster); err != nil {
+		return nil, fmt.Errorf("package mode validation failed: %w", err)
+	}
+
+	// Create cluster scope
+	clusterScope, err := scope.NewClusterScope(cluster, opts)
+	if err != nil {
+		return nil, fmt.Errorf("failed to create cluster scope: %w", err)
+	}
+
+	// Initialize managers
+	clusterScope.SSHManager = scope.NewSSHManager()
+	clusterScope.FileManager = scope.NewFileManager()
+
+	return &Executor{
+		clusterScope: clusterScope,
+		mode:         mode,
+		packageMode:  packageMode,
+	}, nil
+}
+
+// Execute runs the installation process
+func (e *Executor) Execute() error {
+	logger.Log.Info("🚀 Starting Rainbond Installation")
+	logger.Log.Info(strings.Repeat("=", 50))
+	logger.Log.Infof("Mode: %s", e.mode)
+	logger.Log.Infof("Package Mode: %s", e.packageMode)
+	logger.Log.Infof("Hosts: %d\n", len(e.clusterScope.Cluster.Hosts))
+
+	// Get required phases
+	phases := GetRequiredPhases(e.mode, e.clusterScope.Cluster)
+
+	// Execute each phase
+	for i, phase := range phases {
+		logger.Log.Phase(i+1, len(phases), phase)
+		logger.Log.Info(strings.Repeat("-", 50))
+
+		if err := e.executePhase(phase); err != nil {
+			logger.Log.Failure("Phase %s failed: %v", phase, err)
+			return fmt.Errorf("phase %s failed: %w", phase, err)
+		}
+
+		logger.Log.Success("Phase %s completed\n", phase)
+	}
+
+	logger.Log.Info("✅ Installation completed successfully!")
+	return nil
+}
+
+// ExecutePhase executes a single installation phase (public method for external use)
+func (e *Executor) ExecutePhase(phase string) error {
+	return e.executePhase(phase)
+}
+
+// executePhase executes a single installation phase
+func (e *Executor) executePhase(phase string) error {
+	switch phase {
+	case "check":
+		return e.phaseCheck()
+	case "lvm":
+		return e.phaseLVM()
+	case "optimize":
+		return e.phaseOptimize()
+	case "rke2":
+		return e.phaseRKE2()
+	case "nfs":
+		return e.phaseNFS()
+	case "mysql":
+		return e.phaseMySQL()
+	case "harbor":
+		return e.phaseHarbor()
+	case "rainbond":
+		return e.phaseRainbond()
+	default:
+		return fmt.Errorf("unknown phase: %s", phase)
+	}
+}
+
+// phaseCheck performs environment checks (basic or production based on mode)
+func (e *Executor) phaseCheck() error {
+	mode := e.clusterScope.Options.Mode
+
+	// Determine check level based on mode
+	if mode == ModeSingleNode {
+		// Single-node mode: only basic checks
+		logger.Log.Info("Performing basic environment checks (single-node mode)...")
+		return e.performBasicCheck()
+	}
+
+	// Production mode: run both basic and production checks
+	logger.Log.Info("Performing comprehensive environment checks (production mode)...")
+
+	// 1. Basic checks
+	if err := e.performBasicCheck(); err != nil {
+		return fmt.Errorf("basic checks failed: %w", err)
+	}
+
+	// 2. Production checks (unless explicitly skipped)
+	if !e.clusterScope.Options.SkipProductionCheck {
+		if err := e.performProductionCheck(); err != nil {
+			return fmt.Errorf("production checks failed: %w", err)
+		}
+	} else {
+		logger.Log.Warn("Skipping production checks (--skip-production-check)")
+	}
+
+	return nil
+}
+
+// performBasicCheck performs basic connectivity and SSH checks
+func (e *Executor) performBasicCheck() error {
+	logger.Log.Step("Running basic connectivity checks...")
+
+	// Connect to all hosts
+	for _, host := range e.clusterScope.Cluster.Hosts {
+		logger.Log.SubStep("Connecting to %s (%s)...", host.Name, host.Address)
+
+		conn, err := e.clusterScope.SSHManager.Connect(&host)
+		if err != nil {
+			logger.Log.Failure("Failed to connect to %s", host.Name)
+			return fmt.Errorf("failed to connect to %s: %w", host.Name, err)
+		}
+
+		// Test connection
+		if !conn.IsAlive() {
+			logger.Log.Failure("Connection to %s is not alive", host.Name)
+			return fmt.Errorf("connection to %s is not alive", host.Name)
+		}
+
+		logger.Log.SubStep("✓ %s connected successfully", host.Name)
+	}
+
+	logger.Log.Success("Basic checks passed")
+	return nil
+}
+
+// performProductionCheck performs comprehensive production environment checks
+func (e *Executor) performProductionCheck() error {
+	logger.Log.Step("Running production environment checks...")
+
+	// Create production check service
+	checkService := service.NewProductionCheckService(e.clusterScope)
+
+	// Run production checks
+	if err := checkService.Install(); err != nil {
+		return fmt.Errorf("production checks failed: %w", err)
+	}
+
+	logger.Log.Success("Production checks passed")
+	return nil
+}
+
+// phaseLVM configures LVM storage
+func (e *Executor) phaseLVM() error {
+	logger.Log.Info("Configuring LVM storage...")
+
+	cluster := e.clusterScope.Cluster
+	if !cluster.Storage.LVM.Enabled {
+		logger.Log.Step("LVM is disabled, skipping")
+		return nil
+	}
+
+	// Process each host with LVM configuration
+	for hostName, lvmConfig := range cluster.Storage.LVM.Configs {
+		host := cluster.FindHost(hostName)
+		if host == nil {
+			return fmt.Errorf("host %s not found", hostName)
+		}
+
+		logger.Log.Step("Configuring LVM on %s...", hostName)
+
+		// Create machine scope
+		machineScope, err := scope.NewMachineScope(e.clusterScope, host)
+		if err != nil {
+			return fmt.Errorf("failed to create machine scope: %w", err)
+		}
+
+		// Connect to host
+		conn, err := e.clusterScope.SSHManager.Connect(host)
+		if err != nil {
+			return fmt.Errorf("failed to connect to %s: %w", hostName, err)
+		}
+		machineScope.Connection = conn
+
+		// Create storage service
+		storageService := service.NewStorageService(machineScope)
+
+		// Configure LVM
+		if err := storageService.ConfigureLVM(); err != nil {
+			return fmt.Errorf("failed to configure LVM on %s: %w", hostName, err)
+		}
+
+		logger.Log.SubStep("VG: %s, LVs: %d", lvmConfig.VGName, len(lvmConfig.LVs))
+	}
+
+	return nil
+}
+
+// phaseOptimize performs system optimization
+func (e *Executor) phaseOptimize() error {
+	if e.clusterScope.Options.SkipSystemOptimization {
+		logger.Log.Warn("Skipping system optimization (--skip-optimize)")
+		return nil
+	}
+
+	logger.Log.Info("Performing system optimization...")
+
+	for _, host := range e.clusterScope.Cluster.Hosts {
+		logger.Log.Step("Optimizing %s...", host.Name)
+
+		// Create machine scope
+		machineScope, err := scope.NewMachineScope(e.clusterScope, &host)
+		if err != nil {
+			logger.Log.Failure("Failed to create machine scope for %s", host.Name)
+			return fmt.Errorf("failed to create machine scope: %w", err)
+		}
+
+		// Connect to host
+		conn, err := e.clusterScope.SSHManager.Connect(&host)
+		if err != nil {
+			logger.Log.Failure("Failed to connect to %s", host.Name)
+			return fmt.Errorf("failed to connect to %s: %w", host.Name, err)
+		}
+		machineScope.Connection = conn
+
+		// Create system service
+		systemService := service.NewSystemService(machineScope)
+
+		// Run optimization
+		if err := systemService.Install(); err != nil {
+			logger.Log.Failure("Failed to optimize %s", host.Name)
+			return fmt.Errorf("failed to optimize %s: %w", host.Name, err)
+		}
+
+		logger.Log.SubStep("Optimized %s successfully", host.Name)
+	}
+
+	return nil
+}
+
+// phaseRKE2 installs RKE2 Kubernetes
+func (e *Executor) phaseRKE2() error {
+	logger.Log.Info("Installing RKE2 Kubernetes...")
+
+	// RKE2 installation is cluster-wide, not per-machine
+	// So we use a different approach - call RKE2 installer directly with cluster config
+
+	// Get first master to create kubernetes service
+	firstMaster := e.clusterScope.Cluster.GetFirstMaster()
+	if firstMaster == nil {
+		return fmt.Errorf("no master node found for RKE2 installation")
+	}
+
+	// Create machine scope for first master
+	machineScope, err := scope.NewMachineScope(e.clusterScope, firstMaster)
+	if err != nil {
+		return fmt.Errorf("failed to create machine scope: %w", err)
+	}
+
+	// Connect to first master
+	conn, err := e.clusterScope.SSHManager.Connect(firstMaster)
+	if err != nil {
+		return fmt.Errorf("failed to connect to first master: %w", err)
+	}
+	machineScope.Connection = conn
+
+	// Create Kubernetes service
+	k8sService := service.NewKubernetesService(machineScope)
+
+	// Install RKE2 (this handles all nodes)
+	logger.Log.Step("Installing RKE2 cluster...")
+	if err := k8sService.InstallRKE2(); err != nil {
+		return fmt.Errorf("failed to install RKE2: %w", err)
+	}
+
+	logger.Log.Success("RKE2 cluster installed successfully")
+
+	return nil
+}
+
+// phaseNFS sets up NFS storage
+func (e *Executor) phaseNFS() error {
+	logger.Log.Info("Setting up NFS storage...")
+
+	cluster := e.clusterScope.Cluster
+	if !cluster.Storage.NFS.Enabled {
+		logger.Log.Step("NFS is disabled, skipping")
+		return nil
+	}
+
+	// Get NFS server host
+	nfsHost := cluster.GetNFSServerHost()
+	if nfsHost == nil {
+		return fmt.Errorf("NFS is enabled but no NFS server configured")
+	}
+
+	logger.Log.Step("Setting up NFS server on %s...", nfsHost.Name)
+
+	// Create machine scope for NFS server
+	machineScope, err := scope.NewMachineScope(e.clusterScope, nfsHost)
+	if err != nil {
+		return fmt.Errorf("failed to create machine scope: %w", err)
+	}
+
+	// Connect to NFS server
+	conn, err := e.clusterScope.SSHManager.Connect(nfsHost)
+	if err != nil {
+		return fmt.Errorf("failed to connect to NFS server: %w", err)
+	}
+	machineScope.Connection = conn
+
+	// Create storage service
+	storageService := service.NewStorageService(machineScope)
+
+	// Setup NFS server
+	if err := storageService.SetupNFSServer(); err != nil {
+		return fmt.Errorf("failed to setup NFS server: %w", err)
+	}
+
+	logger.Log.Success("NFS server configured")
+
+	// Install NFS provisioner in Kubernetes
+	// Connect to first master to install NFS provisioner
+	firstMaster := cluster.GetFirstMaster()
+	if firstMaster != nil {
+		masterScope, err := scope.NewMachineScope(e.clusterScope, firstMaster)
+		if err == nil {
+			masterConn, err := e.clusterScope.SSHManager.Connect(firstMaster)
+			if err == nil {
+				masterScope.Connection = masterConn
+				masterStorageService := service.NewStorageService(masterScope)
+
+				if err := masterStorageService.InstallNFSProvisioner(); err != nil {
+					logger.Log.Warnf("Failed to install NFS provisioner: %v", err)
+					// Don't fail the entire installation if provisioner fails
+				}
+			}
+		}
+	}
+
+	return nil
+}
+
+// phaseMySQL installs MySQL cluster
+func (e *Executor) phaseMySQL() error {
+	logger.Log.Info("Installing MySQL cluster...")
+
+	cluster := e.clusterScope.Cluster
+	if !cluster.Database.MySQL.Enabled {
+		logger.Log.Step("External MySQL is disabled, using Rainbond built-in")
+		return nil
+	}
+
+	// MySQL installation is cluster-wide operation
+	// Create component service with cluster scope
+	componentService := service.NewComponentService(e.clusterScope)
+
+	// Install MySQL
+	if err := componentService.InstallMySQL(); err != nil {
+		return fmt.Errorf("failed to install MySQL: %w", err)
+	}
+
+	logger.Log.Success("MySQL cluster installed successfully")
+
+	return nil
+}
+
+// phaseHarbor installs Harbor registry
+func (e *Executor) phaseHarbor() error {
+	logger.Log.Info("Installing Harbor registry...")
+
+	cluster := e.clusterScope.Cluster
+	if !cluster.Registry.Harbor.Enabled {
+		logger.Log.Step("Harbor is disabled, using Rainbond built-in")
+		return nil
+	}
+
+	// Create component service
+	componentService := service.NewComponentService(e.clusterScope)
+
+	// Install Harbor via Helm
+	if err := componentService.Install(); err != nil {
+		return fmt.Errorf("failed to install Harbor: %w", err)
+	}
+
+	return nil
+}
+
+// phaseRainbond installs Rainbond platform
+func (e *Executor) phaseRainbond() error {
+	logger.Log.Info("Installing Rainbond platform...")
+
+	// Rainbond installation is cluster-wide operation
+	// Create component service with cluster scope
+	componentService := service.NewComponentService(e.clusterScope)
+
+	// Install Rainbond
+	if err := componentService.InstallRainbond(); err != nil {
+		return fmt.Errorf("failed to install Rainbond: %w", err)
+	}
+
+	logger.Log.Success("Rainbond platform installed successfully")
+
+	return nil
+}
+
+// Cleanup cleans up resources
+func (e *Executor) Cleanup() error {
+	if e.clusterScope.SSHManager != nil {
+		return e.clusterScope.SSHManager.Close()
+	}
+	return nil
+}

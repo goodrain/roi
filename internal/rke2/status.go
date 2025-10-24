@@ -1,0 +1,270 @@
+package rke2
+
+import (
+	"fmt"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/rainbond/rainbond-offline-installer/pkg/logger"
+)
+
+// GetStatus gets RKE2 status from a host
+func GetStatus(conn Connection) (*ClusterStatus, error) {
+	status := &ClusterStatus{
+		Host: conn.GetHost(),
+		IP:   conn.GetHost(),
+	}
+
+	// Check if RKE2 is installed
+	version, _, err := conn.RunCommand("rke2 --version 2>/dev/null | head -1")
+	if err != nil {
+		status.Installed = false
+		status.Message = "RKE2 not installed"
+		return status, nil
+	}
+
+	status.Installed = true
+	status.Version = strings.TrimSpace(version)
+
+	// Check server service
+	serverStatus, _, _ := conn.RunCommand(fmt.Sprintf("systemctl is-active %s 2>/dev/null", RKE2ServerService))
+	if strings.TrimSpace(serverStatus) == "active" {
+		status.Role = "server"
+		status.Running = true
+
+		// Get nodes info
+		if nodesCount, nodesReady, err := getNodesInfo(conn); err == nil {
+			status.NodesCount = nodesCount
+			status.NodesReady = nodesReady
+		}
+	} else {
+		// Check agent service
+		agentStatus, _, _ := conn.RunCommand(fmt.Sprintf("systemctl is-active %s 2>/dev/null", RKE2AgentService))
+		if strings.TrimSpace(agentStatus) == "active" {
+			status.Role = "agent"
+			status.Running = true
+		} else {
+			status.Running = false
+			status.Message = "Service not running"
+		}
+	}
+
+	return status, nil
+}
+
+// getNodesInfo gets node count and ready count from kubectl
+func getNodesInfo(conn Connection) (int, int, error) {
+	kubectlCmd := fmt.Sprintf("%s/kubectl --kubeconfig %s get nodes --no-headers", RKE2BinDir, RKE2KubeconfigFile)
+	stdout, _, err := conn.RunCommand(kubectlCmd)
+	if err != nil {
+		return 0, 0, err
+	}
+
+	lines := strings.Split(strings.TrimSpace(stdout), "\n")
+	nodesCount := len(lines)
+	nodesReady := 0
+
+	for _, line := range lines {
+		if strings.Contains(line, "Ready") && !strings.Contains(line, "NotReady") {
+			nodesReady++
+		}
+	}
+
+	return nodesCount, nodesReady, nil
+}
+
+// IsServerRunning checks if RKE2 server is running
+func IsServerRunning(conn Connection) bool {
+	cmd := fmt.Sprintf("systemctl is-active %s 2>/dev/null", RKE2ServerService)
+	stdout, _, err := conn.RunCommand(cmd)
+	return err == nil && strings.TrimSpace(stdout) == "active"
+}
+
+// IsAgentRunning checks if RKE2 agent is running
+func IsAgentRunning(conn Connection) bool {
+	cmd := fmt.Sprintf("systemctl is-active %s 2>/dev/null", RKE2AgentService)
+	stdout, _, err := conn.RunCommand(cmd)
+	return err == nil && strings.TrimSpace(stdout) == "active"
+}
+
+// IsInstalled checks if RKE2 is installed
+func IsInstalled(conn Connection) bool {
+	_, _, err := conn.RunCommand("which rke2 2>/dev/null")
+	return err == nil
+}
+
+// GetVersion gets RKE2 version
+func GetVersion(conn Connection) (string, error) {
+	stdout, _, err := conn.RunCommand("rke2 --version 2>/dev/null | head -1")
+	if err != nil {
+		return "", fmt.Errorf("failed to get version: %w", err)
+	}
+	return strings.TrimSpace(stdout), nil
+}
+
+// WaitForNodes waits for a specific number of nodes to be ready
+func WaitForNodes(conn Connection, expectedCount int, timeout int) error {
+	logger.Log.Infof("[%s] Waiting for %d nodes to be ready...", conn.GetHost(), expectedCount)
+
+	interval := 10
+	attempts := timeout / interval
+
+	for i := 0; i < attempts; i++ {
+		nodesCount, nodesReady, err := getNodesInfo(conn)
+		if err == nil && nodesCount >= expectedCount && nodesReady >= expectedCount {
+			logger.Log.Infof("[%s] All %d nodes are ready", conn.GetHost(), expectedCount)
+			return nil
+		}
+
+		if err == nil {
+			logger.Log.Debugf("[%s] Nodes: %d/%d ready (%d/%d)", conn.GetHost(), nodesReady, expectedCount, nodesCount, expectedCount)
+		} else {
+			logger.Log.Debugf("[%s] Failed to get nodes info: %v", conn.GetHost(), err)
+		}
+
+		logger.Log.Debugf("[%s] Waiting for nodes... attempt %d/%d", conn.GetHost(), i+1, attempts)
+		time.Sleep(time.Duration(interval) * time.Second)
+	}
+
+	return fmt.Errorf("timeout waiting for nodes to be ready")
+}
+
+// PrintStatus prints cluster status in a readable format
+func PrintStatus(status *ClusterStatus) {
+	logger.Log.Infof("=== RKE2 Status for %s ===", status.Host)
+	logger.Log.Infof("  Installed: %v", status.Installed)
+
+	if status.Installed {
+		logger.Log.Infof("  Version: %s", status.Version)
+		logger.Log.Infof("  Role: %s", status.Role)
+		logger.Log.Infof("  Running: %v", status.Running)
+
+		if status.Role == "server" && status.NodesCount > 0 {
+			logger.Log.Infof("  Nodes: %d/%d ready", status.NodesReady, status.NodesCount)
+		}
+	}
+
+	if status.Message != "" {
+		logger.Log.Infof("  Message: %s", status.Message)
+	}
+
+	logger.Log.Infof("=========================")
+}
+
+// GetNodeName gets the node name from kubectl
+func GetNodeName(conn Connection, nodeIP string) (string, error) {
+	kubectlCmd := fmt.Sprintf("%s/kubectl --kubeconfig %s get nodes -o wide --no-headers",
+		RKE2BinDir, RKE2KubeconfigFile)
+	stdout, _, err := conn.RunCommand(kubectlCmd)
+	if err != nil {
+		return "", fmt.Errorf("failed to get nodes: %w", err)
+	}
+
+	lines := strings.Split(strings.TrimSpace(stdout), "\n")
+	for _, line := range lines {
+		fields := strings.Fields(line)
+		if len(fields) >= 6 && fields[5] == nodeIP {
+			return fields[0], nil
+		}
+	}
+
+	return "", fmt.Errorf("node with IP %s not found", nodeIP)
+}
+
+// LabelNode adds labels to a node
+func LabelNode(conn Connection, nodeName string, labels map[string]string) error {
+	for key, value := range labels {
+		cmd := fmt.Sprintf("%s/kubectl --kubeconfig %s label node %s %s=%s --overwrite",
+			RKE2BinDir, RKE2KubeconfigFile, nodeName, key, value)
+
+		if _, _, err := conn.RunCommand(cmd); err != nil {
+			return fmt.Errorf("failed to label node %s: %w", nodeName, err)
+		}
+
+		logger.Log.Debugf("[%s] Node %s labeled with %s=%s", conn.GetHost(), nodeName, key, value)
+	}
+
+	return nil
+}
+
+// TaintNode adds taints to a node
+func TaintNode(conn Connection, nodeName string, taints []string) error {
+	for _, taint := range taints {
+		cmd := fmt.Sprintf("%s/kubectl --kubeconfig %s taint node %s %s --overwrite",
+			RKE2BinDir, RKE2KubeconfigFile, nodeName, taint)
+
+		if _, _, err := conn.RunCommand(cmd); err != nil {
+			return fmt.Errorf("failed to taint node %s: %w", nodeName, err)
+		}
+
+		logger.Log.Debugf("[%s] Node %s tainted with %s", conn.GetHost(), nodeName, taint)
+	}
+
+	return nil
+}
+
+// CheckHealth performs basic health checks
+func CheckHealth(conn Connection) error {
+	checks := []struct {
+		name string
+		cmd  string
+	}{
+		{"RKE2 server service", fmt.Sprintf("systemctl is-active %s", RKE2ServerService)},
+		// Note: RKE2 uses embedded containerd, not a separate systemd service
+		{"API server", fmt.Sprintf("%s/kubectl --kubeconfig %s get --raw /healthz", RKE2BinDir, RKE2KubeconfigFile)},
+	}
+
+	for _, check := range checks {
+		logger.Log.Debugf("[%s] Checking %s...", conn.GetHost(), check.name)
+		if _, _, err := conn.RunCommand(check.cmd); err != nil {
+			return fmt.Errorf("%s check failed: %w", check.name, err)
+		}
+	}
+
+	logger.Log.Infof("[%s] All health checks passed", conn.GetHost())
+	return nil
+}
+
+// GetClusterInfo retrieves detailed cluster information
+func GetClusterInfo(conn Connection) (map[string]interface{}, error) {
+	info := make(map[string]interface{})
+
+	// Get RKE2 version
+	if version, err := GetVersion(conn); err == nil {
+		info["rke2_version"] = version
+	}
+
+	// Get Kubernetes version
+	kubectlCmd := fmt.Sprintf("%s/kubectl --kubeconfig %s version --short 2>/dev/null | grep Server",
+		RKE2BinDir, RKE2KubeconfigFile)
+	if stdout, _, err := conn.RunCommand(kubectlCmd); err == nil {
+		info["k8s_version"] = strings.TrimSpace(stdout)
+	}
+
+	// Get node count
+	if nodesCount, nodesReady, err := getNodesInfo(conn); err == nil {
+		info["nodes_total"] = nodesCount
+		info["nodes_ready"] = nodesReady
+	}
+
+	// Get pod count
+	podCmd := fmt.Sprintf("%s/kubectl --kubeconfig %s get pods --all-namespaces --no-headers 2>/dev/null | wc -l",
+		RKE2BinDir, RKE2KubeconfigFile)
+	if stdout, _, err := conn.RunCommand(podCmd); err == nil {
+		if count, err := strconv.Atoi(strings.TrimSpace(stdout)); err == nil {
+			info["pods_total"] = count
+		}
+	}
+
+	// Get running pods
+	runningCmd := fmt.Sprintf("%s/kubectl --kubeconfig %s get pods --all-namespaces --no-headers 2>/dev/null | grep Running | wc -l",
+		RKE2BinDir, RKE2KubeconfigFile)
+	if stdout, _, err := conn.RunCommand(runningCmd); err == nil {
+		if count, err := strconv.Atoi(strings.TrimSpace(stdout)); err == nil {
+			info["pods_running"] = count
+		}
+	}
+
+	return info, nil
+}

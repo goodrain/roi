@@ -90,7 +90,8 @@ docker run --rm -v "$(pwd)":/workspace -w /workspace -e GOPROXY=https://goproxy.
   sh -c "go mod tidy && go build -o roi cmd/main.go"
 
 }
-
+export TOS_ACCESS_KEY=AKLTYzE0ZDBlNjE5MDlhNDgxOWJmMmI0YWM2YzQ4NjRlOGY
+export TOS_SECRET_KEY=WXprNVlUSXhaV0ZtWkdReE5HUTFOamt6TURFeE5qWTNNbU5sTXpJNE1UWQ==
 upload_tos() {
   wget https://m645b3e1bb36e-mrap.mrap.accesspoint.tos-global.volces.com/linux/$ARCH/tosutil
   chmod +x tosutil

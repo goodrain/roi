@@ -1,0 +1,779 @@
+package rke2
+
+import (
+	"bufio"
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/rainbond/rainbond-offline-installer/pkg/logger"
+)
+
+// Installer manages RKE2 installation
+type Installer struct {
+	version        string
+	token          string
+	serverConfig   *ServerConfig
+	registryConfig *RegistryConfig
+	mirrorBaseURL  string
+}
+
+// NewInstaller creates a new RKE2 installer
+func NewInstaller(version, token string) *Installer {
+	return NewInstallerWithMirror(version, token, "")
+}
+
+// NewInstallerWithMirror creates a new RKE2 installer with custom mirror
+func NewInstallerWithMirror(version, token, mirrorBaseURL string) *Installer {
+	if version == "" {
+		version = RKE2DefaultVersion
+	}
+	if token == "" {
+		token = RKE2DefaultToken
+	}
+	if mirrorBaseURL == "" {
+		mirrorBaseURL = RKE2BinaryURLOfficial // Default to official
+	}
+
+	return &Installer{
+		version:        version,
+		token:          token,
+		serverConfig:   NewDefaultServerConfig(token),
+		registryConfig: NewDefaultRegistryConfig(), // Set default registry config for Rainbond
+		mirrorBaseURL:  mirrorBaseURL,
+	}
+}
+
+// SetServerConfig sets custom server configuration
+func (i *Installer) SetServerConfig(cfg *ServerConfig) {
+	i.serverConfig = cfg
+}
+
+// SetRegistryConfig sets private registry configuration
+func (i *Installer) SetRegistryConfig(cfg *RegistryConfig) {
+	i.registryConfig = cfg
+}
+
+// PrepareLocal downloads RKE2 offline artifacts to local directory
+func (i *Installer) PrepareLocal() error {
+	logger.Log.Info("Downloading RKE2 offline artifacts...")
+
+	// Create local artifacts directory
+	artifactsDir := fmt.Sprintf("/tmp/rke2-artifacts/%s", i.version)
+	if err := os.MkdirAll(artifactsDir, 0755); err != nil {
+		return fmt.Errorf("failed to create artifacts directory: %w", err)
+	}
+
+	// Determine architecture
+	arch := "amd64" // TODO: support arm64
+
+	// Build artifact URLs
+	versionEncoded := strings.ReplaceAll(i.version, "+", "%2B")
+	baseURL := i.mirrorBaseURL
+
+	// Step 1: Download sha256sum file first
+	checksumFileName := fmt.Sprintf("sha256sum-%s.txt", arch)
+	checksumURL := fmt.Sprintf("%s/%s/%s", baseURL, versionEncoded, checksumFileName)
+	checksumPath := filepath.Join(artifactsDir, checksumFileName)
+
+	// Always download checksum file (it's small and we need it to verify)
+	logger.Log.Infof("Downloading checksum file: %s", checksumFileName)
+	if err := downloadFile(checksumPath, checksumURL); err != nil {
+		return fmt.Errorf("failed to download checksum file: %w", err)
+	}
+
+	// Parse checksum file
+	checksums, err := parseChecksumFile(checksumPath)
+	if err != nil {
+		return fmt.Errorf("failed to parse checksum file: %w", err)
+	}
+
+	// Step 2: Download and verify artifacts
+	artifacts := []struct {
+		name string
+		url  string
+	}{
+		{
+			name: fmt.Sprintf("rke2.linux-%s.tar.gz", arch),
+			url:  fmt.Sprintf("%s/%s/rke2.linux-%s.tar.gz", baseURL, versionEncoded, arch),
+		},
+		{
+			name: fmt.Sprintf("rke2-images.linux-%s.tar.zst", arch),
+			url:  fmt.Sprintf("%s/%s/rke2-images.linux-%s.tar.zst", baseURL, versionEncoded, arch),
+		},
+	}
+
+	for _, artifact := range artifacts {
+		localPath := filepath.Join(artifactsDir, artifact.name)
+
+		// Check if file exists and verify checksum
+		if _, err := os.Stat(localPath); err == nil {
+			logger.Log.Infof("Artifact exists, verifying checksum: %s", artifact.name)
+			if verifyChecksum(localPath, checksums[artifact.name]) {
+				logger.Log.Infof("✓ Checksum verified: %s", artifact.name)
+				continue
+			} else {
+				logger.Log.Warnf("✗ Checksum mismatch, re-downloading: %s", artifact.name)
+				os.Remove(localPath)
+				os.Remove(localPath + ".tmp") // Remove partial download if exists
+			}
+		}
+
+		logger.Log.Infof("Downloading %s...", artifact.name)
+
+		if err := downloadFile(localPath, artifact.url); err != nil {
+			return fmt.Errorf("failed to download %s: %w", artifact.name, err)
+		}
+
+		// Verify checksum after download
+		logger.Log.Infof("Verifying checksum for %s...", artifact.name)
+		if !verifyChecksum(localPath, checksums[artifact.name]) {
+			os.Remove(localPath)
+			return fmt.Errorf("checksum verification failed for %s", artifact.name)
+		}
+		logger.Log.Infof("✓ Download and verification complete: %s", artifact.name)
+	}
+
+	// Step 3: Download install.sh script
+	installScriptURL := RKE2InstallScriptOfficial
+	if i.mirrorBaseURL == RKE2BinaryURLCN {
+		installScriptURL = RKE2InstallScriptCN
+	}
+
+	installScriptPath := filepath.Join(artifactsDir, "install.sh")
+	if _, err := os.Stat(installScriptPath); os.IsNotExist(err) {
+		logger.Log.Infof("Downloading install.sh from %s...", installScriptURL)
+		if err := downloadFile(installScriptPath, installScriptURL); err != nil {
+			return fmt.Errorf("failed to download install.sh: %w", err)
+		}
+		// Make it executable
+		os.Chmod(installScriptPath, 0755)
+		logger.Log.Info("Downloaded install.sh")
+	}
+
+	logger.Log.Infof("All RKE2 artifacts prepared in %s", artifactsDir)
+	return nil
+}
+
+// downloadFile downloads a file from URL to local path with progress bar and resume support
+func downloadFile(localPath, url string) error {
+	tmpPath := localPath + ".tmp"
+
+	// Check if partial download exists
+	var existingSize int64 = 0
+	if stat, err := os.Stat(tmpPath); err == nil {
+		existingSize = stat.Size()
+		logger.Log.Debugf("Found partial download: %d bytes", existingSize)
+	}
+
+	// Create HTTP request with Range header for resume
+	req, err := http.NewRequest("GET", url, nil)
+	if err != nil {
+		return err
+	}
+
+	if existingSize > 0 {
+		req.Header.Set("Range", fmt.Sprintf("bytes=%d-", existingSize))
+	}
+
+	// Execute request
+	client := &http.Client{
+		Timeout: 30 * time.Minute, // Long timeout for large files
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+
+	// Check status code
+	// 200 = full content, 206 = partial content (resume)
+	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusPartialContent {
+		return fmt.Errorf("HTTP %d: %s", resp.StatusCode, resp.Status)
+	}
+
+	// Get total size
+	totalSize := resp.ContentLength + existingSize
+	if resp.StatusCode == http.StatusOK {
+		totalSize = resp.ContentLength
+		existingSize = 0 // Full download, reset existing size
+	}
+
+	// Open file for writing (append if resume, create if new)
+	var out *os.File
+	if existingSize > 0 && resp.StatusCode == http.StatusPartialContent {
+		out, err = os.OpenFile(tmpPath, os.O_APPEND|os.O_WRONLY, 0644)
+		logger.Log.Debugf("Resuming download from %d bytes", existingSize)
+	} else {
+		out, err = os.Create(tmpPath)
+	}
+	if err != nil {
+		return err
+	}
+	defer out.Close()
+
+	// Create progress writer
+	downloaded := existingSize
+	lastPrint := time.Now()
+	startTime := time.Now()
+	lastDownloaded := downloaded
+	hasProgress := false // Track if we've printed progress
+
+	// Copy with progress tracking
+	buffer := make([]byte, 32*1024) // 32KB buffer
+	for {
+		n, err := resp.Body.Read(buffer)
+		if n > 0 {
+			_, writeErr := out.Write(buffer[:n])
+			if writeErr != nil {
+				// Clear progress line on error
+				if hasProgress {
+					logger.Log.ProgressDone()
+				}
+				return writeErr
+			}
+
+			downloaded += int64(n)
+
+			// Print progress every 500ms
+			now := time.Now()
+			if now.Sub(lastPrint) > 500*time.Millisecond {
+				percentage := float64(downloaded) / float64(totalSize) * 100
+				speed := float64(downloaded-lastDownloaded) / now.Sub(lastPrint).Seconds()
+				speedMB := speed / 1024 / 1024
+
+				// Estimate time remaining
+				if speed > 0 {
+					remaining := float64(totalSize-downloaded) / speed
+					logger.Log.Progress("  Downloading: %.1f%% | %.1f MB/s | ETA: %s",
+						percentage,
+						speedMB,
+						formatDuration(time.Duration(remaining)*time.Second))
+				} else {
+					logger.Log.Progress("  Downloading: %.1f%%", percentage)
+				}
+
+				hasProgress = true
+				lastPrint = now
+				lastDownloaded = downloaded
+			}
+		}
+
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			// Clear progress line on error
+			if hasProgress {
+				logger.Log.ProgressDone()
+			}
+			return err
+		}
+	}
+
+	// Complete progress line and print summary
+	if hasProgress {
+		logger.Log.ProgressDone()
+	}
+	elapsed := time.Since(startTime)
+	avgSpeed := float64(downloaded-existingSize) / elapsed.Seconds() / 1024 / 1024
+	logger.Log.Infof("  Completed: %.1f MB in %s (avg: %.1f MB/s)",
+		float64(totalSize)/1024/1024,
+		formatDuration(elapsed),
+		avgSpeed)
+
+	// Move temp file to final location
+	return os.Rename(tmpPath, localPath)
+}
+
+// formatDuration formats duration in human-readable format
+func formatDuration(d time.Duration) string {
+	if d < time.Minute {
+		return fmt.Sprintf("%ds", int(d.Seconds()))
+	} else if d < time.Hour {
+		return fmt.Sprintf("%dm%ds", int(d.Minutes()), int(d.Seconds())%60)
+	}
+	return fmt.Sprintf("%dh%dm", int(d.Hours()), int(d.Minutes())%60)
+}
+
+// parseChecksumFile parses sha256sum file and returns a map of filename -> checksum
+func parseChecksumFile(checksumPath string) (map[string]string, error) {
+	file, err := os.Open(checksumPath)
+	if err != nil {
+		return nil, err
+	}
+	defer file.Close()
+
+	checksums := make(map[string]string)
+	scanner := bufio.NewScanner(file)
+
+	for scanner.Scan() {
+		line := strings.TrimSpace(scanner.Text())
+		if line == "" {
+			continue
+		}
+
+		// Format: "checksum  filename" or "checksum filename"
+		parts := strings.Fields(line)
+		if len(parts) >= 2 {
+			checksum := parts[0]
+			filename := parts[1]
+			checksums[filename] = checksum
+		}
+	}
+
+	if err := scanner.Err(); err != nil {
+		return nil, err
+	}
+
+	return checksums, nil
+}
+
+// verifyChecksum verifies the SHA256 checksum of a file
+func verifyChecksum(filePath string, expectedChecksum string) bool {
+	if expectedChecksum == "" {
+		logger.Log.Warnf("No checksum found for %s, skipping verification", filepath.Base(filePath))
+		return true
+	}
+
+	file, err := os.Open(filePath)
+	if err != nil {
+		logger.Log.Errorf("Failed to open file for checksum: %v", err)
+		return false
+	}
+	defer file.Close()
+
+	hash := sha256.New()
+	if _, err := io.Copy(hash, file); err != nil {
+		logger.Log.Errorf("Failed to calculate checksum: %v", err)
+		return false
+	}
+
+	actualChecksum := hex.EncodeToString(hash.Sum(nil))
+	return actualChecksum == expectedChecksum
+}
+
+// isLocalHost checks if the given host address refers to the local machine
+func isLocalHost(host string) bool {
+	// Check common localhost addresses
+	if host == "127.0.0.1" || host == "localhost" || strings.HasPrefix(host, "localhost:") {
+		return true
+	}
+
+	// Check if host matches current system hostname
+	currentHostname, err := os.Hostname()
+	if err == nil && host == currentHostname {
+		return true
+	}
+
+	return false
+}
+
+// InstallServer installs RKE2 server on the given host using rke2-install.sh script
+func (i *Installer) InstallServer(conn Connection, isFirstServer bool) error {
+	logger.Log.Infof("[%s] Installing RKE2 server...", conn.GetHost())
+
+	// Check if RKE2 is already installed
+	if IsInstalled(conn) {
+		installedVersion, err := GetVersion(conn)
+		if err == nil && installedVersion != "" {
+			logger.Log.Infof("[%s] RKE2 is already installed (%s)", conn.GetHost(), installedVersion)
+
+			// Check if version matches
+			if !strings.Contains(installedVersion, i.version) {
+				return fmt.Errorf("RKE2 version mismatch: installed=%s, expected=%s. Please uninstall first using system tools",
+					installedVersion, i.version)
+			}
+
+			// Check if server service is already running
+			if IsServerRunning(conn) {
+				logger.Log.Infof("[%s] RKE2 server is already running, skipping installation", conn.GetHost())
+				return nil
+			}
+
+			logger.Log.Infof("[%s] RKE2 installed but server not running, will start service", conn.GetHost())
+		}
+	}
+
+	// Create directories
+	if err := i.createDirectories(conn); err != nil {
+		return err
+	}
+
+	// Generate and upload config BEFORE installation
+	if err := i.uploadServerConfig(conn, isFirstServer); err != nil {
+		return err
+	}
+
+	// Upload Rainbond-specific config (always required for Rainbond)
+	if err := i.uploadRainbondConfig(conn); err != nil {
+		return err
+	}
+
+	// Upload registry config (always required for Rainbond)
+	if err := i.uploadRegistryConfig(conn); err != nil {
+		return err
+	}
+
+	// Install RKE2 using official rke2-install.sh script
+	if err := i.installRKE2UsingScript(conn, "server"); err != nil {
+		return err
+	}
+
+	// Wait for ready
+	if isFirstServer {
+		if err := i.waitServerReady(conn); err != nil {
+			return err
+		}
+	}
+
+	logger.Log.Infof("[%s] RKE2 server installed successfully", conn.GetHost())
+	return nil
+}
+
+// InstallAgent installs RKE2 agent on the given host using rke2-install.sh script
+func (i *Installer) InstallAgent(conn Connection, serverURL string) error {
+	logger.Log.Infof("[%s] Installing RKE2 agent...", conn.GetHost())
+
+	// Check if RKE2 is already installed
+	if IsInstalled(conn) {
+		installedVersion, err := GetVersion(conn)
+		if err == nil && installedVersion != "" {
+			logger.Log.Infof("[%s] RKE2 is already installed (%s)", conn.GetHost(), installedVersion)
+
+			// Check if version matches
+			if !strings.Contains(installedVersion, i.version) {
+				return fmt.Errorf("RKE2 version mismatch: installed=%s, expected=%s. Please uninstall first using system tools",
+					installedVersion, i.version)
+			}
+
+			// Check if agent service is already running
+			if IsAgentRunning(conn) {
+				logger.Log.Infof("[%s] RKE2 agent is already running, skipping installation", conn.GetHost())
+				return nil
+			}
+
+			logger.Log.Infof("[%s] RKE2 installed but agent not running, will start service", conn.GetHost())
+		}
+	}
+
+	// Create directories
+	if err := i.createDirectories(conn); err != nil {
+		return err
+	}
+
+	// Generate and upload agent config BEFORE installation
+	if err := i.uploadAgentConfig(conn, serverURL); err != nil {
+		return err
+	}
+
+	// Upload Rainbond-specific config (always required for Rainbond)
+	if err := i.uploadRainbondConfig(conn); err != nil {
+		return err
+	}
+
+	// Upload registry config (always required for Rainbond)
+	if err := i.uploadRegistryConfig(conn); err != nil {
+		return err
+	}
+
+	// Install RKE2 using official rke2-install.sh script
+	if err := i.installRKE2UsingScript(conn, "agent"); err != nil {
+		return err
+	}
+
+	logger.Log.Infof("[%s] RKE2 agent installed successfully", conn.GetHost())
+	return nil
+}
+
+// createDirectories creates necessary directories on remote host
+func (i *Installer) createDirectories(conn Connection) error {
+	logger.Log.Debugf("[%s] Creating RKE2 directories...", conn.GetHost())
+
+	dirs := []string{
+		RKE2ConfigDir,
+		RKE2DataDir,
+		RKE2ManifestsDir,
+		"/etc/rancher/rke2/config.yaml.d",
+	}
+
+	for _, dir := range dirs {
+		cmd := fmt.Sprintf("mkdir -p %s", dir)
+		if _, _, err := conn.RunCommand(cmd); err != nil {
+			return fmt.Errorf("failed to create directory %s: %w", dir, err)
+		}
+	}
+
+	return nil
+}
+
+// installRKE2UsingScript installs RKE2 using offline artifacts and install.sh script
+// For localhost installations (single-node mode), it uses the local artifacts directly.
+// For remote hosts, it uploads artifacts via SSH before installation.
+func (i *Installer) installRKE2UsingScript(conn Connection, installType string) error {
+	logger.Log.Infof("[%s] Installing RKE2 %s using offline artifacts...", conn.GetHost(), installType)
+
+	// Local artifacts directory
+	localArtifactsDir := fmt.Sprintf("/tmp/rke2-artifacts/%s", i.version)
+
+	// Check if this is a localhost installation
+	host := conn.GetHost()
+	isLocalhost := isLocalHost(host)
+
+	var artifactPath string
+	if isLocalhost {
+		// For localhost, use the local artifacts directory directly without upload
+		logger.Log.Infof("[%s] Detected localhost installation, using local artifacts directly", host)
+		artifactPath = localArtifactsDir
+	} else {
+		// For remote hosts, upload artifacts via SSH
+		remoteArtifactsDir := "/tmp/rke2-artifacts"
+		artifactPath = remoteArtifactsDir
+
+		// Create remote artifacts directory
+		if _, _, err := conn.RunCommand(fmt.Sprintf("mkdir -p %s", remoteArtifactsDir)); err != nil {
+			return fmt.Errorf("failed to create remote artifacts directory: %w", err)
+		}
+
+		// Upload artifacts
+		arch := "amd64" // TODO: support arm64
+		artifacts := []string{
+			fmt.Sprintf("rke2.linux-%s.tar.gz", arch),
+			fmt.Sprintf("rke2-images.linux-%s.tar.zst", arch),
+			fmt.Sprintf("sha256sum-%s.txt", arch),
+			"install.sh",
+		}
+
+		for _, artifact := range artifacts {
+			localPath := filepath.Join(localArtifactsDir, artifact)
+			remotePath := filepath.Join(remoteArtifactsDir, artifact)
+
+			logger.Log.Infof("[%s] Uploading %s...", conn.GetHost(), artifact)
+			if err := conn.Upload(localPath, remotePath); err != nil {
+				return fmt.Errorf("failed to upload %s: %w", artifact, err)
+			}
+		}
+
+		// Make install.sh executable
+		if _, _, err := conn.RunCommand(fmt.Sprintf("chmod +x %s/install.sh", remoteArtifactsDir)); err != nil {
+			return fmt.Errorf("failed to chmod install.sh: %w", err)
+		}
+	}
+
+	// Run install.sh with INSTALL_RKE2_ARTIFACT_PATH
+	installCmd := fmt.Sprintf(
+		"INSTALL_RKE2_ARTIFACT_PATH=%s INSTALL_RKE2_TYPE='%s' sh %s/install.sh",
+		artifactPath,
+		installType,
+		artifactPath,
+	)
+
+	logger.Log.Infof("[%s] Running offline installation: %s", conn.GetHost(), installCmd)
+
+	stdout, stderr, err := conn.RunCommand(installCmd)
+	if err != nil {
+		logger.Log.Debugf("[%s] Install stdout: %s", conn.GetHost(), stdout)
+		logger.Log.Debugf("[%s] Install stderr: %s", conn.GetHost(), stderr)
+		return fmt.Errorf("failed to install RKE2 %s: %w", installType, err)
+	}
+
+	// Enable and start service
+	serviceName := RKE2ServerService
+	if installType == "agent" {
+		serviceName = RKE2AgentService
+	}
+
+	logger.Log.Infof("[%s] Starting %s service...", conn.GetHost(), serviceName)
+	startCmd := fmt.Sprintf("systemctl enable %s && systemctl start --no-block %s", serviceName, serviceName)
+	if _, _, err := conn.RunCommand(startCmd); err != nil {
+		return fmt.Errorf("failed to start %s service: %w", serviceName, err)
+	}
+
+	logger.Log.Infof("[%s] RKE2 %s installed and started", conn.GetHost(), installType)
+	return nil
+}
+
+// uploadServerConfig uploads server configuration
+func (i *Installer) uploadServerConfig(conn Connection, isFirstServer bool) error {
+	// Skip config file generation in minimal mode (single-node installation)
+	// RKE2 will use all default values
+	if i.serverConfig.MinimalMode {
+		logger.Log.Infof("[%s] Minimal mode: skipping config.yaml generation, using RKE2 defaults", conn.GetHost())
+		return nil
+	}
+
+	logger.Log.Debugf("[%s] Uploading server configuration...", conn.GetHost())
+
+	configContent, err := GenerateServerConfig(i.serverConfig)
+	if err != nil {
+		return fmt.Errorf("failed to generate config: %w", err)
+	}
+
+	// Write config to temporary file
+	tmpFile := "/tmp/rke2-server-config.yaml"
+	if err := conn.WriteFile(tmpFile, configContent, 0644); err != nil {
+		return fmt.Errorf("failed to write config file: %w", err)
+	}
+
+	// Move to final location
+	cmd := fmt.Sprintf("mv %s %s", tmpFile, RKE2ConfigFile)
+	if _, _, err := conn.RunCommand(cmd); err != nil {
+		return fmt.Errorf("failed to move config file: %w", err)
+	}
+
+	logger.Log.Debugf("[%s] Configuration uploaded", conn.GetHost())
+	return nil
+}
+
+// uploadAgentConfig uploads agent configuration
+func (i *Installer) uploadAgentConfig(conn Connection, serverURL string) error {
+	logger.Log.Debugf("[%s] Uploading agent configuration...", conn.GetHost())
+
+	agentConfig := NewDefaultAgentConfig(serverURL, i.token)
+	configContent, err := GenerateAgentConfig(agentConfig)
+	if err != nil {
+		return fmt.Errorf("failed to generate config: %w", err)
+	}
+
+	// Write config to temporary file
+	tmpFile := "/tmp/rke2-agent-config.yaml"
+	if err := conn.WriteFile(tmpFile, configContent, 0644); err != nil {
+		return fmt.Errorf("failed to write config file: %w", err)
+	}
+
+	// Move to final location
+	cmd := fmt.Sprintf("mv %s %s", tmpFile, RKE2ConfigFile)
+	if _, _, err := conn.RunCommand(cmd); err != nil {
+		return fmt.Errorf("failed to move config file: %w", err)
+	}
+
+	logger.Log.Debugf("[%s] Configuration uploaded", conn.GetHost())
+	return nil
+}
+
+// uploadRegistryConfig uploads private registry configuration
+func (i *Installer) uploadRegistryConfig(conn Connection) error {
+	logger.Log.Debugf("[%s] Uploading registry configuration...", conn.GetHost())
+
+	// Use default config if not set
+	registryConfig := i.registryConfig
+	if registryConfig == nil {
+		registryConfig = NewDefaultRegistryConfig()
+	}
+
+	configContent, err := GenerateRegistryConfig(registryConfig)
+	if err != nil {
+		return fmt.Errorf("failed to generate registry config: %w", err)
+	}
+
+	registryConfigFile := filepath.Join(RKE2ConfigDir, "registries.yaml")
+
+	// Write config to temporary file
+	tmpFile := "/tmp/rke2-registries.yaml"
+	if err := conn.WriteFile(tmpFile, configContent, 0644); err != nil {
+		return fmt.Errorf("failed to write registry config file: %w", err)
+	}
+
+	// Move to final location
+	cmd := fmt.Sprintf("mv %s %s", tmpFile, registryConfigFile)
+	if _, _, err := conn.RunCommand(cmd); err != nil {
+		return fmt.Errorf("failed to move registry config file: %w", err)
+	}
+
+	logger.Log.Infof("[%s] ✓ Registry configuration deployed: goodrain.me", conn.GetHost())
+	return nil
+}
+
+// uploadRainbondConfig uploads Rainbond-specific RKE2 configuration
+func (i *Installer) uploadRainbondConfig(conn Connection) error {
+	logger.Log.Debugf("[%s] Uploading Rainbond configuration...", conn.GetHost())
+
+	configContent, err := GenerateRainbondConfig()
+	if err != nil {
+		return fmt.Errorf("failed to generate rainbond config: %w", err)
+	}
+
+	// Write config to temporary file
+	tmpFile := "/tmp/rke2-00-rbd.yaml"
+	if err := conn.WriteFile(tmpFile, configContent, 0644); err != nil {
+		return fmt.Errorf("failed to write rainbond config file: %w", err)
+	}
+
+	// Move to final location
+	cmd := fmt.Sprintf("mv %s %s", tmpFile, RKE2RainbondConfigFile)
+	if _, _, err := conn.RunCommand(cmd); err != nil {
+		return fmt.Errorf("failed to move rainbond config file: %w", err)
+	}
+
+	logger.Log.Infof("[%s] ✓ Rainbond configuration deployed: disabled rke2-ingress-nginx", conn.GetHost())
+	return nil
+}
+
+// waitServerReady waits for RKE2 server to be ready
+func (i *Installer) waitServerReady(conn Connection) error {
+	logger.Log.Infof("[%s] Waiting for RKE2 server to be ready...", conn.GetHost())
+
+	timeout := RKE2ReadyTimeout
+	interval := 10 * time.Second
+	deadline := time.Now().Add(timeout)
+
+	for time.Now().Before(deadline) {
+		// Check if service is active
+		cmd := fmt.Sprintf("systemctl is-active %s", RKE2ServerService)
+		stdout, _, err := conn.RunCommand(cmd)
+		if err == nil && strings.TrimSpace(stdout) == "active" {
+			// Check if kubectl works
+			kubectlCmd := fmt.Sprintf("%s/kubectl --kubeconfig %s get nodes", RKE2BinDir, RKE2KubeconfigFile)
+			if _, _, err := conn.RunCommand(kubectlCmd); err == nil {
+				logger.Log.Infof("[%s] RKE2 server is ready", conn.GetHost())
+				return nil
+			}
+		}
+
+		logger.Log.Debugf("[%s] Server not ready yet, waiting...", conn.GetHost())
+		time.Sleep(interval)
+	}
+
+	return fmt.Errorf("timeout waiting for server to be ready")
+}
+
+// GetToken retrieves the join token from a server
+func (i *Installer) GetToken(conn Connection) (string, error) {
+	cmd := fmt.Sprintf("cat %s", RKE2TokenFile)
+	stdout, _, err := conn.RunCommand(cmd)
+	if err != nil {
+		return "", fmt.Errorf("failed to get token: %w", err)
+	}
+
+	token := strings.TrimSpace(stdout)
+	if token == "" {
+		return "", fmt.Errorf("token is empty")
+	}
+
+	return token, nil
+}
+
+// CopyKubeconfig copies kubeconfig to user's home directory
+func (i *Installer) CopyKubeconfig(conn Connection) error {
+	logger.Log.Debugf("[%s] Copying kubeconfig...", conn.GetHost())
+
+	commands := []string{
+		"mkdir -p ~/.kube",
+		fmt.Sprintf("cp %s ~/.kube/config", RKE2KubeconfigFile),
+		"chmod 600 ~/.kube/config",
+	}
+
+	for _, cmd := range commands {
+		if _, _, err := conn.RunCommand(cmd); err != nil {
+			return fmt.Errorf("failed to execute '%s': %w", cmd, err)
+		}
+	}
+
+	return nil
+}

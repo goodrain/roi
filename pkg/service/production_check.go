@@ -1,0 +1,213 @@
+package service
+
+import (
+	"fmt"
+
+	"github.com/rainbond/rainbond-offline-installer/internal/check/production"
+	"github.com/rainbond/rainbond-offline-installer/pkg/scope"
+)
+
+// ProductionCheckServiceImpl implements production environment checks
+type ProductionCheckServiceImpl struct {
+	clusterScope *scope.ClusterScope
+}
+
+// NewProductionCheckService creates a new production check service
+func NewProductionCheckService(clusterScope *scope.ClusterScope) Service {
+	return &ProductionCheckServiceImpl{
+		clusterScope: clusterScope,
+	}
+}
+
+// Name returns the service name
+func (s *ProductionCheckServiceImpl) Name() string {
+	return "ProductionCheckService"
+}
+
+// PreCheck performs pre-check validation
+func (s *ProductionCheckServiceImpl) PreCheck() error {
+	// Ensure all hosts are accessible
+	for _, host := range s.clusterScope.Cluster.Hosts {
+		conn, err := s.clusterScope.SSHManager.Connect(&host)
+		if err != nil {
+			return fmt.Errorf("failed to connect to %s: %w", host.Name, err)
+		}
+		if !conn.IsAlive() {
+			return fmt.Errorf("connection to %s is not alive", host.Name)
+		}
+	}
+	return nil
+}
+
+// Install runs production environment checks
+func (s *ProductionCheckServiceImpl) Install() error {
+	return s.RunProductionChecks()
+}
+
+// PostCheck is not needed for production checks
+func (s *ProductionCheckServiceImpl) PostCheck() error {
+	return nil
+}
+
+// RunProductionChecks performs comprehensive production environment checks
+func (s *ProductionCheckServiceImpl) RunProductionChecks() error {
+	fmt.Println("  - Running production environment checks...")
+
+	// Create SSH executors for all hosts
+	executors := make(map[string]production.SSHExecutor)
+	for _, host := range s.clusterScope.Cluster.Hosts {
+		conn, err := s.clusterScope.SSHManager.Connect(&host)
+		if err != nil {
+			return fmt.Errorf("failed to connect to %s: %w", host.Name, err)
+		}
+
+		// Create adapter for SSHExecutor interface
+		executors[host.Name] = &sshExecutorAdapter{
+			conn:     conn,
+			hostName: host.Name,
+		}
+	}
+
+	// Create production checker with adapter logger
+	logger := &productionCheckAdapterLogger{}
+	checker := production.NewProductionChecker(
+		s.clusterScope.Cluster,
+		executors,
+		logger,
+		nil, // progress interface (not implemented yet)
+		production.DefaultProductionThresholds(),
+	)
+
+	// Run checks
+	report, err := checker.RunChecks()
+	if err != nil {
+		return fmt.Errorf("production checks failed: %w", err)
+	}
+
+	// Display results
+	s.displayReport(report)
+
+	// Check if all checks passed
+	if !report.OverallPass {
+		if s.clusterScope.Options.SkipProductionCheck {
+			fmt.Println("\n    ⚠️  Production checks failed but continuing due to --skip-production-check")
+		} else {
+			return fmt.Errorf("production environment checks failed, use --skip-production-check to bypass")
+		}
+	} else {
+		fmt.Println("\n    ✓ All production checks passed")
+	}
+
+	// Save report to file
+	if err := checker.SaveReport(report, "./production-check-report.json"); err != nil {
+		fmt.Printf("    ⚠️  Failed to save report: %v\n", err)
+	} else {
+		fmt.Println("    ✓ Report saved to: ./production-check-report.json")
+	}
+
+	return nil
+}
+
+// displayReport displays the production check report
+func (s *ProductionCheckServiceImpl) displayReport(report *production.ProductionCheckReport) {
+	fmt.Println("\n    === Production Check Results ===")
+
+	// Hardware results
+	fmt.Println("\n    Hardware Checks:")
+	for nodeName, result := range report.HardwareResults {
+		status := "✓"
+		if !result.Pass {
+			status = "✗"
+		}
+		fmt.Printf("      %s %s: %d cores, %dGB RAM, %dGB disk\n",
+			status, nodeName, result.CPUCores, result.MemoryGB, result.DiskSpaceGB)
+
+		// Show warnings
+		for _, warning := range result.Warnings {
+			fmt.Printf("        ⚠️  %s\n", warning)
+		}
+
+		// Show errors
+		for _, errMsg := range result.Errors {
+			fmt.Printf("        ✗ %s\n", errMsg)
+		}
+	}
+
+	// Disk IO results
+	if len(report.DiskIOResults) > 0 {
+		fmt.Println("\n    Disk I/O Checks:")
+		for key, result := range report.DiskIOResults {
+			status := "✓"
+			if !result.Pass {
+				status = "✗"
+			}
+			fmt.Printf("      %s %s: Read %.0f MB/s, Write %.0f MB/s, %d/%d IOPS\n",
+				status, key, result.ReadMBps, result.WriteMBps, result.ReadIOPS, result.WriteIOPS)
+			if result.Message != "" {
+				fmt.Printf("        %s\n", result.Message)
+			}
+		}
+	}
+
+	// Network results
+	if len(report.NetworkResults) > 0 {
+		fmt.Println("\n    Network Checks:")
+		for _, result := range report.NetworkResults {
+			status := "✓"
+			if !result.Pass {
+				status = "✗"
+			}
+			fmt.Printf("      %s %s → %s: %.2fms latency, %.0f Mbps, %.2f%% loss\n",
+				status, result.SourceNode, result.TargetNode,
+				result.Latency, result.Bandwidth, result.PacketLoss)
+			if result.Message != "" {
+				fmt.Printf("        %s\n", result.Message)
+			}
+		}
+	}
+
+	fmt.Printf("\n    Duration: %v\n", report.Duration)
+}
+
+// sshExecutorAdapter adapts scope.SSHConnection to production.SSHExecutor interface
+type sshExecutorAdapter struct {
+	conn     scope.SSHConnection
+	hostName string
+}
+
+func (a *sshExecutorAdapter) ExecuteCommand(cmd string) (string, error) {
+	stdout, stderr, err := a.conn.RunCommand(cmd)
+	if err != nil {
+		return "", fmt.Errorf("command failed (stderr: %s): %w", stderr, err)
+	}
+	return stdout, nil
+}
+
+func (a *sshExecutorAdapter) CopyFile(localPath, remotePath string) error {
+	// Not implemented yet - production checks don't need file copy for now
+	return fmt.Errorf("CopyFile not implemented")
+}
+
+func (a *sshExecutorAdapter) CopyFileFrom(remotePath, localPath string) error {
+	// Not implemented yet - production checks don't need file copy for now
+	return fmt.Errorf("CopyFileFrom not implemented")
+}
+
+// productionCheckAdapterLogger adapts production check Logger interface to fmt.Println
+type productionCheckAdapterLogger struct{}
+
+func (l *productionCheckAdapterLogger) Debug(format string, v ...interface{}) {
+	// Skip debug logs for cleaner output
+}
+
+func (l *productionCheckAdapterLogger) Info(format string, v ...interface{}) {
+	fmt.Printf("    [Check] "+format+"\n", v...)
+}
+
+func (l *productionCheckAdapterLogger) Warn(format string, v ...interface{}) {
+	fmt.Printf("    [Check WARN] "+format+"\n", v...)
+}
+
+func (l *productionCheckAdapterLogger) Error(format string, v ...interface{}) {
+	fmt.Printf("    [Check ERROR] "+format+"\n", v...)
+}

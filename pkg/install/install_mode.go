@@ -1,0 +1,186 @@
+package install
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+
+	"github.com/rainbond/rainbond-offline-installer/pkg/config/v1alpha1"
+	"github.com/rainbond/rainbond-offline-installer/pkg/logger"
+)
+
+// PackageMode represents the installation package mode
+type PackageMode string
+
+const (
+	// PackageModeOnline means download all packages from internet
+	PackageModeOnline PackageMode = "online"
+
+	// PackageModeOffline means use local offline packages
+	PackageModeOffline PackageMode = "offline"
+
+	// PackageModeAuto means automatically detect based on offline packages availability
+	PackageModeAuto PackageMode = "auto"
+)
+
+// Required offline package files
+var requiredOfflineFiles = []string{
+	"rke2-install.sh",
+	"rke2.linux-amd64.tar.gz",
+	"sha256sum-amd64.txt",
+	"rke2-images.linux-amd64.tar.zst",
+	"rainbond-offline-images.tar",
+	"rainbond.tgz",
+}
+
+// DetectPackageMode detects the installation package mode
+// Simply checks if offline packages exist in current directory
+func DetectPackageMode(cluster *v1alpha1.Cluster) PackageMode {
+	logger.Log.Info("Detecting installation mode...")
+
+	offlinePkgDir := cluster.InstallMode.OfflinePkgDir
+	if offlinePkgDir == "" {
+		offlinePkgDir = "./" // Default to current directory
+	}
+
+	// Check if offline packages exist
+	if hasOfflinePackages(offlinePkgDir) {
+		logger.Log.Info("✓ Offline packages detected → Using OFFLINE mode")
+		return PackageModeOffline
+	}
+
+	logger.Log.Info("✓ No offline packages found → Using ONLINE mode")
+	return PackageModeOnline
+}
+
+// hasOfflinePackages checks if all required offline packages exist
+func hasOfflinePackages(dir string) bool {
+	logger.Log.Debugf("Checking offline packages in: %s", dir)
+
+	missingFiles := []string{}
+
+	for _, file := range requiredOfflineFiles {
+		path := filepath.Join(dir, file)
+		if _, err := os.Stat(path); os.IsNotExist(err) {
+			missingFiles = append(missingFiles, file)
+			logger.Log.Debugf("  ✗ Missing: %s", file)
+		} else {
+			logger.Log.Debugf("  ✓ Found: %s", file)
+		}
+	}
+
+	if len(missingFiles) > 0 {
+		logger.Log.Debugf("Missing %d offline package files", len(missingFiles))
+		return false
+	}
+
+	logger.Log.Debugf("All %d offline package files found", len(requiredOfflineFiles))
+	return true
+}
+
+// ValidatePackageMode validates the package mode configuration
+func ValidatePackageMode(mode PackageMode, cluster *v1alpha1.Cluster) error {
+	switch mode {
+	case PackageModeOnline:
+		return validateOnlineMode(cluster)
+	case PackageModeOffline:
+		return validateOfflineMode(cluster)
+	case PackageModeAuto:
+		// Auto mode always valid, will detect at runtime
+		return nil
+	default:
+		return fmt.Errorf("invalid package mode: %s (must be: online, offline, auto)", mode)
+	}
+}
+
+// validateOnlineMode validates online mode requirements
+func validateOnlineMode(cluster *v1alpha1.Cluster) error {
+	logger.Log.Debug("Validating online mode requirements...")
+
+	// Check if hosts have internet connectivity (will be checked at runtime)
+	// Here we just validate configuration
+
+	logger.Log.Debug("✓ Online mode validation passed")
+	return nil
+}
+
+// validateOfflineMode validates offline mode requirements
+func validateOfflineMode(cluster *v1alpha1.Cluster) error {
+	logger.Log.Debug("Validating offline mode requirements...")
+
+	offlinePkgDir := cluster.InstallMode.OfflinePkgDir
+	if offlinePkgDir == "" {
+		offlinePkgDir = "./"
+	}
+
+	// Check if offline packages exist
+	if !hasOfflinePackages(offlinePkgDir) {
+		return fmt.Errorf("offline mode selected but required packages are missing in %s", offlinePkgDir)
+	}
+
+	logger.Log.Debug("✓ Offline mode validation passed")
+	return nil
+}
+
+// GetPackageModeDescription returns a description of the package mode
+func GetPackageModeDescription(mode PackageMode) string {
+	switch mode {
+	case PackageModeOnline:
+		return "Online installation - download packages from internet"
+	case PackageModeOffline:
+		return "Offline installation - use local offline packages"
+	case PackageModeAuto:
+		return "Auto-detect installation mode based on offline packages availability"
+	default:
+		return "Unknown mode"
+	}
+}
+
+// GetOfflinePackagePath returns the full path to an offline package file
+func GetOfflinePackagePath(cluster *v1alpha1.Cluster, filename string) string {
+	offlinePkgDir := cluster.InstallMode.OfflinePkgDir
+	if offlinePkgDir == "" {
+		offlinePkgDir = "./"
+	}
+	return filepath.Join(offlinePkgDir, filename)
+}
+
+// GetMirrorURL returns the mirror URL for a component
+func GetMirrorURL(cluster *v1alpha1.Cluster, component string) string {
+	mirrors := cluster.InstallMode.Mirrors
+
+	switch component {
+	case "rke2":
+		if mirrors.RKE2 != "" {
+			return mirrors.RKE2
+		}
+		return "https://github.com/rancher/rke2" // Default
+	case "helm":
+		if mirrors.Helm != "" {
+			return mirrors.Helm
+		}
+		return "https://get.helm.sh" // Default
+	case "harbor":
+		if mirrors.Harbor != "" {
+			return mirrors.Harbor
+		}
+		return "https://helm.goharbor.io" // Default
+	case "rainbond":
+		if mirrors.Rainbond != "" {
+			return mirrors.Rainbond
+		}
+		return "registry.cn-hangzhou.aliyuncs.com/goodrain" // Default
+	default:
+		return ""
+	}
+}
+
+// IsOnlineMode checks if the current mode is online
+func IsOnlineMode(mode PackageMode) bool {
+	return mode == PackageModeOnline
+}
+
+// IsOfflineMode checks if the current mode is offline
+func IsOfflineMode(mode PackageMode) bool {
+	return mode == PackageModeOffline
+}
