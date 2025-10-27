@@ -10,6 +10,8 @@ import (
 	"github.com/rainbond/rainbond-offline-installer/pkg/logger"
 	"github.com/rainbond/rainbond-offline-installer/pkg/scope"
 	"gopkg.in/yaml.v3"
+	"helm.sh/helm/v3/pkg/chart"
+	"helm.sh/helm/v3/pkg/chart/loader"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
@@ -49,7 +51,7 @@ func NewService(cluster *v1alpha1.Cluster, sshManager scope.SSHManager) (*Servic
 
 // Install 安装Rainbond
 func (s *Service) Install() error {
-	logger.Log.Info("=== 开始安装Rainbond ===")
+	logger.Log.Info("=== Starting Rainbond Installation ===")
 
 	// 1. 获取或下载Chart
 	chartPath, err := GetChartPath(s.config)
@@ -80,7 +82,7 @@ func (s *Service) Install() error {
 	}
 
 	if exists {
-		logger.Log.Info("Rainbond已存在,跳过安装")
+		logger.Log.Info("Rainbond already exists, skipping installation")
 		return s.verifyDeployment()
 	}
 
@@ -89,34 +91,40 @@ func (s *Service) Install() error {
 		return fmt.Errorf("failed to create namespace: %w", err)
 	}
 
-	// 7. 生成Helm Values
-	values := GenerateHelmValues(s.config, s.cluster)
+	// 7. 加载 Helm Chart
+	chart, err := s.loadChart()
+	if err != nil {
+		return fmt.Errorf("failed to load chart: %w", err)
+	}
+
+	// 8. 生成Helm Values（基于 chart 的默认值）
+	values := GenerateHelmValuesFromChart(chart, s.config, s.cluster)
 
 	// Debug: 打印Helm Values
 	s.printValuesIfDebug(values)
 
-	// 8. 安装Helm Chart
-	if err := s.installHelmChart(values); err != nil {
+	// 9. 安装Helm Chart
+	if err := s.installHelmChart(chart, values); err != nil {
 		return fmt.Errorf("failed to install helm chart: %w", err)
 	}
 
-	// 9. 等待部署就绪
+	// 10. 等待部署就绪
 	if err := s.waitForDeployment(); err != nil {
 		return fmt.Errorf("deployment not ready: %w", err)
 	}
 
-	// 10. 验证部署
+	// 11. 验证部署
 	if err := s.verifyDeployment(); err != nil {
 		return fmt.Errorf("deployment verification failed: %w", err)
 	}
 
-	logger.Log.Info("=== Rainbond安装完成 ===")
+	logger.Log.Info("=== Rainbond Installation Completed ===")
 	return nil
 }
 
 // checkKubernetesReady 检查Kubernetes集群是否就绪
 func (s *Service) checkKubernetesReady() error {
-	logger.Log.Info("检查Kubernetes集群状态...")
+	logger.Log.Info("Checking Kubernetes cluster status...")
 
 	// 获取节点列表
 	nodes, err := s.kubeClient.CoreV1().Nodes().List(context.TODO(), metav1.ListOptions{})
@@ -139,7 +147,7 @@ func (s *Service) checkKubernetesReady() error {
 		}
 	}
 
-	logger.Log.Infof("集群节点: %d个 (就绪: %d个)", len(nodes.Items), readyNodes)
+	logger.Log.Infof("Cluster nodes: %d (ready: %d)", len(nodes.Items), readyNodes)
 
 	if readyNodes == 0 {
 		return fmt.Errorf("no ready nodes in cluster")
@@ -150,7 +158,7 @@ func (s *Service) checkKubernetesReady() error {
 
 // checkExistingDeployment 检查是否已有部署
 func (s *Service) checkExistingDeployment() (bool, error) {
-	logger.Log.Info("检查现有Rainbond部署...")
+	logger.Log.Info("Checking existing Rainbond deployment...")
 
 	// 检查命名空间是否存在
 	_, err := s.kubeClient.CoreV1().Namespaces().Get(context.TODO(), s.config.Namespace, metav1.GetOptions{})
@@ -171,7 +179,7 @@ func (s *Service) checkExistingDeployment() (bool, error) {
 
 // createNamespace 创建命名空间
 func (s *Service) createNamespace() error {
-	logger.Log.Infof("创建命名空间: %s", s.config.Namespace)
+	logger.Log.Infof("Creating namespace: %s", s.config.Namespace)
 
 	ns := &corev1.Namespace{
 		ObjectMeta: metav1.ObjectMeta{
@@ -189,13 +197,36 @@ func (s *Service) createNamespace() error {
 		logger.Log.Debugf("Namespace creation: %v", err)
 	}
 
-	logger.Log.Infof("✓ 命名空间 %s 已就绪", s.config.Namespace)
+	logger.Log.Infof("✓ Namespace %s is ready", s.config.Namespace)
 	return nil
 }
 
+// loadChart 加载 Helm Chart
+func (s *Service) loadChart() (*chart.Chart, error) {
+	chartPath := s.config.ChartPath
+	if chartPath == "" {
+		chartPath = DefaultChartPath
+	}
+
+	if _, err := os.Stat(chartPath); err != nil {
+		return nil, fmt.Errorf("chart file not found at %s: %w", chartPath, err)
+	}
+
+	logger.Log.Infof("Loading chart: %s", chartPath)
+
+	// 使用 helm loader 加载 chart
+	loadedChart, err := loader.Load(chartPath)
+	if err != nil {
+		return nil, fmt.Errorf("failed to load chart: %w", err)
+	}
+
+	logger.Log.Infof("✓ Chart loaded: %s-%s", loadedChart.Metadata.Name, loadedChart.Metadata.Version)
+	return loadedChart, nil
+}
+
 // installHelmChart 安装Helm Chart
-func (s *Service) installHelmChart(values map[string]interface{}) error {
-	logger.Log.Info("安装Rainbond Helm Chart...")
+func (s *Service) installHelmChart(_ *chart.Chart, values map[string]interface{}) error {
+	logger.Log.Info("Installing Rainbond Helm Chart...")
 
 	// 创建Helm客户端
 	helmClient, err := NewHelmClient(s.kubeconfigPath, s.config.Namespace)
@@ -203,39 +234,47 @@ func (s *Service) installHelmChart(values map[string]interface{}) error {
 		return fmt.Errorf("failed to create helm client: %w", err)
 	}
 
-	// 检查Chart文件是否存在
 	chartPath := s.config.ChartPath
 	if chartPath == "" {
 		chartPath = DefaultChartPath
 	}
 
-	if _, err := os.Stat(chartPath); err != nil {
-		return fmt.Errorf("chart file not found at %s: %w", chartPath, err)
-	}
-
-	logger.Log.Infof("Using chart: %s", chartPath)
+	logger.Log.Infof("Installing chart from: %s", chartPath)
 
 	// 执行安装或升级
+	// 注意：不要在 Helm 安装时等待（wait=false）
+	// 因为资源创建可能有顺序问题（如 ServiceAccount 在 Deployment 之后创建）
+	// 我们在后续步骤中会使用自己的逻辑等待组件就绪
 	timeout := time.Duration(InstallTimeout) * time.Second
 	rel, err := helmClient.InstallOrUpgrade(
 		DefaultReleaseName,
 		chartPath,
 		values,
-		true,  // wait
+		false,  // wait=false，不等待资源就绪
 		timeout,
 	)
 	if err != nil {
 		return fmt.Errorf("failed to install/upgrade chart: %w", err)
 	}
 
-	logger.Log.Infof("✓ Helm Chart安装完成 (Release: %s, Status: %s)", rel.Name, rel.Info.Status.String())
+	logger.Log.Infof("✓ Helm Chart installation completed (Release: %s, Status: %s)", rel.Name, rel.Info.Status.String())
 	return nil
 }
 
 // waitForDeployment 等待部署就绪
 func (s *Service) waitForDeployment() error {
-	logger.Log.Info("等待Rainbond部署就绪...")
+	logger.Log.Info("Waiting for Rainbond deployment to be ready...")
 
+	// 1. 先等待 operator 就绪
+	if err := s.waitForOperator(); err != nil {
+		return err
+	}
+
+	// 2. operator 就绪后，等待几秒让它开始创建资源
+	logger.Log.Info("Waiting for operator to create Rainbond components...")
+	time.Sleep(10 * time.Second)
+
+	// 3. 使用原有逻辑等待所有 pods 就绪
 	deadline := time.Now().Add(time.Duration(CheckTimeout) * time.Second)
 
 	for time.Now().Before(deadline) {
@@ -247,20 +286,52 @@ func (s *Service) waitForDeployment() error {
 		}
 
 		if status.Ready {
-			logger.Log.Info("✓ Rainbond部署已就绪")
+			logger.Log.Info("✓ Rainbond deployment is ready")
 			return nil
 		}
 
-		logger.Log.Infof("等待中... (%s)", status.Message)
+		logger.Log.Infof("Waiting... (%s)", status.Message)
 		time.Sleep(15 * time.Second)
 	}
 
 	return fmt.Errorf("timeout waiting for deployment to be ready")
 }
 
+// waitForOperator 等待 operator 就绪
+func (s *Service) waitForOperator() error {
+	logger.Log.Info("Waiting for rainbond-operator to be ready...")
+	deadline := time.Now().Add(5 * time.Minute)
+
+	for time.Now().Before(deadline) {
+		// 检查 operator deployment
+		deploy, err := s.kubeClient.AppsV1().Deployments(s.config.Namespace).Get(
+			context.TODO(),
+			"rainbond-operator",
+			metav1.GetOptions{},
+		)
+		if err != nil {
+			logger.Log.Debugf("Waiting for operator deployment: %v", err)
+			time.Sleep(5 * time.Second)
+			continue
+		}
+
+		// 检查 deployment 是否就绪
+		if deploy.Status.ReadyReplicas > 0 && deploy.Status.ReadyReplicas == deploy.Status.Replicas {
+			logger.Log.Info("✓ rainbond-operator is ready")
+			return nil
+		}
+
+		logger.Log.Infof("Waiting for operator... (%d/%d replicas ready)",
+			deploy.Status.ReadyReplicas, deploy.Status.Replicas)
+		time.Sleep(5 * time.Second)
+	}
+
+	return fmt.Errorf("timeout waiting for operator to be ready")
+}
+
 // verifyDeployment 验证部署
 func (s *Service) verifyDeployment() error {
-	logger.Log.Info("验证Rainbond部署...")
+	logger.Log.Info("Verifying Rainbond deployment...")
 
 	status, err := s.getDeploymentStatus()
 	if err != nil {
@@ -273,7 +344,7 @@ func (s *Service) verifyDeployment() error {
 		return fmt.Errorf("deployment not ready: %s", status.Message)
 	}
 
-	logger.Log.Info("✓ Rainbond部署验证成功")
+	logger.Log.Info("✓ Rainbond deployment verified successfully")
 	return nil
 }
 
@@ -353,10 +424,10 @@ func initKubeClient(kubeconfigPath string) (kubernetes.Interface, error) {
 	return clientset, nil
 }
 
-// getActualNodeNames 从Kubernetes获取实际的节点名称
-// 用于单机模式下同步节点名称与Kubernetes中的实际节点名
+// getActualNodeNames 从Kubernetes获取实际的节点名称和IP
+// 用于单机模式下同步节点信息与Kubernetes中的实际节点
 func (s *Service) getActualNodeNames() error {
-	logger.Log.Info("Syncing node names from Kubernetes...")
+	logger.Log.Info("Syncing node info from Kubernetes...")
 
 	// 获取Kubernetes节点列表
 	nodes, err := s.kubeClient.CoreV1().Nodes().List(context.TODO(), metav1.ListOptions{})
@@ -368,26 +439,55 @@ func (s *Service) getActualNodeNames() error {
 		return fmt.Errorf("no nodes found in cluster")
 	}
 
-	// 创建节点名称映射（IP -> 节点名）
-	nodeNameMap := make(map[string]string)
-	for _, node := range nodes.Items {
-		// 获取节点的内网IP
-		for _, addr := range node.Status.Addresses {
-			if addr.Type == corev1.NodeInternalIP {
-				nodeNameMap[addr.Address] = node.Name
-				logger.Log.Debugf("Node mapping: %s -> %s", addr.Address, node.Name)
-				break
-			}
-		}
-	}
+	// 为单机模式：直接使用 K8s 节点信息更新配置
+	// 如果集群配置中没有正确的 IP 信息，从 K8s 节点获取
+	if len(s.cluster.Hosts) > 0 {
+		// 检查第一个 host 的地址是否是节点名（而不是 IP）
+		firstHost := &s.cluster.Hosts[0]
 
-	// 更新配置中的节点名称为Kubernetes中的实际名称
-	for i := range s.cluster.Hosts {
-		host := &s.cluster.Hosts[i]
-		if actualName, ok := nodeNameMap[host.InternalAddress]; ok {
-			if host.Name != actualName {
-				logger.Log.Infof("Updating node name: %s -> %s", host.Name, actualName)
-				host.Name = actualName
+		// 如果 Address 看起来像节点名而不是 IP，则从 K8s 更新所有节点信息
+		if !isIPAddress(firstHost.Address) {
+			logger.Log.Info("Detected node name instead of IP, updating from Kubernetes...")
+
+			// 为每个 K8s 节点更新配置
+			for i, node := range nodes.Items {
+				var internalIP string
+				for _, addr := range node.Status.Addresses {
+					if addr.Type == corev1.NodeInternalIP {
+						internalIP = addr.Address
+						logger.Log.Debugf("Node %s -> IP: %s", node.Name, internalIP)
+						break
+					}
+				}
+
+				if internalIP != "" && i < len(s.cluster.Hosts) {
+					host := &s.cluster.Hosts[i]
+					logger.Log.Infof("Updating host[%d]: name=%s, ip=%s", i, node.Name, internalIP)
+					host.Name = node.Name
+					host.Address = internalIP
+					host.InternalAddress = internalIP
+				}
+			}
+		} else {
+			// IP 地址正确，只更新节点名称
+			nodeNameMap := make(map[string]string)
+			for _, node := range nodes.Items {
+				for _, addr := range node.Status.Addresses {
+					if addr.Type == corev1.NodeInternalIP {
+						nodeNameMap[addr.Address] = node.Name
+						break
+					}
+				}
+			}
+
+			for i := range s.cluster.Hosts {
+				host := &s.cluster.Hosts[i]
+				if actualName, ok := nodeNameMap[host.InternalAddress]; ok {
+					if host.Name != actualName {
+						logger.Log.Infof("Updating node name: %s -> %s", host.Name, actualName)
+						host.Name = actualName
+					}
+				}
 			}
 		}
 	}
@@ -395,26 +495,43 @@ func (s *Service) getActualNodeNames() error {
 	return nil
 }
 
+// isIPAddress 检查字符串是否是 IP 地址
+func isIPAddress(s string) bool {
+	// 简单检查：IP 地址应该包含点号
+	// 更严格的检查可以用 net.ParseIP
+	return len(s) > 0 && (s[0] >= '0' && s[0] <= '9') && contains(s, ".")
+}
+
+// contains 检查字符串是否包含子串
+func contains(s, substr string) bool {
+	for i := 0; i <= len(s)-len(substr); i++ {
+		if s[i:i+len(substr)] == substr {
+			return true
+		}
+	}
+	return false
+}
+
 // PrintDeploymentStatus 打印部署状态
 func PrintDeploymentStatus(status *DeploymentStatus) {
-	logger.Log.Info("=== Rainbond部署状态 ===")
-	logger.Log.Infof("命名空间: %s", status.Namespace)
-	logger.Log.Infof("版本: %s", status.Version)
-	logger.Log.Infof("状态: %s", status.Message)
+	logger.Log.Info("=== Rainbond Deployment Status ===")
+	logger.Log.Infof("Namespace: %s", status.Namespace)
+	logger.Log.Infof("Version: %s", status.Version)
+	logger.Log.Infof("Status: %s", status.Message)
 
 	if len(status.Pods) > 0 {
-		logger.Log.Info("\nPods状态:")
+		logger.Log.Info("\nPods Status:")
 		for _, pod := range status.Pods {
 			statusStr := "✗"
 			if pod.Ready {
 				statusStr = "✓"
 			}
-			logger.Log.Infof("  %s %s: %s (重启: %d次)",
+			logger.Log.Infof("  %s %s: %s (restarts: %d)",
 				statusStr, pod.Name, pod.Status, pod.Restarts)
 		}
 	}
 
-	logger.Log.Info("=======================")
+	logger.Log.Info("===================================")
 }
 
 // printValuesIfDebug 在debug模式下打印Helm Values

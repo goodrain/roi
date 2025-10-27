@@ -4,6 +4,8 @@ import (
 	"fmt"
 
 	"github.com/rainbond/rainbond-offline-installer/pkg/config/v1alpha1"
+	"helm.sh/helm/v3/pkg/chart"
+	"helm.sh/helm/v3/pkg/chartutil"
 )
 
 // ConvertClusterToInstallConfig 从集群配置转换为Rainbond安装配置
@@ -99,20 +101,24 @@ func convertGatewayConfig(cluster *v1alpha1.Cluster) GatewayConfig {
 	return gatewayConfig
 }
 
-// GenerateHelmValues 生成Helm Values
-func GenerateHelmValues(config *InstallConfig, cluster *v1alpha1.Cluster) map[string]interface{} {
-	values := make(map[string]interface{})
+// GenerateHelmValuesFromChart 基于 Chart 默认值生成 Helm Values
+func GenerateHelmValuesFromChart(chartObj *chart.Chart, config *InstallConfig, cluster *v1alpha1.Cluster) map[string]interface{} {
+	// 1. 先复制 chart 的默认 values（自动包含 serviceAccount、operator 等所有配置）
+	// 注意：必须深拷贝，避免修改原始 chart 对象
+	values := copyMap(chartObj.Values)
 
-	// 如果有自定义values,先加载
-	if config.Values != nil {
-		values = config.Values
+	// 2. 如果有用户自定义 values，进行合并
+	// CoalesceTables(dst, src): dst 是权威的，只有 dst 中不存在的 key 才从 src 取值
+	// 所以我们要把 values (chart defaults) 作为 dst，config.Values 作为 src
+	if config.Values != nil && len(config.Values) > 0 {
+		values = chartutil.CoalesceTables(values, config.Values)
 	}
 
-	// 镜像配置
-	values["imageRegistry"] = config.ImageRegistry
-	values["imageNamespace"] = config.ImageNamespace
+	// 3. 只覆盖必要的自定义配置
+	// 注意：不要覆盖 imageRegistry、imageNamespace、persistence、gateway 等
+	// 这些应该使用 chart 的默认值
 
-	// 数据库配置
+	// 数据库配置（仅在外部数据库启用时）
 	if config.Database.External {
 		values["externalDatabase"] = map[string]interface{}{
 			"enabled":  true,
@@ -124,33 +130,46 @@ func GenerateHelmValues(config *InstallConfig, cluster *v1alpha1.Cluster) map[st
 		}
 	}
 
-	// 存储配置
-	values["persistence"] = map[string]interface{}{
-		"enabled":      true,
-		"storageClass": config.Storage.StorageClass,
-	}
-
-	// 网关配置
-	values["gateway"] = map[string]interface{}{
-		"ingressIP": config.Gateway.IngressIP,
-		"http": map[string]interface{}{
-			"port": config.Gateway.HTTPPort,
-		},
-		"https": map[string]interface{}{
-			"port": config.Gateway.HTTPSPort,
-		},
-	}
-
 	// 高可用配置
 	if config.EnableHA {
 		values["replicaCount"] = 3
 	}
 
-	// Cluster 配置（Rainbond特定）
+	// Cluster 配置（Rainbond 特定 - 包含节点信息）
+	// 需要合并而不是完全覆盖，保留 chart 中的其他 Cluster 配置
 	clusterConfig := generateClusterConfig(cluster)
-	values["Cluster"] = clusterConfig
+
+	// 获取现有的 Cluster 配置（如果有）
+	if existingCluster, ok := values["Cluster"].(map[string]interface{}); ok {
+		// 合并配置：用户配置覆盖默认配置
+		for k, v := range clusterConfig {
+			existingCluster[k] = v
+		}
+		values["Cluster"] = existingCluster
+	} else {
+		// 没有现有配置，直接设置
+		values["Cluster"] = clusterConfig
+	}
 
 	return values
+}
+
+// copyMap 深拷贝 map
+func copyMap(src map[string]interface{}) map[string]interface{} {
+	if src == nil {
+		return make(map[string]interface{})
+	}
+
+	dst := make(map[string]interface{}, len(src))
+	for k, v := range src {
+		// 如果值也是 map，递归拷贝
+		if vm, ok := v.(map[string]interface{}); ok {
+			dst[k] = copyMap(vm)
+		} else {
+			dst[k] = v
+		}
+	}
+	return dst
 }
 
 // generateClusterConfig 生成Cluster配置
