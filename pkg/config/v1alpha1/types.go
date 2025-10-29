@@ -5,7 +5,6 @@ type Cluster struct {
 	Hosts       []HostConfig       `yaml:"hosts"`
 	RoleGroups  RoleGroups         `yaml:"roleGroups"`
 	InstallMode InstallModeConfig  `yaml:"installMode,omitempty"` // Installation mode (online/offline/auto)
-	System      SystemConfig       `yaml:"system,omitempty"`
 	Kubernetes  KubernetesConfig   `yaml:"kubernetes"`
 	Storage     StorageConfig      `yaml:"storage,omitempty"`
 	Registry    RegistryConfig     `yaml:"registry,omitempty"`
@@ -50,13 +49,6 @@ type MirrorsConfig struct {
 	Rainbond string `yaml:"rainbond,omitempty"` // Rainbond repo (default: registry.cn-hangzhou.aliyuncs.com/goodrain)
 }
 
-// SystemConfig defines system-level configurations
-type SystemConfig struct {
-	Timezone       string   `yaml:"timezone,omitempty"`       // System timezone (e.g., "Asia/Shanghai")
-	NtpServers     []string `yaml:"ntpServers,omitempty"`     // NTP servers for time sync
-	SkipConfigureOS bool    `yaml:"skipConfigureOS,omitempty"` // Skip OS configuration (kernel params, etc.)
-}
-
 // KubernetesConfig defines Kubernetes cluster configuration
 type KubernetesConfig struct {
 	Version string `yaml:"version"`               // Kubernetes version (required)
@@ -69,24 +61,14 @@ type StorageConfig struct {
 	NFS NFSConfig `yaml:"nfs,omitempty"`
 }
 
-// LVMConfig defines LVM storage configuration
+// LVMConfig defines LVM storage configuration (simplified auto-config)
 type LVMConfig struct {
-	Enabled bool                     `yaml:"enabled"`
-	Configs map[string]NodeLVMConfig `yaml:"configs,omitempty"` // key: node name
-}
-
-// NodeLVMConfig defines per-node LVM configuration
-type NodeLVMConfig struct {
-	Devices []string        `yaml:"devices"`   // Physical devices (e.g., /dev/sdb)
-	VGName  string          `yaml:"vgName"`    // Volume group name
-	LVs     []LogicalVolume `yaml:"lvs"`       // Logical volumes
-}
-
-// LogicalVolume defines a logical volume
-type LogicalVolume struct {
-	Name      string `yaml:"name"`      // LV name
-	Size      string `yaml:"size"`      // Size (e.g., 50G, 100G)
-	MountPath string `yaml:"mountPath"` // Mount path
+	Enabled         bool     `yaml:"enabled"`
+	Devices         []string `yaml:"devices,omitempty"`         // Physical devices (empty for auto-scan)
+	RKE2Percentage  int      `yaml:"rke2Percentage,omitempty"`  // Percentage for RKE2 (default: 70)
+	RainbondPercentage int   `yaml:"rainbondPercentage,omitempty"` // Percentage for Rainbond (default: 30)
+	RKE2Size        string   `yaml:"rke2Size,omitempty"`        // Fixed size for RKE2 (e.g., "100G", overrides percentage)
+	RainbondSize    string   `yaml:"rainbondSize,omitempty"`    // Fixed size for Rainbond (e.g., "200G", overrides percentage)
 }
 
 // NFSConfig defines NFS storage configuration

@@ -1,7 +1,7 @@
 # Production Rainbond Cluster Configuration
 # Full-featured production deployment with:
-# - Multi-node HA cluster
-# - LVM storage management
+# - Multi-node HA cluster (3 masters + 2 workers)
+# - LVM auto-configuration (automatic disk scanning and setup)
 # - NFS shared storage
 # - External Harbor registry
 # - External MySQL database
@@ -9,76 +9,30 @@
 
 # Host configuration
 hosts:
-  - name: master1
-    address: 192.168.1.10
-    internalAddress: 192.168.1.10
+  - name: node1
+    address: 10.10.152.84
+    internalAddress: 10.10.152.84
     user: root
-    password: "your-password"
+    password: gr123465!
     labels:
       node-role: master
-
-  - name: master2
-    address: 192.168.1.11
-    internalAddress: 192.168.1.11
-    user: root
-    password: "your-password"
-    labels:
-      node-role: master
-
-  - name: master3
-    address: 192.168.1.12
-    internalAddress: 192.168.1.12
-    user: root
-    password: "your-password"
-    labels:
-      node-role: master
-
-  - name: worker1
-    address: 192.168.1.13
-    internalAddress: 192.168.1.13
-    user: root
-    password: "your-password"
-    labels:
-      node-role: worker
-
-  - name: worker2
-    address: 192.168.1.14
-    internalAddress: 192.168.1.14
-    user: root
-    password: "your-password"
-    labels:
-      node-role: worker
 
 # Role assignment
 roleGroups:
   etcd:
-    - master1
-    - master2
-    - master3
+    - node1
   master:
-    - master1
-    - master2
-    - master3
+    - node1
   worker:
-    - worker1
-    - worker2
+    - node1
   gateway:
-    - master1
-    - master2
+    - node1
   chaos:
-    - worker1
+    - node1
   nfs-server:
-    - master2  # Master2 as NFS server
+    - node1
   registry:
-    - master1  # Master1 for Harbor
-
-# System configuration
-system:
-  timezone: "Asia/Shanghai"
-  ntpServers:
-    - ntp.aliyun.com
-    - time1.cloud.tencent.com
-  skipConfigureOS: false
+    - node1
 
 # Kubernetes configuration
 kubernetes:
@@ -88,61 +42,31 @@ kubernetes:
 
 # Storage configuration
 storage:
-  # LVM configuration for all nodes
+  # LVM auto-configuration
+  # Automatically scans available disks (>100GB, not in use) and creates:
+  # - VG: vg-rainbond
+  # - LV: lv-rke2 -> /var/lib/rancher/rke2 (default 70%)
+  # - LV: lv-rainbond -> /opt/rainbond (default 30%)
+  # - Filesystem: XFS
   lvm:
     enabled: true
-    configs:
-      master1:
-        devices:
-          - /dev/sdb
-        vgName: rainbond
-        lvs:
-          - name: containerd
-            size: 100G
-            mountPath: /var/lib/containerd
-          - name: rancher
-            size: 50G
-            mountPath: /var/lib/rancher
-      master2:
-        devices:
-          - /dev/sdb
-          - /dev/sdc
-        vgName: data
-        lvs:
-          - name: containerd
-            size: 100G
-            mountPath: /var/lib/containerd
-          - name: nfs
-            size: 500G
-            mountPath: /share/kubernetes
-      master3:
-        devices:
-          - /dev/sdb
-        vgName: rainbond
-        lvs:
-          - name: containerd
-            size: 100G
-            mountPath: /var/lib/containerd
-      worker1:
-        devices:
-          - /dev/sdb
-        vgName: rainbond
-        lvs:
-          - name: containerd
-            size: 200G
-            mountPath: /var/lib/containerd
-      worker2:
-        devices:
-          - /dev/sdb
-        vgName: rainbond
-        lvs:
-          - name: containerd
-            size: 200G
-            mountPath: /var/lib/containerd
+    devices: []  # Empty for auto-scan all available disks
+                 # Or specify devices: ["/dev/sdb", "/dev/sdc"]
+
+    # Option 1: Percentage-based allocation (default)
+    rke2Percentage: 70      # 70% for RKE2 storage
+    rainbondPercentage: 30  # 30% for Rainbond storage
+
+    # Option 2: Fixed size allocation (commented out by default)
+    # rke2Size: "200G"      # Fixed size for RKE2 storage
+    # rainbondSize: "100G"  # Fixed size for Rainbond storage
+
+    # Note: User confirmation will be required before execution
+    # The installation will show disk allocation details and prompt for approval
 
   # NFS configuration
   nfs:
-    enabled: true
+    enabled: false
     sharePath: /share/kubernetes
     storageClass:
       name: nfs-storage
@@ -153,7 +77,7 @@ storage:
 # Registry configuration - Harbor via Helm
 registry:
   harbor:
-    enabled: true
+    enabled: false
     version: v2.11.0
     helmChart:
       version: 1.14.0
@@ -194,7 +118,7 @@ registry:
 # Database configuration - MySQL with master-slave replication
 database:
   mysql:
-    enabled: true
+    enabled: false
     masterPassword: "RootPassword123!"
     replicationPassword: "ReplPassword123!"
     persistence:

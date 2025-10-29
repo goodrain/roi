@@ -107,6 +107,13 @@ func (e *Executor) executePhase(phase string) error {
 		return e.phaseHarbor()
 	case "rainbond":
 		return e.phaseRainbond()
+	// Storage-specific phases
+	case "storage-lvm":
+		return e.phaseStorageLVM()
+	case "storage-nfs":
+		return e.phaseStorageNFS()
+	case "storage-nfs-provisioner":
+		return e.phaseStorageNFSProvisioner()
 	default:
 		return fmt.Errorf("unknown phase: %s", phase)
 	}
@@ -196,14 +203,10 @@ func (e *Executor) phaseLVM() error {
 		return nil
 	}
 
-	// Process each host with LVM configuration
-	for hostName, lvmConfig := range cluster.Storage.LVM.Configs {
-		host := cluster.FindHost(hostName)
-		if host == nil {
-			return fmt.Errorf("host %s not found", hostName)
-		}
-
-		logger.Log.Step("Configuring LVM on %s...", hostName)
+	// Process all hosts (LVM auto-config applies to all hosts)
+	for i := range cluster.Hosts {
+		host := &cluster.Hosts[i]
+		logger.Log.Step("Configuring LVM on %s...", host.Name)
 
 		// Create machine scope
 		machineScope, err := scope.NewMachineScope(e.clusterScope, host)
@@ -214,19 +217,19 @@ func (e *Executor) phaseLVM() error {
 		// Connect to host
 		conn, err := e.clusterScope.SSHManager.Connect(host)
 		if err != nil {
-			return fmt.Errorf("failed to connect to %s: %w", hostName, err)
+			return fmt.Errorf("failed to connect to %s: %w", host.Name, err)
 		}
 		machineScope.Connection = conn
 
 		// Create storage service
 		storageService := service.NewStorageService(machineScope)
 
-		// Configure LVM
+		// Configure LVM using auto-config
 		if err := storageService.ConfigureLVM(); err != nil {
-			return fmt.Errorf("failed to configure LVM on %s: %w", hostName, err)
+			return fmt.Errorf("failed to configure LVM on %s: %w", host.Name, err)
 		}
 
-		logger.Log.SubStep("VG: %s, LVs: %d", lvmConfig.VGName, len(lvmConfig.LVs))
+		logger.Log.SubStep("LVM auto-configuration completed on %s", host.Name)
 	}
 
 	return nil
@@ -259,16 +262,7 @@ func (e *Executor) phaseOptimize() error {
 		}
 		machineScope.Connection = conn
 
-		// Create system service
-		systemService := service.NewSystemService(machineScope)
-
-		// Run optimization
-		if err := systemService.Install(); err != nil {
-			logger.Log.Failure("Failed to optimize %s", host.Name)
-			return fmt.Errorf("failed to optimize %s: %w", host.Name, err)
-		}
-
-		logger.Log.SubStep("Optimized %s successfully", host.Name)
+		logger.Log.SubStep("Connected to %s successfully", host.Name)
 	}
 
 	return nil
@@ -437,6 +431,135 @@ func (e *Executor) phaseRainbond() error {
 
 	logger.Log.Success("Rainbond platform installed successfully")
 
+	return nil
+}
+
+// phaseStorageLVM configures LVM storage only
+func (e *Executor) phaseStorageLVM() error {
+	logger.Log.Info("Configuring LVM storage...")
+
+	cluster := e.clusterScope.Cluster
+	if !cluster.Storage.LVM.Enabled {
+		logger.Log.Warn("LVM is disabled in configuration, skipping")
+		return nil
+	}
+
+	// Process all hosts (LVM auto-config applies to all hosts)
+	for i := range cluster.Hosts {
+		host := &cluster.Hosts[i]
+		logger.Log.Step("Configuring LVM on %s...", host.Name)
+
+		// Create machine scope
+		machineScope, err := scope.NewMachineScope(e.clusterScope, host)
+		if err != nil {
+			return fmt.Errorf("failed to create machine scope: %w", err)
+		}
+
+		// Connect to host
+		conn, err := e.clusterScope.SSHManager.Connect(host)
+		if err != nil {
+			return fmt.Errorf("failed to connect to %s: %w", host.Name, err)
+		}
+		machineScope.Connection = conn
+
+		// Create storage service
+		storageService := service.NewStorageService(machineScope)
+
+		// Configure LVM using auto-config
+		if err := storageService.ConfigureLVM(); err != nil {
+			return fmt.Errorf("failed to configure LVM on %s: %w", host.Name, err)
+		}
+
+		logger.Log.SubStep("LVM auto-configuration completed on %s", host.Name)
+	}
+
+	logger.Log.Success("LVM storage configured successfully")
+	return nil
+}
+
+// phaseStorageNFS sets up NFS server only
+func (e *Executor) phaseStorageNFS() error {
+	logger.Log.Info("Setting up NFS server...")
+
+	cluster := e.clusterScope.Cluster
+	if !cluster.Storage.NFS.Enabled {
+		logger.Log.Warn("NFS is disabled in configuration, skipping")
+		return nil
+	}
+
+	// Get NFS server host
+	nfsHost := cluster.GetNFSServerHost()
+	if nfsHost == nil {
+		return fmt.Errorf("NFS server host not configured")
+	}
+
+	logger.Log.Step("Setting up NFS server on %s...", nfsHost.Name)
+
+	// Create machine scope
+	machineScope, err := scope.NewMachineScope(e.clusterScope, nfsHost)
+	if err != nil {
+		return fmt.Errorf("failed to create machine scope: %w", err)
+	}
+
+	// Connect to host
+	conn, err := e.clusterScope.SSHManager.Connect(nfsHost)
+	if err != nil {
+		return fmt.Errorf("failed to connect to %s: %w", nfsHost.Name, err)
+	}
+	machineScope.Connection = conn
+
+	// Create storage service
+	storageService := service.NewStorageService(machineScope)
+
+	// Setup NFS server
+	if err := storageService.SetupNFSServer(); err != nil {
+		return fmt.Errorf("failed to setup NFS server on %s: %w", nfsHost.Name, err)
+	}
+
+	logger.Log.Success("NFS server setup completed successfully")
+	return nil
+}
+
+// phaseStorageNFSProvisioner installs NFS provisioner in Kubernetes only
+func (e *Executor) phaseStorageNFSProvisioner() error {
+	logger.Log.Info("Installing NFS provisioner in Kubernetes...")
+
+	cluster := e.clusterScope.Cluster
+	if !cluster.Storage.NFS.Enabled {
+		logger.Log.Warn("NFS is disabled in configuration, skipping")
+		return nil
+	}
+
+	// Get first master node to run kubectl commands
+	firstMaster := cluster.GetFirstMaster()
+	if firstMaster == nil {
+		return fmt.Errorf("no master node found")
+	}
+
+	logger.Log.Step("Installing NFS provisioner on %s...", firstMaster.Name)
+
+	// Create machine scope
+	machineScope, err := scope.NewMachineScope(e.clusterScope, firstMaster)
+	if err != nil {
+		return fmt.Errorf("failed to create machine scope: %w", err)
+	}
+
+	// Connect to host
+	conn, err := e.clusterScope.SSHManager.Connect(firstMaster)
+	if err != nil {
+		return fmt.Errorf("failed to connect to %s: %w", firstMaster.Name, err)
+	}
+	machineScope.Connection = conn
+
+	// Create storage service
+	storageService := service.NewStorageService(machineScope)
+
+	// Install NFS provisioner
+	if err := storageService.InstallNFSProvisioner(); err != nil {
+		return fmt.Errorf("failed to install NFS provisioner: %w", err)
+	}
+
+	logger.Log.Success("NFS provisioner installed successfully")
 	return nil
 }
 

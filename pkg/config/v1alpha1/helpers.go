@@ -120,17 +120,6 @@ func (c *Cluster) GetFirstMaster() *HostConfig {
 	return nil
 }
 
-// GetLVMConfig gets LVM configuration for a specific node
-func (c *Cluster) GetLVMConfig(nodeName string) *NodeLVMConfig {
-	if !c.Storage.LVM.Enabled {
-		return nil
-	}
-	if config, exists := c.Storage.LVM.Configs[nodeName]; exists {
-		return &config
-	}
-	return nil
-}
-
 // HasRole checks if a host has a specific role
 func (c *Cluster) HasRole(hostName, role string) bool {
 	hosts := c.GetHostsByRole(role)
@@ -213,10 +202,6 @@ func GenerateSingleNodeConfig(hostIP, user, keyPath string) *Cluster {
 			Etcd:   []string{nodeName},
 			Master: []string{nodeName},
 			// Worker is not included - single node runs as server only
-		},
-		System: SystemConfig{
-			Timezone:        "Asia/Shanghai",
-			SkipConfigureOS: false,
 		},
 		Kubernetes: KubernetesConfig{
 			Version: "v1.30.4+rke2r1",

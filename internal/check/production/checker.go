@@ -129,26 +129,26 @@ func (p *ProductionCheckerImpl) runDiskIOChecks(report *ProductionCheckReport) e
 		return nil
 	}
 
+	// Check if devices are specified
+	if len(p.cluster.Storage.LVM.Devices) == 0 {
+		p.logger.Info("LVM using auto-scan mode, skipping pre-deployment disk IO checks")
+		p.logger.Info("Disk IO will be validated during LVM auto-configuration")
+		return nil
+	}
+
 	if p.progress != nil {
 		p.progress.UpdateSubStep("Checking disk IO performance")
 	}
 
-	for nodeName, lvmConfig := range p.cluster.Storage.LVM.Configs {
+	// Test specified devices on all hosts
+	for _, host := range p.cluster.Hosts {
 		if p.progress != nil {
-			host := p.cluster.FindHost(nodeName)
-			if host != nil {
-				p.progress.StartNodeProcessing(host.Address)
-			}
+			p.progress.StartNodeProcessing(host.Address)
 		}
 
-		executor, ok := p.executors[nodeName]
+		executor, ok := p.executors[host.Name]
 		if !ok {
-			return fmt.Errorf("no executor for node %s", nodeName)
-		}
-
-		host := p.cluster.FindHost(nodeName)
-		if host == nil {
-			return fmt.Errorf("host not found: %s", nodeName)
+			return fmt.Errorf("no executor for node %s", host.Name)
 		}
 
 		nodeInfo := &NodeInfo{
@@ -158,25 +158,25 @@ func (p *ProductionCheckerImpl) runDiskIOChecks(report *ProductionCheckReport) e
 			User:            host.User,
 		}
 
-		// Test each device
-		for _, device := range lvmConfig.Devices {
-			p.logger.Info("Testing disk IO for %s on node %s", device, nodeName)
+		// Test each specified device
+		for _, device := range p.cluster.Storage.LVM.Devices {
+			p.logger.Info("Testing disk IO for %s on node %s", device, host.Name)
 
 			checker := NewDiskIOChecker(nodeInfo, executor, p.logger, p.thresholds)
 			result, err := checker.Check(device)
 			if err != nil {
-				return fmt.Errorf("disk IO check failed for %s on node %s: %w", device, nodeName, err)
+				return fmt.Errorf("disk IO check failed for %s on node %s: %w", device, host.Name, err)
 			}
 
-			key := fmt.Sprintf("%s:%s", nodeName, device)
+			key := fmt.Sprintf("%s:%s", host.Name, device)
 			report.DiskIOResults[key] = result
 
 			if !result.Pass {
-				p.logger.Warn("Disk %s on node %s failed IO checks: %s", device, nodeName, result.Message)
+				p.logger.Warn("Disk %s on node %s failed IO checks: %s", device, host.Name, result.Message)
 			}
 		}
 
-		if p.progress != nil && host != nil {
+		if p.progress != nil {
 			p.progress.CompleteNodeStep(host.Address)
 		}
 	}

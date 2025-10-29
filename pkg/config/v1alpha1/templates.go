@@ -37,12 +37,6 @@ func generateSingleNodeTemplate() *Cluster {
 			Master: []string{"node1"},
 			Worker: []string{"node1"},
 	},
-		System: SystemConfig{
-			Timezone: "Asia/Shanghai",
-			NtpServers: []string{
-				"ntp.aliyun.com",
-		},
-	},
 		Kubernetes: KubernetesConfig{
 			Version: "v1.30.4+rke2r1",
 			Mirror:  "cn",
@@ -101,33 +95,17 @@ func generateThreeNodesTemplate() *Cluster {
 			Chaos:     []string{"node3"},
 			NFSServer: []string{"node2"},
 	},
-		System: SystemConfig{
-			Timezone: "Asia/Shanghai",
-			NtpServers: []string{
-				"ntp.aliyun.com",
-		},
-	},
 		Kubernetes: KubernetesConfig{
 			Version: "v1.30.4+rke2r1",
 			Mirror:  "cn",
 		},
 		Storage: StorageConfig{
 			LVM: LVMConfig{
-				Enabled: true,
-				Configs: map[string]NodeLVMConfig{
-				"node2": {
-					Devices: []string{"/dev/sdb"}, // CHANGEME
-					VGName:  "data",
-					LVs: []LogicalVolume{
-						{
-						Name:      "nfs",
-						Size:      "200G",
-						MountPath: "/share/kubernetes",
-					},
-				},
+				Enabled:            true,
+				Devices:            []string{}, // Empty for auto-scan
+				RKE2Percentage:     70,         // 70% for RKE2
+				RainbondPercentage: 30,         // 30% for Rainbond
 			},
-			},
-		},
 			NFS: NFSConfig{
 				Enabled:   true,
 				SharePath: "/share/kubernetes",
@@ -259,60 +237,20 @@ func generateProductionTemplate() *Cluster {
 			NFSServer: []string{"master2"},
 			Registry:  []string{"master1"},
 	},
-		System: SystemConfig{
-			Timezone: "Asia/Shanghai",
-			NtpServers: []string{
-				"ntp.aliyun.com",
-				"time1.cloud.tencent.com",
-		},
-	},
 		Kubernetes: KubernetesConfig{
 			Version: "v1.30.4+rke2r1",
 			Mirror:  "cn",
 		},
 		Storage: StorageConfig{
 			LVM: LVMConfig{
-				Enabled: true,
-				Configs: map[string]NodeLVMConfig{
-				"master1": {
-					Devices: []string{"/dev/sdb"}, // CHANGEME
-					VGName:  "rainbond",
-					LVs: []LogicalVolume{
-						{Name: "containerd", Size: "100G", MountPath: "/var/lib/containerd"},
-						{Name: "rancher", Size: "50G", MountPath: "/var/lib/rancher"},
-				},
+				Enabled:            true,
+				Devices:            []string{}, // Empty for auto-scan all available disks
+				RKE2Percentage:     70,         // 70% for RKE2
+				RainbondPercentage: 30,         // 30% for Rainbond
+				// Or use fixed sizes:
+				// RKE2Size:     "200G",
+				// RainbondSize: "100G",
 			},
-				"master2": {
-					Devices: []string{"/dev/sdb", "/dev/sdc"}, // CHANGEME
-					VGName:  "data",
-					LVs: []LogicalVolume{
-						{Name: "containerd", Size: "100G", MountPath: "/var/lib/containerd"},
-						{Name: "nfs", Size: "500G", MountPath: "/share/kubernetes"},
-				},
-			},
-				"master3": {
-					Devices: []string{"/dev/sdb"}, // CHANGEME
-					VGName:  "rainbond",
-					LVs: []LogicalVolume{
-						{Name: "containerd", Size: "100G", MountPath: "/var/lib/containerd"},
-				},
-			},
-				"worker1": {
-					Devices: []string{"/dev/sdb"}, // CHANGEME
-					VGName:  "rainbond",
-					LVs: []LogicalVolume{
-						{Name: "containerd", Size: "200G", MountPath: "/var/lib/containerd"},
-				},
-			},
-				"worker2": {
-					Devices: []string{"/dev/sdb"}, // CHANGEME
-					VGName:  "rainbond",
-					LVs: []LogicalVolume{
-						{Name: "containerd", Size: "200G", MountPath: "/var/lib/containerd"},
-				},
-			},
-			},
-		},
 			NFS: NFSConfig{
 				Enabled:   true,
 				SharePath: "/share/kubernetes",

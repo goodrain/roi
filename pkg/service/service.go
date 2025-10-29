@@ -20,26 +20,6 @@ type Service interface {
 	PostCheck() error
 }
 
-// SystemService handles system-level operations and optimizations
-type SystemService interface {
-	Service
-
-	// ConfigureFirewall configures firewall rules
-	ConfigureFirewall() error
-
-	// DisableSELinux disables SELinux
-	DisableSELinux() error
-
-	// ConfigureKernelParameters configures kernel parameters for Kubernetes
-	ConfigureKernelParameters() error
-
-	// SyncTime synchronizes system time with NTP servers
-	SyncTime() error
-
-	// OptimizeSystem performs general system optimizations
-	OptimizeSystem() error
-}
-
 // StorageService handles storage configuration (LVM, NFS)
 type StorageService interface {
 	Service
@@ -89,13 +69,6 @@ type ComponentService interface {
 
 	// InstallRainbond installs Rainbond platform
 	InstallRainbond() error
-}
-
-// NewSystemService creates a new system service for a machine
-func NewSystemService(machineScope *scope.MachineScope) SystemService {
-	return &SystemServiceImpl{
-		machineScope: machineScope,
-	}
 }
 
 // NewStorageService creates a new storage service

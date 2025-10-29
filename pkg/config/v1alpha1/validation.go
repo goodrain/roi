@@ -187,51 +187,28 @@ func (c *Cluster) validateKubernetes() error {
 func (c *Cluster) validateStorage() error {
 	var errs []string
 
-	// Validate LVM config
+	// Validate LVM config (simplified auto-config)
 	if c.Storage.LVM.Enabled {
-		if len(c.Storage.LVM.Configs) == 0 {
-			errs = append(errs, "spec.storage.lvm.configs is required when LVM is enabled")
-		}
-
-		hostMap := make(map[string]bool)
-		for _, host := range c.Hosts {
-			hostMap[host.Name] = true
-		}
-
-		for nodeName, lvmConfig := range c.Storage.LVM.Configs {
-			// Check if node exists
-			if !hostMap[nodeName] {
-				errs = append(errs, fmt.Sprintf("spec.storage.lvm.configs['%s']: node not found in hosts", nodeName))
-				continue
-			}
-
-			// Check devices
-			if len(lvmConfig.Devices) == 0 {
-				errs = append(errs, fmt.Sprintf("spec.storage.lvm.configs['%s'].devices: at least one device is required", nodeName))
-			}
-
-			// Check VG name
-			if lvmConfig.VGName == "" {
-				errs = append(errs, fmt.Sprintf("spec.storage.lvm.configs['%s'].vgName is required", nodeName))
-			}
-
-			// Check LVs
-			if len(lvmConfig.LVs) == 0 {
-				errs = append(errs, fmt.Sprintf("spec.storage.lvm.configs['%s'].lvs: at least one logical volume is required", nodeName))
-			}
-
-			for j, lv := range lvmConfig.LVs {
-				if lv.Name == "" {
-					errs = append(errs, fmt.Sprintf("spec.storage.lvm.configs['%s'].lvs[%d].name is required", nodeName, j))
+		// Check if using percentage-based allocation
+		if c.Storage.LVM.RKE2Size == "" && c.Storage.LVM.RainbondSize == "" {
+			// Using percentages
+			if c.Storage.LVM.RKE2Percentage == 0 && c.Storage.LVM.RainbondPercentage == 0 {
+				// Use defaults (70/30) - no error
+			} else {
+				// Validate percentages sum to 100
+				total := c.Storage.LVM.RKE2Percentage + c.Storage.LVM.RainbondPercentage
+				if total != 100 {
+					errs = append(errs, fmt.Sprintf("spec.storage.lvm: RKE2Percentage + RainbondPercentage must equal 100 (got %d)", total))
 				}
-				if lv.Size == "" {
-					errs = append(errs, fmt.Sprintf("spec.storage.lvm.configs['%s'].lvs[%d].size is required", nodeName, j))
+				if c.Storage.LVM.RKE2Percentage < 0 || c.Storage.LVM.RKE2Percentage > 100 {
+					errs = append(errs, "spec.storage.lvm.rke2Percentage must be between 0 and 100")
 				}
-				if lv.MountPath == "" {
-					errs = append(errs, fmt.Sprintf("spec.storage.lvm.configs['%s'].lvs[%d].mountPath is required", nodeName, j))
+				if c.Storage.LVM.RainbondPercentage < 0 || c.Storage.LVM.RainbondPercentage > 100 {
+					errs = append(errs, "spec.storage.lvm.rainbondPercentage must be between 0 and 100")
 				}
 			}
 		}
+		// Fixed sizes don't need validation here (will be validated during execution)
 	}
 
 	// Validate NFS config

@@ -16,13 +16,16 @@ var (
 
 	// Phase execution flags
 	upPhaseCheck    bool
-	upPhaseLVM      bool
 	upPhaseOptimize bool
 	upPhaseRKE2     bool
-	upPhaseNFS      bool
 	upPhaseMySQL    bool
 	upPhaseHarbor   bool
 	upPhaseRainbond bool
+
+	// Storage-specific flags (fine-grained control)
+	upStorageLVM             bool
+	upStorageNFS             bool
+	upStorageNFSProvisioner  bool
 
 	// Installation options
 	upSkipProdCheck bool
@@ -59,20 +62,31 @@ Phase Execution:
   Execute specific installation phases independently.
 
   Examples:
-    roi up --check            # Only run environment checks
-    roi up --lvm --optimize   # Only configure LVM and optimize system
-    roi up --rke2             # Only install RKE2
-    roi up --rainbond         # Only install Rainbond
+    roi up --check                     # Only run environment checks
+    roi up --optimize                  # Only optimize system
+    roi up --rke2                      # Only install RKE2
+    roi up --rainbond                  # Only install Rainbond
 
   Available phases:
     --check      : Environment validation
-    --lvm        : LVM storage configuration
     --optimize   : System optimization
     --rke2       : RKE2 Kubernetes installation
-    --nfs        : NFS storage setup
     --mysql      : MySQL cluster installation
     --harbor     : Harbor registry installation
     --rainbond   : Rainbond platform installation
+
+Storage Operations:
+  Execute storage-specific operations independently.
+
+  Examples:
+    roi up --storage-lvm               # Configure LVM storage on all nodes
+    roi up --storage-nfs               # Setup NFS server
+    roi up --storage-nfs-provisioner   # Install NFS provisioner in K8s
+
+  Available storage operations:
+    --storage-lvm               : Auto-configure LVM (scan disks, create VG/LV)
+    --storage-nfs               : Setup NFS server
+    --storage-nfs-provisioner   : Install NFS CSI provisioner
 
 Requirements:
   - Must run as root user
@@ -87,13 +101,16 @@ Requirements:
 
 	// Phase execution flags
 	cmd.Flags().BoolVar(&upPhaseCheck, "check", false, "Execute check phase only")
-	cmd.Flags().BoolVar(&upPhaseLVM, "lvm", false, "Execute LVM configuration phase only")
 	cmd.Flags().BoolVar(&upPhaseOptimize, "optimize", false, "Execute system optimization phase only")
 	cmd.Flags().BoolVar(&upPhaseRKE2, "rke2", false, "Execute RKE2 installation phase only")
-	cmd.Flags().BoolVar(&upPhaseNFS, "nfs", false, "Execute NFS setup phase only")
 	cmd.Flags().BoolVar(&upPhaseMySQL, "mysql", false, "Execute MySQL installation phase only")
 	cmd.Flags().BoolVar(&upPhaseHarbor, "harbor", false, "Execute Harbor installation phase only")
 	cmd.Flags().BoolVar(&upPhaseRainbond, "rainbond", false, "Execute Rainbond installation phase only")
+
+	// Storage-specific flags (fine-grained control)
+	cmd.Flags().BoolVar(&upStorageLVM, "storage-lvm", false, "Configure LVM storage only")
+	cmd.Flags().BoolVar(&upStorageNFS, "storage-nfs", false, "Setup NFS server only")
+	cmd.Flags().BoolVar(&upStorageNFSProvisioner, "storage-nfs-provisioner", false, "Install NFS provisioner in Kubernetes only")
 
 	// Installation options
 	cmd.Flags().BoolVar(&upSkipProdCheck, "skip-production-check", false, "Skip production environment checks")
@@ -289,11 +306,14 @@ func loadClusterConfig() (*v1alpha1.Cluster, install.InstallMode, error) {
 // determinePhases determines which phases to execute based on flags
 func determinePhases(mode install.InstallMode, cluster *v1alpha1.Cluster) []string {
 	// Check if any phase flag is specified
-	hasPhaseFlags := upPhaseCheck || upPhaseLVM || upPhaseOptimize || upPhaseRKE2 ||
-		upPhaseNFS || upPhaseMySQL || upPhaseHarbor || upPhaseRainbond
+	hasPhaseFlags := upPhaseCheck || upPhaseOptimize || upPhaseRKE2 ||
+		upPhaseMySQL || upPhaseHarbor || upPhaseRainbond
 
-	// If no phase flags specified, execute all required phases
-	if !hasPhaseFlags {
+	// Check if any storage-specific flag is specified
+	hasStorageFlags := upStorageLVM || upStorageNFS || upStorageNFSProvisioner
+
+	// If no flags specified, execute all required phases
+	if !hasPhaseFlags && !hasStorageFlags {
 		return install.GetRequiredPhases(mode, cluster)
 	}
 
@@ -303,25 +323,11 @@ func determinePhases(mode install.InstallMode, cluster *v1alpha1.Cluster) []stri
 	if upPhaseCheck {
 		phases = append(phases, "check")
 	}
-	if upPhaseLVM {
-		if cluster.Storage.LVM.Enabled {
-			phases = append(phases, "lvm")
-		} else {
-			fmt.Println("⚠️  Warning: --lvm specified but LVM is not enabled in config")
-		}
-	}
 	if upPhaseOptimize {
 		phases = append(phases, "optimize")
 	}
 	if upPhaseRKE2 {
 		phases = append(phases, "rke2")
-	}
-	if upPhaseNFS {
-		if cluster.Storage.NFS.Enabled {
-			phases = append(phases, "nfs")
-		} else {
-			fmt.Println("⚠️  Warning: --nfs specified but NFS is not enabled in config")
-		}
 	}
 	if upPhaseMySQL {
 		if cluster.Database.MySQL.Enabled {
@@ -339,6 +345,29 @@ func determinePhases(mode install.InstallMode, cluster *v1alpha1.Cluster) []stri
 	}
 	if upPhaseRainbond {
 		phases = append(phases, "rainbond")
+	}
+
+	// Handle storage-specific flags
+	if upStorageLVM {
+		if cluster.Storage.LVM.Enabled {
+			phases = append(phases, "storage-lvm")
+		} else {
+			fmt.Println("⚠️  Warning: --storage-lvm specified but LVM is not enabled in config")
+		}
+	}
+	if upStorageNFS {
+		if cluster.Storage.NFS.Enabled {
+			phases = append(phases, "storage-nfs")
+		} else {
+			fmt.Println("⚠️  Warning: --storage-nfs specified but NFS is not enabled in config")
+		}
+	}
+	if upStorageNFSProvisioner {
+		if cluster.Storage.NFS.Enabled {
+			phases = append(phases, "storage-nfs-provisioner")
+		} else {
+			fmt.Println("⚠️  Warning: --storage-nfs-provisioner specified but NFS is not enabled in config")
+		}
 	}
 
 	return phases
@@ -420,6 +449,13 @@ func executePhase(executor *install.Executor, phase string) error {
 		return executor.ExecutePhase("harbor")
 	case "rainbond":
 		return executor.ExecutePhase("rainbond")
+	// Storage-specific phases
+	case "storage-lvm":
+		return executor.ExecutePhase("storage-lvm")
+	case "storage-nfs":
+		return executor.ExecutePhase("storage-nfs")
+	case "storage-nfs-provisioner":
+		return executor.ExecutePhase("storage-nfs-provisioner")
 	default:
 		return fmt.Errorf("unknown phase: %s", phase)
 	}

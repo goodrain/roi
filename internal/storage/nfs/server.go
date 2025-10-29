@@ -1,0 +1,237 @@
+package nfs
+
+import (
+	"fmt"
+
+	"github.com/rainbond/rainbond-offline-installer/pkg/logger"
+	"github.com/rainbond/rainbond-offline-installer/pkg/scope"
+)
+
+// PreCheckServer performs pre-installation checks for NFS server
+func (s *Service) PreCheckServer(conn scope.SSHConnection) error {
+	sharePath := s.config.SharePath
+
+	logger.Log.Info("Checking NFS server requirements...")
+
+	// Check if share path parent directory exists and is writable
+	parentDir := sharePath
+	if len(sharePath) > 1 {
+		// Get parent directory
+		for i := len(sharePath) - 1; i >= 0; i-- {
+			if sharePath[i] == '/' && i > 0 {
+				parentDir = sharePath[:i]
+				break
+			}
+		}
+	}
+
+	// Check parent directory accessibility
+	stdout, _, err := conn.RunCommand(fmt.Sprintf("test -w %s && echo 'ok' || echo 'not writable'", parentDir))
+	if err == nil && stdout != "ok\n" {
+		logger.Log.Warnf("Parent directory %s may not be writable, will try to create anyway", parentDir)
+	}
+
+	logger.Log.Info("✓ NFS server pre-check passed")
+	return nil
+}
+
+// InstallServer installs and configures NFS server
+func (s *Service) InstallServer(conn scope.SSHConnection) error {
+	sharePath := s.config.SharePath
+
+	logger.Log.Info("Installing NFS server...")
+
+	// Step 1: Install NFS server packages
+	logger.Log.Info("Installing NFS server packages...")
+	script := `
+set -e
+
+# Detect OS type
+if [ -f /etc/redhat-release ] || [ -f /etc/centos-release ]; then
+    # RHEL/CentOS
+    yum install -y nfs-utils rpcbind
+elif [ -f /etc/debian_version ]; then
+    # Debian/Ubuntu
+    apt-get update
+    apt-get install -y nfs-kernel-server rpcbind
+else
+    echo "Unsupported OS"
+    exit 1
+fi
+`
+	stdout, stderr, err := conn.RunScript(script)
+	if err != nil {
+		logger.Log.Errorf("Failed to install NFS packages - stdout: %s, stderr: %s", stdout, stderr)
+		return fmt.Errorf("failed to install NFS server packages: %w", err)
+	}
+	logger.Log.Info("✓ NFS server packages installed")
+
+	// Step 2: Start and enable rpcbind
+	logger.Log.Info("Starting rpcbind service...")
+	_, stderr, err = conn.RunCommand("systemctl start rpcbind && systemctl enable rpcbind")
+	if err != nil {
+		logger.Log.Errorf("Failed to start rpcbind - stderr: %s", stderr)
+		return fmt.Errorf("failed to start rpcbind service: %w", err)
+	}
+
+	// Verify rpcbind is running
+	stdout, _, err = conn.RunCommand("systemctl is-active rpcbind")
+	if err != nil || stdout != "active\n" {
+		return fmt.Errorf("rpcbind service is not active")
+	}
+	logger.Log.Info("✓ rpcbind service started")
+
+	// Step 3: Start and enable NFS server
+	logger.Log.Info("Starting NFS server service...")
+	script = `
+set -e
+
+# Try different NFS service names
+if systemctl list-unit-files | grep -q nfs-server.service; then
+    systemctl start nfs-server
+    systemctl enable nfs-server
+elif systemctl list-unit-files | grep -q nfs-kernel-server.service; then
+    systemctl start nfs-kernel-server
+    systemctl enable nfs-kernel-server
+else
+    echo "NFS server service not found"
+    exit 1
+fi
+`
+	stdout, stderr, err = conn.RunScript(script)
+	if err != nil {
+		logger.Log.Errorf("Failed to start NFS server - stdout: %s, stderr: %s", stdout, stderr)
+		return fmt.Errorf("failed to start NFS server service: %w", err)
+	}
+
+	// Verify NFS server is running
+	stdout, _, _ = conn.RunCommand("systemctl is-active nfs-server 2>/dev/null || systemctl is-active nfs-kernel-server 2>/dev/null")
+	if stdout != "active\n" {
+		return fmt.Errorf("NFS server service is not active")
+	}
+	logger.Log.Info("✓ NFS server service started")
+
+	// Step 4: Configure firewall (if firewalld is running)
+	logger.Log.Info("Configuring firewall rules...")
+	stdout, _, err = conn.RunCommand("systemctl is-active firewalld 2>/dev/null || echo 'inactive'")
+	if stdout == "active\n" {
+		logger.Log.Info("Firewalld is active, adding NFS rules...")
+		script = `
+set -e
+firewall-cmd --permanent --add-service=nfs
+firewall-cmd --permanent --add-service=rpc-bind
+firewall-cmd --permanent --add-service=mountd
+firewall-cmd --reload
+`
+		_, stderr, err = conn.RunScript(script)
+		if err != nil {
+			logger.Log.Warnf("Failed to configure firewall rules (stderr: %s), continuing anyway", stderr)
+		} else {
+			logger.Log.Info("✓ Firewall rules configured")
+		}
+	} else {
+		logger.Log.Info("Firewalld is not active, skipping firewall configuration")
+	}
+
+	// Step 5: Create share directory
+	logger.Log.Infof("Creating NFS share directory: %s", sharePath)
+	_, stderr, err = conn.RunCommand(fmt.Sprintf("mkdir -p %s && chmod 777 %s", sharePath, sharePath))
+	if err != nil {
+		logger.Log.Errorf("Failed to create share directory - stderr: %s", stderr)
+		return fmt.Errorf("failed to create share directory: %w", err)
+	}
+	logger.Log.Info("✓ Share directory created")
+
+	// Step 6: Configure NFS exports
+	logger.Log.Infof("Configuring NFS exports for %s", sharePath)
+	exportEntry := fmt.Sprintf("%s *(rw,sync,no_root_squash,no_subtree_check)", sharePath)
+	script = fmt.Sprintf(`
+set -e
+
+# Check if export already exists
+if ! grep -q "^%s " /etc/exports; then
+    echo "%s" >> /etc/exports
+    echo "Export added"
+else
+    echo "Export already exists"
+fi
+
+# Apply exports
+exportfs -ra
+
+# Verify export
+if ! exportfs | grep -q "%s"; then
+    echo "Failed to export share"
+    exit 1
+fi
+`, sharePath, exportEntry, sharePath)
+
+	stdout, stderr, err = conn.RunScript(script)
+	if err != nil {
+		logger.Log.Errorf("Failed to configure NFS exports - stdout: %s, stderr: %s", stdout, stderr)
+		return fmt.Errorf("failed to configure NFS exports: %w", err)
+	}
+	logger.Log.Info("✓ NFS exports configured")
+
+	logger.Log.Infof("✓ NFS server setup completed - share path: %s", sharePath)
+	return nil
+}
+
+// PostCheckServer verifies NFS server is working correctly
+func (s *Service) PostCheckServer(conn scope.SSHConnection) error {
+	sharePath := s.config.SharePath
+
+	logger.Log.Info("Verifying NFS server configuration...")
+
+	// Check if rpcbind is running
+	stdout, _, err := conn.RunCommand("systemctl is-active rpcbind")
+	if err != nil || stdout != "active\n" {
+		return fmt.Errorf("rpcbind service is not running")
+	}
+
+	// Check if NFS server is running
+	stdout, _, _ = conn.RunCommand("systemctl is-active nfs-server 2>/dev/null || systemctl is-active nfs-kernel-server 2>/dev/null")
+	if stdout != "active\n" {
+		return fmt.Errorf("NFS server service is not running")
+	}
+
+	// Check if share directory exists
+	stdout, _, err = conn.RunCommand(fmt.Sprintf("test -d %s && echo 'exists' || echo 'not found'", sharePath))
+	if err != nil || stdout != "exists\n" {
+		return fmt.Errorf("share directory %s does not exist", sharePath)
+	}
+
+	// Check if export is active
+	stdout, _, err = conn.RunCommand(fmt.Sprintf("exportfs | grep -q '%s' && echo 'ok' || echo 'not exported'", sharePath))
+	if err != nil || stdout != "ok\n" {
+		return fmt.Errorf("NFS export for %s is not active", sharePath)
+	}
+
+	logger.Log.Info("✓ NFS server verification passed")
+	return nil
+}
+
+// GetServerStatus returns the current status of NFS server
+func (s *Service) GetServerStatus(conn scope.SSHConnection) (*ServerStatus, error) {
+	status := &ServerStatus{
+		SharePath: s.config.SharePath,
+	}
+
+	// Check rpcbind
+	stdout, _, _ := conn.RunCommand("systemctl is-active rpcbind")
+	status.RpcbindRunning = (stdout == "active\n")
+
+	// Check NFS server
+	stdout, _, _ = conn.RunCommand("systemctl is-active nfs-server 2>/dev/null || systemctl is-active nfs-kernel-server 2>/dev/null")
+	status.NfsRunning = (stdout == "active\n")
+
+	// Check exports
+	stdout, _, _ = conn.RunCommand("exportfs")
+	if stdout != "" {
+		status.ExportActive = true
+		// Parse exports (simplified)
+		status.Exports = []string{stdout}
+	}
+
+	return status, nil
+}
