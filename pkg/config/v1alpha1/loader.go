@@ -47,12 +47,8 @@ func (c *Cluster) ApplyDefaults() {
 	}
 
 	// Default NFS settings
-	if c.Storage.NFS.Enabled && c.Storage.NFS.StorageClass.Name == "" {
-		c.Storage.NFS.StorageClass.Name = "nfs-storage"
-	}
-	if c.Storage.NFS.Enabled && c.Storage.NFS.StorageClass.ReclaimPolicy == "" {
-		c.Storage.NFS.StorageClass.ReclaimPolicy = "Delete"
-	}
+	// StorageClass.Enabled defaults to true if not specified
+	// Other StorageClass settings use fixed defaults in the provisioner
 
 	// Default Harbor settings
 	if c.Registry.Harbor.Enabled && c.Registry.Harbor.Version == "" {
@@ -145,7 +141,7 @@ func (c *Cluster) AutoInfer() {
 	// Infer StorageClass for MySQL if NFS is enabled
 	if c.Database.MySQL.Enabled && c.Storage.NFS.Enabled {
 		if c.Database.MySQL.Persistence.StorageClass == "" {
-			c.Database.MySQL.Persistence.StorageClass = c.Storage.NFS.StorageClass.Name
+			c.Database.MySQL.Persistence.StorageClass = "nfs-storage" // Fixed NFS SC name
 		}
 	}
 
@@ -157,7 +153,7 @@ func (c *Cluster) AutoInfer() {
 				for _, component := range []string{"registry", "database", "redis", "trivy"} {
 					if compConfig, ok := pvc[component].(map[string]interface{}); ok {
 						if _, hasStorageClass := compConfig["storageClass"]; !hasStorageClass {
-							compConfig["storageClass"] = c.Storage.NFS.StorageClass.Name
+							compConfig["storageClass"] = "nfs-storage" // Fixed NFS SC name
 						}
 					}
 				}

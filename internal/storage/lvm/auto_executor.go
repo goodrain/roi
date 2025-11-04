@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/rainbond/rainbond-offline-installer/internal/repository"
 	"github.com/rainbond/rainbond-offline-installer/pkg/config/v1alpha1"
 	"github.com/rainbond/rainbond-offline-installer/pkg/logger"
 	"github.com/rainbond/rainbond-offline-installer/pkg/scope"
@@ -11,15 +12,17 @@ import (
 
 // AutoExecutor executes automatic LVM configuration
 type AutoExecutor struct {
-	conn   scope.SSHConnection
-	config *v1alpha1.LVMConfig
+	conn    scope.SSHConnection
+	config  *v1alpha1.LVMConfig
+	cluster *v1alpha1.Cluster
 }
 
 // NewAutoExecutor creates a new auto executor
-func NewAutoExecutor(conn scope.SSHConnection, config *v1alpha1.LVMConfig) *AutoExecutor {
+func NewAutoExecutor(conn scope.SSHConnection, cluster *v1alpha1.Cluster) *AutoExecutor {
 	return &AutoExecutor{
-		conn:   conn,
-		config: config,
+		conn:    conn,
+		config:  &cluster.Storage.LVM,
+		cluster: cluster,
 	}
 }
 
@@ -97,54 +100,31 @@ func (e *AutoExecutor) AutoExecute() error {
 
 // checkPrerequisites checks if LVM tools are installed
 func (e *AutoExecutor) checkPrerequisites() error {
-	logger.Log.Info("Checking prerequisites...")
+	logger.Log.Info("Checking LVM prerequisites...")
 
-	// Check for lvm2 package
-	_, _, err := e.conn.RunCommand("which pvcreate vgcreate lvcreate")
+	// Create repository manager (auto-detects online/offline mode)
+	repoMgr, err := repository.NewManager(&repository.Config{
+		OfflineConfig: e.cluster.Storage.Offline,
+		Conn:          e.conn,
+		Component:     "LVM",
+	})
 	if err != nil {
-		logger.Log.Info("LVM tools not found, installing...")
-		// Install lvm2
-		script := `
-if [ -f /etc/redhat-release ] || [ -f /etc/centos-release ]; then
-    yum install -y lvm2
-elif [ -f /etc/debian_version ]; then
-    apt-get update && apt-get install -y lvm2
-else
-    echo "Unsupported OS"
-    exit 1
-fi
-`
-		_, stderr, err := e.conn.RunScript(script)
-		if err != nil {
-			return fmt.Errorf("failed to install lvm2 (stderr: %s): %w", stderr, err)
-		}
-		logger.Log.Info("✓ LVM tools installed")
-	} else {
-		logger.Log.Info("✓ LVM tools found")
+		return fmt.Errorf("failed to create repository manager: %w", err)
 	}
 
-	// Check for XFS tools
-	_, _, err = e.conn.RunCommand("which mkfs.xfs")
-	if err != nil {
-		logger.Log.Info("XFS tools not found, installing...")
-		script := `
-if [ -f /etc/redhat-release ] || [ -f /etc/centos-release ]; then
-    yum install -y xfsprogs
-elif [ -f /etc/debian_version ]; then
-    apt-get update && apt-get install -y xfsprogs
-else
-    echo "Unsupported OS"
-    exit 1
-fi
-`
-		_, stderr, err := e.conn.RunScript(script)
-		if err != nil {
-			return fmt.Errorf("failed to install xfsprogs (stderr: %s): %w", stderr, err)
-		}
-		logger.Log.Info("✓ XFS tools installed")
-	} else {
-		logger.Log.Info("✓ XFS tools found")
+	// Setup repository
+	if err := repoMgr.Setup(); err != nil {
+		return fmt.Errorf("failed to setup repository: %w", err)
 	}
+	defer repoMgr.Restore()
+
+	// Install LVM and XFS tools
+	packages := []string{"lvm2", "xfsprogs"}
+	if err := repoMgr.InstallPackages(packages); err != nil {
+		return fmt.Errorf("failed to install LVM packages: %w", err)
+	}
+
+	logger.Log.Info("✓ LVM prerequisites checked")
 
 	return nil
 }

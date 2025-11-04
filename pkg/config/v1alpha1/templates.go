@@ -110,11 +110,9 @@ func generateThreeNodesTemplate() *Cluster {
 				Enabled:   true,
 				SharePath: "/share/kubernetes",
 				StorageClass: NFSSCConfig{
-				Name:          "nfs-storage",
-				IsDefault:     true,
-				ReclaimPolicy: "Delete",
+					Enabled: true,
+				},
 			},
-		},
 	},
 		Registry: RegistryConfig{
 			Harbor: HarborConfig{Enabled: false}, // Use built-in for simplicity
@@ -255,12 +253,9 @@ func generateProductionTemplate() *Cluster {
 				Enabled:   true,
 				SharePath: "/share/kubernetes",
 				StorageClass: NFSSCConfig{
-				Name:            "nfs-storage",
-				IsDefault:       true,
-				ReclaimPolicy:   "Delete",
-				ArchiveOnDelete: false,
+					Enabled: true,
+				},
 			},
-		},
 	},
 		Registry: RegistryConfig{
 			Harbor: HarborConfig{

@@ -3,6 +3,7 @@ package nfs
 import (
 	"fmt"
 
+	"github.com/rainbond/rainbond-offline-installer/internal/repository"
 	"github.com/rainbond/rainbond-offline-installer/pkg/logger"
 	"github.com/rainbond/rainbond-offline-installer/pkg/scope"
 )
@@ -41,41 +42,42 @@ func (s *Service) InstallServer(conn scope.SSHConnection) error {
 
 	logger.Log.Info("Installing NFS server...")
 
-	// Step 1: Install NFS server packages
-	logger.Log.Info("Installing NFS server packages...")
-	script := `
-set -e
+	// Step 1: Install NFS server packages using repository manager
+	logger.Log.Info("Setting up repository and installing NFS packages...")
 
-# Detect OS type
-if [ -f /etc/redhat-release ] || [ -f /etc/centos-release ]; then
-    # RHEL/CentOS
-    yum install -y nfs-utils rpcbind
-elif [ -f /etc/debian_version ]; then
-    # Debian/Ubuntu
-    apt-get update
-    apt-get install -y nfs-kernel-server rpcbind
-else
-    echo "Unsupported OS"
-    exit 1
-fi
-`
-	stdout, stderr, err := conn.RunScript(script)
+	// Create repository manager (auto-detects online/offline mode)
+	repoMgr, err := repository.NewManager(&repository.Config{
+		OfflineConfig: s.cluster.Storage.Offline,
+		Conn:          conn,
+		Component:     "NFS",
+	})
 	if err != nil {
-		logger.Log.Errorf("Failed to install NFS packages - stdout: %s, stderr: %s", stdout, stderr)
-		return fmt.Errorf("failed to install NFS server packages: %w", err)
+		return fmt.Errorf("failed to create repository manager: %w", err)
+	}
+
+	// Setup repository
+	if err := repoMgr.Setup(); err != nil {
+		return fmt.Errorf("failed to setup repository: %w", err)
+	}
+	defer repoMgr.Restore()
+
+	// Install NFS packages
+	packages := []string{"nfs-kernel-server", "nfs-common", "rpcbind"}
+	if err := repoMgr.InstallPackages(packages); err != nil {
+		return fmt.Errorf("failed to install NFS packages: %w", err)
 	}
 	logger.Log.Info("✓ NFS server packages installed")
 
 	// Step 2: Start and enable rpcbind
 	logger.Log.Info("Starting rpcbind service...")
-	_, stderr, err = conn.RunCommand("systemctl start rpcbind && systemctl enable rpcbind")
+	_, stderr, err := conn.RunCommand("systemctl start rpcbind && systemctl enable rpcbind")
 	if err != nil {
 		logger.Log.Errorf("Failed to start rpcbind - stderr: %s", stderr)
 		return fmt.Errorf("failed to start rpcbind service: %w", err)
 	}
 
 	// Verify rpcbind is running
-	stdout, _, err = conn.RunCommand("systemctl is-active rpcbind")
+	stdout, _, err := conn.RunCommand("systemctl is-active rpcbind")
 	if err != nil || stdout != "active\n" {
 		return fmt.Errorf("rpcbind service is not active")
 	}
@@ -83,7 +85,7 @@ fi
 
 	// Step 3: Start and enable NFS server
 	logger.Log.Info("Starting NFS server service...")
-	script = `
+	script := `
 set -e
 
 # Try different NFS service names

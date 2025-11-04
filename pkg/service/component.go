@@ -298,10 +298,7 @@ func (s *ComponentServiceImpl) generateHarborValues(harborConfig v1alpha1.Harbor
 
 	// Persistence configuration
 	if cluster.Storage.NFS.Enabled {
-		storageClass := cluster.Storage.NFS.StorageClass.Name
-		if storageClass == "" {
-			storageClass = "nfs-storage"
-		}
+		storageClass := "nfs-storage" // Fixed NFS StorageClass name
 
 		builder.WriteString(fmt.Sprintf(`
 persistence:

@@ -33,14 +33,12 @@ func ValidateMode(mode InstallMode, cluster *v1alpha1.Cluster) error {
 		}
 
 		// Single node mode should not have external components enabled
+		// However, NFS is allowed (NFS server and client on same node)
 		if cluster.Database.MySQL.Enabled {
 			return fmt.Errorf("single-node mode does not support external MySQL (use built-in database)")
 		}
 		if cluster.Registry.Harbor.Enabled {
 			return fmt.Errorf("single-node mode does not support external Harbor (use built-in registry)")
-		}
-		if cluster.Storage.NFS.Enabled {
-			return fmt.Errorf("single-node mode does not support NFS storage")
 		}
 
 	case ModeProduction:
@@ -64,7 +62,7 @@ func ValidateMode(mode InstallMode, cluster *v1alpha1.Cluster) error {
 func GetModeDescription(mode InstallMode) string {
 	switch mode {
 	case ModeSingleNode:
-		return "Single Node (All-in-One): Rainbond with built-in registry and database"
+		return "Single Node (All-in-One): Rainbond with built-in registry and database (NFS optional)"
 	case ModeProduction:
 		return "Production (Multi-Node): Full cluster with external Harbor, MySQL, and NFS"
 	case ModeAuto:
@@ -79,12 +77,21 @@ func GetRequiredPhases(mode InstallMode, cluster *v1alpha1.Cluster) []string {
 	switch mode {
 	case ModeSingleNode:
 		// Single node: minimal phases
-		phases := []string{"check", "optimize", "rke2", "rainbond"}
+		phases := []string{"check"}
 
 		// Add LVM if configured
 		if cluster.Storage.LVM.Enabled {
-			phases = insertAfter(phases, "check", "lvm")
+			phases = append(phases, "lvm")
 		}
+
+		phases = append(phases, "optimize", "rke2")
+
+		// Add NFS if enabled (NFS server and client on same node)
+		if cluster.Storage.NFS.Enabled {
+			phases = append(phases, "nfs")
+		}
+
+		phases = append(phases, "rainbond")
 
 		return phases
 

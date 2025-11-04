@@ -16,21 +16,13 @@ type Service struct {
 func NewService(cluster *v1alpha1.Cluster, sshManager scope.SSHManager) *Service {
 	config := &Config{
 		SharePath:        cluster.Storage.NFS.SharePath,
-		StorageClassName: cluster.Storage.NFS.StorageClass.Name,
-		IsDefaultSC:      cluster.Storage.NFS.StorageClass.IsDefault,
-		ReclaimPolicy:    cluster.Storage.NFS.StorageClass.ReclaimPolicy,
-		ArchiveOnDelete:  cluster.Storage.NFS.StorageClass.ArchiveOnDelete,
+		StorageClassName: "nfs-storage", // Fixed default name
+		SCEnabled:        cluster.Storage.NFS.StorageClass.Enabled,
 	}
 
 	// Set defaults
 	if config.SharePath == "" {
 		config.SharePath = "/share/kubernetes"
-	}
-	if config.StorageClassName == "" {
-		config.StorageClassName = "nfs-storage"
-	}
-	if config.ReclaimPolicy == "" {
-		config.ReclaimPolicy = "Delete"
 	}
 
 	return &Service{

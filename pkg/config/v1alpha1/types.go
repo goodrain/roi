@@ -57,8 +57,29 @@ type KubernetesConfig struct {
 
 // StorageConfig defines storage configurations
 type StorageConfig struct {
-	LVM LVMConfig `yaml:"lvm,omitempty"`
-	NFS NFSConfig `yaml:"nfs,omitempty"`
+	Offline StorageOfflineConfig `yaml:"offline,omitempty"` // Offline repository configuration (shared by LVM and NFS)
+	LVM     LVMConfig            `yaml:"lvm,omitempty"`
+	NFS     NFSConfig            `yaml:"nfs,omitempty"`
+}
+
+// StorageOfflineConfig defines offline repository configuration
+// Used by both LVM and NFS components for package installation
+type StorageOfflineConfig struct {
+	// ISO file path on remote host (absolute path)
+	// Empty: online mode, Non-empty: offline mode
+	ISOPath string `yaml:"isoPath,omitempty"`
+
+	// Different ISOs for different OS types
+	// System auto-selects based on detected OS (ubuntu/centos/debian)
+	ISOPaths map[string]string `yaml:"isoPaths,omitempty"`
+
+	// ISO mount directory (default: /tmp/roi-repository)
+	MountDir string `yaml:"mountDir,omitempty"`
+}
+
+// IsOfflineMode returns true if offline mode is configured
+func (c *StorageOfflineConfig) IsOfflineMode() bool {
+	return c.ISOPath != "" || len(c.ISOPaths) > 0
 }
 
 // LVMConfig defines LVM storage configuration (simplified auto-config)
@@ -80,10 +101,7 @@ type NFSConfig struct {
 
 // NFSSCConfig defines NFS StorageClass configuration
 type NFSSCConfig struct {
-	Name            string `yaml:"name"`                      // StorageClass name (default: nfs-storage)
-	IsDefault       bool   `yaml:"isDefault,omitempty"`       // Set as default StorageClass
-	ReclaimPolicy   string `yaml:"reclaimPolicy,omitempty"`   // Delete, Retain (default: Delete)
-	ArchiveOnDelete bool   `yaml:"archiveOnDelete,omitempty"` // Archive PV on deletion
+	Enabled bool `yaml:"enabled"` // Enable StorageClass creation (default: true)
 }
 
 // RegistryConfig defines image registry configuration

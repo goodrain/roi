@@ -2,11 +2,9 @@ package nfs
 
 // Config represents NFS configuration
 type Config struct {
-	SharePath         string
-	StorageClassName  string
-	IsDefaultSC       bool
-	ReclaimPolicy     string
-	ArchiveOnDelete   bool
+	SharePath        string
+	StorageClassName string
+	SCEnabled        bool
 }
 
 // ServerStatus represents NFS server status

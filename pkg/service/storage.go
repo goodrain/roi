@@ -94,7 +94,7 @@ func (s *StorageServiceImpl) ConfigureLVM() error {
 	logger.Log.Infof("Configuring LVM on host: %s", s.machineScope.Host.Name)
 
 	// Create auto executor
-	autoExecutor := lvm.NewAutoExecutor(conn, &cluster.Storage.LVM)
+	autoExecutor := lvm.NewAutoExecutor(conn, cluster)
 
 	// Execute automatic configuration
 	if err := autoExecutor.AutoExecute(); err != nil {

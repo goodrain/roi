@@ -1,14 +1,40 @@
 package nfs
 
 import (
+	"context"
 	"fmt"
+	"os"
+	"time"
 
+	"github.com/rainbond/rainbond-offline-installer/internal/rainbond"
 	"github.com/rainbond/rainbond-offline-installer/pkg/logger"
 	"github.com/rainbond/rainbond-offline-installer/pkg/scope"
+	"helm.sh/helm/v3/pkg/chart/loader"
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/tools/clientcmd"
 )
 
-// InstallProvisioner installs NFS provisioner in Kubernetes
+const (
+	// Default namespace for NFS provisioner
+	DefaultNamespace = "nfs-provisioner"
+
+	// Default release name
+	DefaultReleaseName = "nfs-provisioner"
+
+	// Kubeconfig path
+	DefaultKubeconfigPath = "/etc/rancher/rke2/rke2.yaml"
+)
+
+// InstallProvisioner installs NFS provisioner in Kubernetes using Helm SDK
 func (s *Service) InstallProvisioner(conn scope.SSHConnection) error {
+	// Check if StorageClass creation is enabled
+	if !s.config.SCEnabled {
+		logger.Log.Info("NFS StorageClass creation is disabled, skipping provisioner installation")
+		return nil
+	}
+
 	logger.Log.Info("Installing NFS provisioner...")
 
 	// Get NFS server configuration
@@ -20,98 +46,162 @@ func (s *Service) InstallProvisioner(conn scope.SSHConnection) error {
 	sharePath := s.config.SharePath
 	storageClassName := s.config.StorageClassName
 
-	// Check if Helm is available
-	_, _, err := conn.RunCommand("helm version")
+	// Step 1: Get or download chart
+	logger.Log.Info("Getting NFS provisioner chart...")
+	chartPath, err := GetChartPath("")
 	if err != nil {
-		return fmt.Errorf("helm is not available, install Helm first")
+		return fmt.Errorf("failed to get chart: %w", err)
 	}
 
-	// Add NFS provisioner Helm repository
-	logger.Log.Info("Adding NFS provisioner Helm repository...")
-	conn.RunCommand("helm repo add nfs-subdir-external-provisioner https://kubernetes-sigs.github.io/nfs-subdir-external-provisioner/")
-	conn.RunCommand("helm repo update")
+	// Step 2: Verify chart can be loaded
+	logger.Log.Infof("Loading chart: %s", chartPath)
+	chart, err := loader.Load(chartPath)
+	if err != nil {
+		return fmt.Errorf("failed to load chart: %w", err)
+	}
+	logger.Log.Infof("✓ Chart loaded: %s-%s", chart.Metadata.Name, chart.Metadata.Version)
 
-	// Create namespace
-	namespace := "nfs-provisioner"
+	// Step 3: Initialize Kubernetes client
+	kubeClient, err := initKubeClient(DefaultKubeconfigPath)
+	if err != nil {
+		return fmt.Errorf("failed to initialize kubernetes client: %w", err)
+	}
+
+	// Step 4: Create namespace
+	namespace := DefaultNamespace
 	logger.Log.Infof("Creating namespace: %s", namespace)
-	conn.RunCommand(fmt.Sprintf("kubectl create namespace %s 2>/dev/null || true", namespace))
-
-	// Prepare values
-	values := fmt.Sprintf(`
-nfs:
-  server: %s
-  path: %s
-
-storageClass:
-  name: %s
-  defaultClass: %t
-  reclaimPolicy: %s
-  archiveOnDelete: %t
-`,
-		nfsServerIP,
-		sharePath,
-		storageClassName,
-		s.config.IsDefaultSC,
-		s.config.ReclaimPolicy,
-		s.config.ArchiveOnDelete,
-	)
-
-	// Write values to file
-	valuesPath := "/tmp/nfs-provisioner-values.yaml"
-	if sshConn, ok := conn.(*scope.SSHConnectionImpl); ok {
-		if err := sshConn.WriteFile(valuesPath, values, 0644); err != nil {
-			return fmt.Errorf("failed to write NFS provisioner values: %w", err)
-		}
-	} else {
-		return fmt.Errorf("unsupported connection type")
+	if err := createNamespace(kubeClient, namespace); err != nil {
+		logger.Log.Debugf("Namespace creation: %v", err)
 	}
 
-	// Install NFS provisioner
-	logger.Log.Info("Installing NFS provisioner via Helm...")
-	installCmd := fmt.Sprintf(
-		"helm upgrade --install nfs-provisioner nfs-subdir-external-provisioner/nfs-subdir-external-provisioner "+
-			"--namespace %s "+
-			"--values %s "+
-			"--wait "+
-			"--timeout 10m",
-		namespace,
-		valuesPath,
-	)
+	// Step 5: Prepare Helm values
+	// Only set minimal required values, let chart use its own defaults
+	values := map[string]interface{}{
+		"nfs": map[string]interface{}{
+			"server": nfsServerIP,
+			"path":   sharePath,
+		},
+		"storageClass": map[string]interface{}{
+			"name":         storageClassName,
+			"defaultClass": true, // Set as default StorageClass
+		},
+	}
 
-	_, stderr, err := conn.RunCommand(installCmd)
+	// Step 6: Create Helm client and install
+	logger.Log.Info("Installing NFS provisioner via Helm SDK...")
+	helmClient, err := rainbond.NewHelmClient(DefaultKubeconfigPath, namespace)
 	if err != nil {
-		return fmt.Errorf("failed to install NFS provisioner (stderr: %s): %w", stderr, err)
+		return fmt.Errorf("failed to create helm client: %w", err)
 	}
 
-	logger.Log.Infof("✓ NFS provisioner installed (StorageClass: %s)", storageClassName)
+	// Install or upgrade the chart
+	timeout := 10 * time.Minute
+	rel, err := helmClient.InstallOrUpgrade(
+		DefaultReleaseName,
+		chartPath,
+		values,
+		true, // wait for resources to be ready
+		timeout,
+	)
+	if err != nil {
+		return fmt.Errorf("failed to install NFS provisioner: %w", err)
+	}
 
-	// Cleanup
-	conn.RunCommand(fmt.Sprintf("rm -f %s", valuesPath))
+	logger.Log.Infof("✓ NFS provisioner installed (Release: %s, Status: %s)", rel.Name, rel.Info.Status.String())
+	logger.Log.Infof("✓ StorageClass: %s", storageClassName)
 
 	return nil
 }
 
 // VerifyProvisioner checks if NFS provisioner is running
 func (s *Service) VerifyProvisioner(conn scope.SSHConnection) error {
-	namespace := "nfs-provisioner"
-
 	logger.Log.Info("Verifying NFS provisioner...")
 
+	// Initialize Kubernetes client
+	kubeClient, err := initKubeClient(DefaultKubeconfigPath)
+	if err != nil {
+		return fmt.Errorf("failed to initialize kubernetes client: %w", err)
+	}
+
+	namespace := DefaultNamespace
+	storageClassName := s.config.StorageClassName
+
 	// Check if deployment exists and is ready
-	cmd := fmt.Sprintf("kubectl get deployment -n %s -o jsonpath='{.items[0].status.readyReplicas}' 2>/dev/null || echo '0'", namespace)
-	stdout, _, err := conn.RunCommand(cmd)
-	if err != nil || stdout == "0" || stdout == "" {
+	deployments, err := kubeClient.AppsV1().Deployments(namespace).List(context.TODO(), metav1.ListOptions{})
+	if err != nil {
+		return fmt.Errorf("failed to list deployments: %w", err)
+	}
+
+	if len(deployments.Items) == 0 {
+		return fmt.Errorf("no deployments found in namespace %s", namespace)
+	}
+
+	// Check if at least one deployment is ready
+	allReady := false
+	for _, deploy := range deployments.Items {
+		if deploy.Status.ReadyReplicas > 0 && deploy.Status.ReadyReplicas == deploy.Status.Replicas {
+			allReady = true
+			break
+		}
+	}
+
+	if !allReady {
 		return fmt.Errorf("NFS provisioner deployment is not ready")
 	}
 
 	// Check if StorageClass exists
-	storageClassName := s.config.StorageClassName
-	cmd = fmt.Sprintf("kubectl get storageclass %s 2>/dev/null && echo 'ok' || echo 'not found'", storageClassName)
-	stdout, _, err = conn.RunCommand(cmd)
-	if err != nil || stdout != "ok\n" {
-		return fmt.Errorf("StorageClass %s not found", storageClassName)
+	_, err = kubeClient.StorageV1().StorageClasses().Get(context.TODO(), storageClassName, metav1.GetOptions{})
+	if err != nil {
+		return fmt.Errorf("StorageClass %s not found: %w", storageClassName, err)
 	}
 
 	logger.Log.Info("✓ NFS provisioner verification passed")
+	return nil
+}
+
+// initKubeClient initializes Kubernetes client
+func initKubeClient(kubeconfigPath string) (kubernetes.Interface, error) {
+	if _, err := os.Stat(kubeconfigPath); err != nil {
+		return nil, fmt.Errorf("kubeconfig not found: %w", err)
+	}
+
+	config, err := clientcmd.BuildConfigFromFlags("", kubeconfigPath)
+	if err != nil {
+		return nil, fmt.Errorf("failed to build kubeconfig: %w", err)
+	}
+
+	clientset, err := kubernetes.NewForConfig(config)
+	if err != nil {
+		return nil, fmt.Errorf("failed to create kubernetes client: %w", err)
+	}
+
+	return clientset, nil
+}
+
+// createNamespace creates a namespace if it doesn't exist
+func createNamespace(kubeClient kubernetes.Interface, namespace string) error {
+	// Check if namespace already exists
+	_, err := kubeClient.CoreV1().Namespaces().Get(context.TODO(), namespace, metav1.GetOptions{})
+	if err == nil {
+		logger.Log.Infof("Namespace %s already exists", namespace)
+		return nil
+	}
+
+	// Create namespace
+	ns := &corev1.Namespace{
+		ObjectMeta: metav1.ObjectMeta{
+			Name: namespace,
+			Labels: map[string]string{
+				"app.kubernetes.io/name": "nfs-provisioner",
+			},
+		},
+	}
+
+	_, err = kubeClient.CoreV1().Namespaces().Create(context.TODO(), ns, metav1.CreateOptions{})
+	if err != nil {
+		return fmt.Errorf("failed to create namespace: %w", err)
+	}
+
+	logger.Log.Infof("✓ Namespace %s created", namespace)
 	return nil
 }

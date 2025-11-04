@@ -66,10 +66,7 @@ func convertStorageConfig(cluster *v1alpha1.Cluster) StorageConfig {
 	storageConfig := StorageConfig{}
 
 	if cluster.Storage.NFS.Enabled {
-		storageConfig.StorageClass = cluster.Storage.NFS.StorageClass.Name
-		if storageConfig.StorageClass == "" {
-			storageConfig.StorageClass = "nfs-storage"
-		}
+		storageConfig.StorageClass = "nfs-storage" // Fixed NFS StorageClass name
 
 		storageConfig.NFS = NFSConfig{
 			Enabled: true,

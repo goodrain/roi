@@ -10,8 +10,8 @@
 # Host configuration
 hosts:
   - name: node1
-    address: 10.10.152.84
-    internalAddress: 10.10.152.84
+    address: 10.10.152.83
+    internalAddress: 10.10.152.83
     user: root
     password: gr123465!
     labels:
@@ -42,6 +42,24 @@ kubernetes:
 
 # Storage configuration
 storage:
+  # Offline repository configuration (shared by LVM and NFS)
+  # For offline installation: specify ISO file path on remote hosts
+  # For online installation: leave empty or comment out
+  offline:
+    # Single ISO path (absolute path on remote hosts)
+    # User must upload ISO file to this location before installation
+    # isoPath: "/root/offline-packages/ubuntu-20.04-amd64-debs.iso"
+
+    # Or specify different ISOs for different OS types
+    # System will auto-select based on detected OS
+    # isoPaths:
+    #   ubuntu: "/root/offline-packages/ubuntu-20.04-amd64-debs.iso"
+    #   centos: "/root/offline-packages/centos-7-x86_64-rpms.iso"
+    #   debian: "/root/offline-packages/debian-11-amd64-debs.iso"
+
+    # ISO mount directory (optional, default: /tmp/roi-repository)
+    # mountDir: "/tmp/roi-repository"
+
   # LVM auto-configuration
   # Automatically scans available disks (>100GB, not in use) and creates:
   # - VG: vg-rainbond
@@ -49,7 +67,7 @@ storage:
   # - LV: lv-rainbond -> /opt/rainbond (default 30%)
   # - Filesystem: XFS
   lvm:
-    enabled: true
+    enabled: false
     devices: []  # Empty for auto-scan all available disks
                  # Or specify devices: ["/dev/sdb", "/dev/sdc"]
 
@@ -65,14 +83,16 @@ storage:
     # The installation will show disk allocation details and prompt for approval
 
   # NFS configuration
+  # NFS server IP is auto-detected from nfs-server role
+  # StorageClass configuration:
+  #   - name: nfs-storage (fixed)
+  #   - defaultClass: true (set as default StorageClass)
+  #   - Other parameters use chart defaults (reclaimPolicy, archiveOnDelete, etc.)
   nfs:
-    enabled: false
+    enabled: true
     sharePath: /share/kubernetes
     storageClass:
-      name: nfs-storage
-      isDefault: true
-      reclaimPolicy: Delete
-      archiveOnDelete: false
+      enabled: true  # Enable/disable StorageClass creation
 
 # Registry configuration - Harbor via Helm
 registry:
@@ -131,7 +151,7 @@ rainbond:
   version: v6.3.4-release
   namespace: rbd-system
   imageHub:
-    enable: true
+    enable: false
     domain: "harbor.example.com:30003"
     namespace: "rainbond"
     username: "admin"
