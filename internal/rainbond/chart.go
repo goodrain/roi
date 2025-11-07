@@ -158,7 +158,7 @@ func (d *ChartDownloader) downloadFile(url, destPath string) error {
 	return nil
 }
 
-// GetChartPath 获取或下载Chart文件路径
+// GetChartPath 获取Chart文件路径（从本地离线包）
 func GetChartPath(config *InstallConfig) (string, error) {
 	// 如果配置了Chart路径且文件存在，直接使用
 	if config.ChartPath != "" {
@@ -176,15 +176,29 @@ func GetChartPath(config *InstallConfig) (string, error) {
 		return defaultPath, nil
 	}
 
-	// 需要下载
-	logger.Log.Info("Chart file not found, downloading...")
-
-	// 从版本号中提取Chart版本
-	// 例如: v5.17.2-release -> 5.17.2
+	// 检查 offline-packages 目录
 	chartVersion := extractChartVersion(config.Version)
+	chartFileName := fmt.Sprintf("rainbond-%s.tgz", chartVersion)
+	offlineChartPath := filepath.Join("./offline-packages", chartFileName)
 
-	downloader := NewChartDownloader(chartVersion, ".")
-	return downloader.Download()
+	if _, err := os.Stat(offlineChartPath); err == nil {
+		logger.Log.Infof("Using chart from offline packages: %s", offlineChartPath)
+		return offlineChartPath, nil
+	}
+
+	// Chart 文件未找到，提示用户下载
+	logger.Log.Error("")
+	logger.Log.Errorf("Rainbond Chart file not found: %s", chartFileName)
+	logger.Log.Error("")
+	logger.Log.Error("Expected locations:")
+	logger.Log.Errorf("  1. %s", defaultPath)
+	logger.Log.Errorf("  2. %s", offlineChartPath)
+	logger.Log.Error("")
+	logger.Log.Error("Please download offline packages first by running:")
+	logger.Log.Error("  roi download")
+	logger.Log.Error("")
+
+	return "", fmt.Errorf("chart file not found, please run 'roi download' first")
 }
 
 // extractChartVersion 从Rainbond版本中提取Chart版本

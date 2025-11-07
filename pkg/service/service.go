@@ -61,8 +61,11 @@ type ComponentService interface {
 	// InstallHelm installs Helm
 	InstallHelm() error
 
-	// InstallHarbor installs Harbor via Helm
+	// InstallHarbor installs Harbor via Helm (DEPRECATED)
 	InstallHarbor() error
+
+	// InstallHarborStandalone installs Harbor on dedicated nodes using Docker Compose
+	InstallHarborStandalone() error
 
 	// InstallMySQL installs MySQL cluster
 	InstallMySQL() error

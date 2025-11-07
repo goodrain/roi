@@ -103,8 +103,9 @@ func (e *Executor) executePhase(phase string) error {
 		return e.phaseNFS()
 	case "mysql":
 		return e.phaseMySQL()
-	case "harbor":
-		return e.phaseHarbor()
+	// TODO: Harbor installation - to be implemented later
+	// case "harbor":
+	// 	return e.phaseHarbor()
 	case "rainbond":
 		return e.phaseRainbond()
 	// Storage-specific phases
@@ -408,10 +409,12 @@ func (e *Executor) phaseHarbor() error {
 	// Create component service
 	componentService := service.NewComponentService(e.clusterScope)
 
-	// Install Harbor via Helm
-	if err := componentService.Install(); err != nil {
+	// Install Harbor only (using standalone Docker Compose deployment)
+	if err := componentService.InstallHarborStandalone(); err != nil {
 		return fmt.Errorf("failed to install Harbor: %w", err)
 	}
+
+	logger.Log.Success("Harbor registry installed successfully")
 
 	return nil
 }
@@ -491,6 +494,26 @@ func (e *Executor) phaseStorageNFS() error {
 	nfsHost := cluster.GetNFSServerHost()
 	if nfsHost == nil {
 		return fmt.Errorf("NFS server host not configured")
+	}
+
+	// Prompt user to confirm NFS share directory (for single-node mode)
+	if cluster.IsSingleNodeMode() {
+		sharePath := cluster.Storage.NFS.SharePath
+		fmt.Printf("\n📁 NFS Storage Configuration\n")
+		fmt.Printf("   NFS share directory will be created at: %s\n", sharePath)
+		fmt.Printf("   This directory will be used for persistent storage in Kubernetes.\n\n")
+		fmt.Print("   Continue with this directory? [Y/n]: ")
+
+		var response string
+		fmt.Scanln(&response)
+
+		if response == "n" || response == "N" || response == "no" {
+			fmt.Println("\n   Installation cancelled.")
+			fmt.Println("   Please edit the configuration file to change the NFS share path:")
+			fmt.Printf("   Edit 'storage.nfs.sharePath' in %s\n", "cluster.yaml")
+			return fmt.Errorf("user cancelled NFS directory creation")
+		}
+		fmt.Println()
 	}
 
 	logger.Log.Step("Setting up NFS server on %s...", nfsHost.Name)

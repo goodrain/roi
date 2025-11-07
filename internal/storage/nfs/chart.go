@@ -162,26 +162,27 @@ func (d *ChartDownloader) downloadFile(url, destPath string) error {
 
 // GetChartPath gets or downloads the chart file path
 func GetChartPath(version string) (string, error) {
-	// Check current directory for the chart file
-	chartFileName := fmt.Sprintf("%s-%s.tgz", ChartName, DefaultChartVersion)
+	chartVersion := DefaultChartVersion
 	if version != "" {
-		chartFileName = fmt.Sprintf("%s-%s.tgz", ChartName, version)
+		chartVersion = version
+	}
+	chartFileName := fmt.Sprintf("%s-%s.tgz", ChartName, chartVersion)
+
+	// 优先级1: 检查 offline-packages 目录
+	offlinePath := filepath.Join("./offline-packages", chartFileName)
+	if _, err := os.Stat(offlinePath); err == nil {
+		logger.Log.Infof("Using offline package: %s", offlinePath)
+		return offlinePath, nil
 	}
 
-	// Check if chart exists in current directory
+	// 优先级2: 检查当前目录
 	if _, err := os.Stat(chartFileName); err == nil {
 		logger.Log.Infof("Using local chart: %s", chartFileName)
 		return chartFileName, nil
 	}
 
-	// Chart not found, need to download
+	// 优先级3: 下载
 	logger.Log.Info("Chart file not found locally, downloading...")
-
-	chartVersion := DefaultChartVersion
-	if version != "" {
-		chartVersion = version
-	}
-
 	downloader := NewChartDownloader(chartVersion, ".")
 	return downloader.Download()
 }

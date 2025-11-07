@@ -3,6 +3,7 @@ package scope
 import (
 	"fmt"
 	"io"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -116,6 +117,37 @@ func isLocalhost(address string) bool {
 	currentHostname, err := os.Hostname()
 	if err == nil && address == currentHostname {
 		return true
+	}
+
+	// Check if address is one of the local machine's IP addresses
+	if isLocalIP(address) {
+		return true
+	}
+
+	return false
+}
+
+// isLocalIP checks if the given IP address belongs to the local machine
+func isLocalIP(address string) bool {
+	// Parse the address as IP
+	targetIP := net.ParseIP(address)
+	if targetIP == nil {
+		return false
+	}
+
+	// Get all local IP addresses
+	addrs, err := net.InterfaceAddrs()
+	if err != nil {
+		return false
+	}
+
+	// Check if target IP matches any local IP
+	for _, addr := range addrs {
+		if ipNet, ok := addr.(*net.IPNet); ok {
+			if ipNet.IP.Equal(targetIP) {
+				return true
+			}
+		}
 	}
 
 	return false

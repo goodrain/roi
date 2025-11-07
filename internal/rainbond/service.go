@@ -20,10 +20,10 @@ import (
 
 // Service Rainbond安装服务
 type Service struct {
-	cluster      *v1alpha1.Cluster
-	sshManager   scope.SSHManager
-	config       *InstallConfig
-	kubeClient   kubernetes.Interface
+	cluster        *v1alpha1.Cluster
+	sshManager     scope.SSHManager
+	config         *InstallConfig
+	kubeClient     kubernetes.Interface
 	kubeconfigPath string
 }
 
@@ -250,7 +250,7 @@ func (s *Service) installHelmChart(_ *chart.Chart, values map[string]interface{}
 		DefaultReleaseName,
 		chartPath,
 		values,
-		false,  // wait=false，不等待资源就绪
+		false, // wait=false，不等待资源就绪
 		timeout,
 	)
 	if err != nil {

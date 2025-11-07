@@ -25,10 +25,10 @@ func (c *Cluster) GetHostsByRole(role string) []*HostConfig {
 		hostNames = c.RoleGroups.Master
 	case "worker":
 		hostNames = c.RoleGroups.Worker
-	case "gateway":
-		hostNames = c.RoleGroups.Gateway
-	case "chaos":
-		hostNames = c.RoleGroups.Chaos
+	case "rbd-gateway":
+		hostNames = c.RoleGroups.RbdGateway
+	case "rbd-chaos":
+		hostNames = c.RoleGroups.RbdChaos
 	case "nfs-server":
 		hostNames = c.RoleGroups.NFSServer
 	case "registry":
@@ -57,12 +57,12 @@ func (c *Cluster) GetWorkerHosts() []*HostConfig {
 
 // GetGatewayHosts returns Rainbond gateway nodes
 func (c *Cluster) GetGatewayHosts() []*HostConfig {
-	return c.GetHostsByRole("gateway")
+	return c.GetHostsByRole("rbd-gateway")
 }
 
 // GetChaosHosts returns Rainbond chaos nodes
 func (c *Cluster) GetChaosHosts() []*HostConfig {
-	return c.GetHostsByRole("chaos")
+	return c.GetHostsByRole("rbd-chaos")
 }
 
 // GetNFSServerHost returns the NFS server node (only one allowed)
@@ -183,41 +183,41 @@ func (c *Cluster) findHostsByNames(names []string) []*HostConfig {
 }
 
 // GenerateSingleNodeConfig generates a minimal configuration for single-node deployment
-func GenerateSingleNodeConfig(hostIP, user, keyPath string) *Cluster {
-	nodeName := "node1"
+func GenerateSingleNodeConfig(hostIP, user, nodeName string) *Cluster {
+	if nodeName == "" {
+		nodeName = "node1"
+	}
 
 	cluster := &Cluster{
 		Hosts: []HostConfig{
-				{
-					Name:            nodeName,
-					Address:         hostIP,
-					InternalAddress: hostIP,
-					User:            user,
-					Password:        "changeme",  // Default password, should be changed
-					Port:            22,
-					Arch:            "amd64",
-				},
+			{
+				Name:            nodeName,
+				Address:         hostIP,
+				InternalAddress: hostIP,
+				User:            user,
+				Password:        "changeme", // Default password, should be changed
+				Port:            22,
+				Arch:            "amd64",
+			},
 		},
 		RoleGroups: RoleGroups{
-			Etcd:   []string{nodeName},
-			Master: []string{nodeName},
-			// Worker is not included - single node runs as server only
-		},
-		Kubernetes: KubernetesConfig{
-			Version: "v1.30.4+rke2r1",
-			Mirror:  "cn",
+			Etcd:       []string{nodeName},
+			Master:     []string{nodeName},
+			Worker:     []string{nodeName},
+			NFSServer:  []string{nodeName},
+			RbdGateway: []string{nodeName},
+			RbdChaos:   []string{nodeName},
 		},
 		Storage: StorageConfig{
 			LVM: LVMConfig{
 				Enabled: false,
 			},
 			NFS: NFSConfig{
-				Enabled: false,
-			},
-		},
-		Registry: RegistryConfig{
-			Harbor: HarborConfig{
-				Enabled: false,
+				Enabled:   true,
+				SharePath: "/nfs-data/k8s", // Default NFS share path for single-node
+				StorageClass: NFSSCConfig{
+					Enabled: true,
+				},
 			},
 		},
 		Database: DatabaseConfig{
@@ -226,11 +226,7 @@ func GenerateSingleNodeConfig(hostIP, user, keyPath string) *Cluster {
 			},
 		},
 		Rainbond: RainbondConfig{
-			Version:   "v6.3.4-release",
-			Namespace: "rbd-system",
-			ImageHub: ImageHubConfig{
-				Enable: false, // Use Rainbond's built-in registry
-			},
+			Version: "v6.3.4-release",
 		},
 	}
 
@@ -263,16 +259,16 @@ func (c *Cluster) GetHostRoles(hostName string) []string {
 		}
 	}
 
-	for _, gatewayNode := range c.RoleGroups.Gateway {
+	for _, gatewayNode := range c.RoleGroups.RbdGateway {
 		if gatewayNode == hostName {
-			roles = append(roles, "gateway")
+			roles = append(roles, "rbd-gateway")
 			break
 		}
 	}
 
-	for _, chaosNode := range c.RoleGroups.Chaos {
+	for _, chaosNode := range c.RoleGroups.RbdChaos {
 		if chaosNode == hostName {
-			roles = append(roles, "chaos")
+			roles = append(roles, "rbd-chaos")
 			break
 		}
 	}

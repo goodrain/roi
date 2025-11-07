@@ -5,7 +5,7 @@ type Cluster struct {
 	Hosts       []HostConfig       `yaml:"hosts"`
 	RoleGroups  RoleGroups         `yaml:"roleGroups"`
 	InstallMode InstallModeConfig  `yaml:"installMode,omitempty"` // Installation mode (online/offline/auto)
-	Kubernetes  KubernetesConfig   `yaml:"kubernetes"`
+	Kubernetes  KubernetesConfig   `yaml:"kubernetes,omitempty"`  // Kubernetes config (optional, uses defaults if not specified)
 	Storage     StorageConfig      `yaml:"storage,omitempty"`
 	Registry    RegistryConfig     `yaml:"registry,omitempty"`
 	Database    DatabaseConfig     `yaml:"database,omitempty"`
@@ -14,25 +14,24 @@ type Cluster struct {
 
 // HostConfig defines host information
 type HostConfig struct {
-	Name            string            `yaml:"name"`                      // Host name (unique identifier)
-	Address         string            `yaml:"address"`                   // External IP for SSH
-	InternalAddress string            `yaml:"internalAddress,omitempty"` // Internal IP for pod networking
-	Port            int               `yaml:"port,omitempty"`            // SSH port (default: 22)
-	User            string            `yaml:"user"`                      // SSH user
-	Password        string            `yaml:"password"`                  // SSH password (required)
-	Arch            string            `yaml:"arch,omitempty"`            // amd64, arm64 (default: amd64)
-	Labels          map[string]string `yaml:"labels,omitempty"`          // Kubernetes node labels
+	Name            string `yaml:"name"`                      // Host name (unique identifier)
+	Address         string `yaml:"address"`                   // External IP for SSH
+	InternalAddress string `yaml:"internalAddress,omitempty"` // Internal IP for pod networking
+	Port            int    `yaml:"port,omitempty"`            // SSH port (default: 22)
+	User            string `yaml:"user"`                      // SSH user
+	Password        string `yaml:"password"`                  // SSH password (required)
+	Arch            string `yaml:"arch,omitempty"`            // amd64, arm64 (default: amd64)
 }
 
 // RoleGroups defines node role groups
 type RoleGroups struct {
-	Etcd      []string `yaml:"etcd,omitempty"`       // etcd nodes
-	Master    []string `yaml:"master,omitempty"`     // master nodes (control-plane)
-	Worker    []string `yaml:"worker,omitempty"`     // worker nodes
-	Gateway   []string `yaml:"gateway,omitempty"`    // Rainbond gateway nodes
-	Chaos     []string `yaml:"chaos,omitempty"`      // Rainbond chaos nodes
-	NFSServer []string `yaml:"nfs-server,omitempty"` // NFS server node (only one allowed)
-	Registry  []string `yaml:"registry,omitempty"`   // Harbor registry nodes
+	Etcd       []string `yaml:"etcd,omitempty"`        // etcd nodes
+	Master     []string `yaml:"master,omitempty"`      // master nodes (control-plane)
+	Worker     []string `yaml:"worker,omitempty"`      // worker nodes
+	NFSServer  []string `yaml:"nfs-server,omitempty"`  // NFS server node (only one allowed)
+	RbdGateway []string `yaml:"rbd-gateway,omitempty"` // Rainbond gateway nodes
+	RbdChaos   []string `yaml:"rbd-chaos,omitempty"`   // Rainbond chaos nodes
+	Registry   []string `yaml:"registry,omitempty"`    // Harbor registry nodes
 }
 
 // InstallModeConfig defines installation mode configuration
@@ -119,16 +118,24 @@ type RegistryAuth struct {
 }
 
 // HarborConfig defines Harbor registry configuration
+// Harbor is deployed using Docker Compose on dedicated registry nodes
 type HarborConfig struct {
-	Enabled   bool             `yaml:"enabled"`
-	Version   string           `yaml:"version,omitempty"`   // Harbor version (default: v2.11.0)
+	Enabled       bool   `yaml:"enabled"`
+	Version       string `yaml:"version,omitempty"`       // Harbor version (default: v2.11.0)
+	Protocol      string `yaml:"protocol,omitempty"`      // Protocol: http or https (default: http)
+	Domain        string `yaml:"domain,omitempty"`        // Custom domain (optional, default: registry node IP)
+	AdminPassword string `yaml:"adminPassword,omitempty"` // Harbor admin password (default: Harbor12345)
+	DataDir       string `yaml:"dataDir,omitempty"`       // Harbor data directory (default: /mnt/registry)
+
+	// DEPRECATED: HelmChart is kept for backward compatibility but not used for Docker Compose deployment
 	HelmChart HarborHelmConfig `yaml:"helmChart,omitempty"`
 }
 
-// HarborHelmConfig defines Harbor Helm chart configuration
+// HarborHelmConfig defines Harbor Helm chart configuration (DEPRECATED)
+// This is kept for backward compatibility with old configurations
 type HarborHelmConfig struct {
-	Version string                 `yaml:"version,omitempty"` // Helm chart version (default: 1.14.0)
-	Values  map[string]interface{} `yaml:"values,omitempty"`  // Helm values
+	Version string                 `yaml:"version,omitempty"` // Helm chart version (deprecated)
+	Values  map[string]interface{} `yaml:"values,omitempty"`  // Helm values (deprecated)
 }
 
 // DatabaseConfig defines database configuration
@@ -153,17 +160,6 @@ type MySQLPersistence struct {
 
 // RainbondConfig defines Rainbond configuration
 type RainbondConfig struct {
-	Version   string          `yaml:"version"`             // Rainbond version
-	Namespace string          `yaml:"namespace,omitempty"` // Namespace (default: rbd-system)
-	ImageHub  ImageHubConfig  `yaml:"imageHub,omitempty"`
-	Values    map[string]interface{} `yaml:"values,omitempty"` // Additional Helm values
-}
-
-// ImageHubConfig defines image hub configuration for Rainbond
-type ImageHubConfig struct {
-	Enable    bool   `yaml:"enable"`              // Enable external image hub
-	Domain    string `yaml:"domain,omitempty"`    // Image hub domain
-	Namespace string `yaml:"namespace,omitempty"` // Image namespace
-	Username  string `yaml:"username,omitempty"`  // Username
-	Password  string `yaml:"password,omitempty"`  // Password
+	Version string                 `yaml:"version"`          // Rainbond version (required)
+	Values  map[string]interface{} `yaml:"values,omitempty"` // Additional Helm values
 }

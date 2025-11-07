@@ -135,14 +135,14 @@ func (c *Cluster) validateRoleGroups() error {
 		validateRole("worker", c.RoleGroups.Worker)
 	}
 
-	// Validate gateway nodes
-	if len(c.RoleGroups.Gateway) > 0 {
-		validateRole("gateway", c.RoleGroups.Gateway)
+	// Validate rbd-gateway nodes
+	if len(c.RoleGroups.RbdGateway) > 0 {
+		validateRole("rbd-gateway", c.RoleGroups.RbdGateway)
 	}
 
-	// Validate chaos nodes
-	if len(c.RoleGroups.Chaos) > 0 {
-		validateRole("chaos", c.RoleGroups.Chaos)
+	// Validate rbd-chaos nodes
+	if len(c.RoleGroups.RbdChaos) > 0 {
+		validateRole("rbd-chaos", c.RoleGroups.RbdChaos)
 	}
 
 	// Validate NFS server (only one allowed)
@@ -234,18 +234,58 @@ func (c *Cluster) validateRegistry() error {
 
 	// Validate Harbor config
 	if c.Registry.Harbor.Enabled {
+		// Single node mode cannot use external Harbor
+		if c.IsSingleNodeMode() {
+			errs = append(errs, "spec.registry.harbor: Harbor cannot be enabled in single-node mode (use built-in registry instead)")
+		}
+
 		if c.Registry.Harbor.Version == "" {
 			errs = append(errs, "spec.registry.harbor.version is required when Harbor is enabled")
 		}
 
-		// Harbor requires NFS to be enabled for persistence
-		if !c.Storage.NFS.Enabled {
-			errs = append(errs, "spec.registry.harbor: NFS storage must be enabled for Harbor persistence")
+		// Check if registry nodes are specified
+		if len(c.RoleGroups.Registry) == 0 {
+			errs = append(errs, "spec.registry.harbor: at least one dedicated registry node is required")
 		}
 
-		// Check if registry nodes are specified or can be inferred
-		if len(c.RoleGroups.Registry) == 0 && len(c.RoleGroups.Master) == 0 {
-			errs = append(errs, "spec.registry.harbor: at least one registry node or master node is required")
+		// Validate registry nodes are standalone (not used for other roles)
+		// Registry nodes must be dedicated for Harbor (Docker Compose deployment)
+		for _, registryNode := range c.RoleGroups.Registry {
+			// Check if this node has any other role
+			hasOtherRole := false
+			otherRoles := []string{}
+
+			if contains(c.RoleGroups.Etcd, registryNode) {
+				hasOtherRole = true
+				otherRoles = append(otherRoles, "etcd")
+			}
+			if contains(c.RoleGroups.Master, registryNode) {
+				hasOtherRole = true
+				otherRoles = append(otherRoles, "master")
+			}
+			if contains(c.RoleGroups.Worker, registryNode) {
+				hasOtherRole = true
+				otherRoles = append(otherRoles, "worker")
+			}
+			if contains(c.RoleGroups.RbdGateway, registryNode) {
+				hasOtherRole = true
+				otherRoles = append(otherRoles, "rbd-gateway")
+			}
+			if contains(c.RoleGroups.RbdChaos, registryNode) {
+				hasOtherRole = true
+				otherRoles = append(otherRoles, "rbd-chaos")
+			}
+			if contains(c.RoleGroups.NFSServer, registryNode) {
+				hasOtherRole = true
+				otherRoles = append(otherRoles, "nfs-server")
+			}
+
+			if hasOtherRole {
+				errs = append(errs, fmt.Sprintf(
+					"spec.roleGroups.registry: node '%s' cannot be a registry node and also have other roles (%s). "+
+						"Harbor requires dedicated nodes (Docker Compose deployment is incompatible with Kubernetes nodes)",
+					registryNode, strings.Join(otherRoles, ", ")))
+			}
 		}
 	}
 
@@ -254,6 +294,16 @@ func (c *Cluster) validateRegistry() error {
 	}
 
 	return nil
+}
+
+// contains checks if a string slice contains a specific string
+func contains(slice []string, str string) bool {
+	for _, s := range slice {
+		if s == str {
+			return true
+		}
+	}
+	return false
 }
 
 func (c *Cluster) validateDatabase() error {
@@ -290,18 +340,8 @@ func (c *Cluster) validateRainbond() error {
 		errs = append(errs, "spec.rainbond.version is required")
 	}
 
-	// Validate image hub config if enabled
-	if c.Rainbond.ImageHub.Enable {
-		if c.Rainbond.ImageHub.Domain == "" {
-			errs = append(errs, "spec.rainbond.imageHub.domain is required when imageHub is enabled")
-		}
-		if c.Rainbond.ImageHub.Username == "" {
-			errs = append(errs, "spec.rainbond.imageHub.username is required when imageHub is enabled")
-		}
-		if c.Rainbond.ImageHub.Password == "" {
-			errs = append(errs, "spec.rainbond.imageHub.password is required when imageHub is enabled")
-		}
-	}
+	// TODO: Harbor installation - to be implemented later
+	// Image hub validation removed as Harbor is not yet implemented
 
 	if len(errs) > 0 {
 		return fmt.Errorf("%s", strings.Join(errs, "; "))

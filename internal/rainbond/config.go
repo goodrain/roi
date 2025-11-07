@@ -12,7 +12,7 @@ import (
 func ConvertClusterToInstallConfig(cluster *v1alpha1.Cluster) *InstallConfig {
 	config := &InstallConfig{
 		Version:        cluster.Rainbond.Version,
-		Namespace:      cluster.Rainbond.Namespace,
+		Namespace:      "rbd-system", // Hardcoded namespace
 		ChartPath:      DefaultChartPath,
 		ImageRegistry:  DefaultImageRegistry,
 		ImageNamespace: DefaultImageNamespace,
@@ -146,6 +146,48 @@ func GenerateHelmValuesFromChart(chartObj *chart.Chart, config *InstallConfig, c
 	} else {
 		// 没有现有配置，直接设置
 		values["Cluster"] = clusterConfig
+	}
+
+	// Operator 环境变量配置（如果启用 NFS，需要指定 StorageClass）
+	if cluster.Storage.NFS.Enabled {
+		// 获取或创建 operator 配置
+		operatorConfig, ok := values["operator"].(map[string]interface{})
+		if !ok {
+			operatorConfig = make(map[string]interface{})
+			values["operator"] = operatorConfig
+		}
+
+		// 添加环境变量
+		envVars := []map[string]interface{}{
+			{
+				"name":  "STORAGE_CLASS_NAME",
+				"value": "nfs-storage", // NFS StorageClass 名称
+			},
+		}
+
+		// 如果已有 env 配置，合并
+		if existingEnv, ok := operatorConfig["env"].([]interface{}); ok {
+			// 检查是否已存在 STORAGE_CLASS_NAME
+			hasStorageClass := false
+			for _, e := range existingEnv {
+				if envMap, ok := e.(map[string]interface{}); ok {
+					if envMap["name"] == "STORAGE_CLASS_NAME" {
+						hasStorageClass = true
+						break
+					}
+				}
+			}
+			// 如果不存在，添加
+			if !hasStorageClass {
+				for _, env := range envVars {
+					existingEnv = append(existingEnv, env)
+				}
+				operatorConfig["env"] = existingEnv
+			}
+		} else {
+			// 没有现有 env，直接设置
+			operatorConfig["env"] = envVars
+		}
 	}
 
 	return values

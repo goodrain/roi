@@ -2,6 +2,7 @@ package roi
 
 import (
 	"fmt"
+	"net"
 	"os"
 
 	"github.com/rainbond/rainbond-offline-installer/pkg/config/v1alpha1"
@@ -10,8 +11,7 @@ import (
 )
 
 var (
-	// Installation mode
-	upSingle bool
+	// Configuration file
 	upConfig string
 
 	// Phase execution flags
@@ -19,21 +19,17 @@ var (
 	upPhaseOptimize bool
 	upPhaseRKE2     bool
 	upPhaseMySQL    bool
-	upPhaseHarbor   bool
+	// upPhaseHarbor   bool  // TODO: Harbor installation - to be implemented later
 	upPhaseRainbond bool
 
 	// Storage-specific flags (fine-grained control)
-	upStorageLVM             bool
-	upStorageNFS             bool
-	upStorageNFSProvisioner  bool
+	upStorageLVM            bool
+	upStorageNFS            bool
+	upStorageNFSProvisioner bool
 
 	// Installation options
 	upSkipProdCheck bool
 	upSkipOptimize  bool
-
-	// Version options (only for --single mode)
-	upK8sVersion      string
-	upRainbondVersion string
 )
 
 // NewUpCommand creates the 'roi up' command for cluster installation
@@ -41,47 +37,42 @@ func NewUpCommand() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "up",
 		Short: "Install Rainbond cluster",
-		Long: `Install Rainbond cluster in single-node or multi-node mode.
+		Long: `Install Rainbond cluster from configuration file.
 
-Single-Node Mode:
-  Install Rainbond on the local machine without SSH authentication.
-  All components run on the current server.
+Configuration File:
+  If cluster.yaml does not exist, it will be automatically generated with
+  single-node configuration (using current host). You can then edit it and
+  re-run the command.
 
-  Example:
-    roi up --single
-
-Cluster Mode:
-  Install Rainbond cluster from configuration file.
   Default configuration file: ./cluster.yaml
 
   Examples:
-    roi up                    # Use default cluster.yaml
+    roi up                    # Use/generate default cluster.yaml
     roi up -f production.yaml # Use custom config file
 
 Phase Execution:
   Execute specific installation phases independently.
 
   Examples:
-    roi up --check                     # Only run environment checks
-    roi up --optimize                  # Only optimize system
-    roi up --rke2                      # Only install RKE2
-    roi up --rainbond                  # Only install Rainbond
+    roi up --check            # Only run environment checks
+    roi up --optimize         # Only optimize system
+    roi up --rke2             # Only install RKE2
+    roi up --rainbond         # Only install Rainbond
 
   Available phases:
     --check      : Environment validation
     --optimize   : System optimization
     --rke2       : RKE2 Kubernetes installation
     --mysql      : MySQL cluster installation
-    --harbor     : Harbor registry installation
     --rainbond   : Rainbond platform installation
 
 Storage Operations:
   Execute storage-specific operations independently.
 
   Examples:
-    roi up --storage-lvm               # Configure LVM storage on all nodes
+    roi up --storage-lvm               # Configure LVM storage
     roi up --storage-nfs               # Setup NFS server
-    roi up --storage-nfs-provisioner   # Install NFS provisioner in K8s
+    roi up --storage-nfs-provisioner   # Install NFS provisioner
 
   Available storage operations:
     --storage-lvm               : Auto-configure LVM (scan disks, create VG/LV)
@@ -90,21 +81,19 @@ Storage Operations:
 
 Requirements:
   - Must run as root user
-  - For single-node: Ubuntu 20.04+, CentOS 7+, minimum 4C8G
-  - For cluster: Prepare cluster.yaml configuration file`,
+  - Ubuntu 20.04+, CentOS 7+, minimum 4C8G`,
 		RunE: runUp,
 	}
 
-	// Mode flags
-	cmd.Flags().BoolVar(&upSingle, "single", false, "Single-node installation mode (local machine, no SSH)")
-	cmd.Flags().StringVarP(&upConfig, "file", "f", "", "Cluster configuration file (default: cluster.yaml)")
+	// Configuration file
+	cmd.Flags().StringVarP(&upConfig, "file", "f", "cluster.yaml", "Cluster configuration file")
 
 	// Phase execution flags
 	cmd.Flags().BoolVar(&upPhaseCheck, "check", false, "Execute check phase only")
 	cmd.Flags().BoolVar(&upPhaseOptimize, "optimize", false, "Execute system optimization phase only")
 	cmd.Flags().BoolVar(&upPhaseRKE2, "rke2", false, "Execute RKE2 installation phase only")
 	cmd.Flags().BoolVar(&upPhaseMySQL, "mysql", false, "Execute MySQL installation phase only")
-	cmd.Flags().BoolVar(&upPhaseHarbor, "harbor", false, "Execute Harbor installation phase only")
+	// cmd.Flags().BoolVar(&upPhaseHarbor, "harbor", false, "Execute Harbor installation phase only")  // TODO: Harbor - to be implemented
 	cmd.Flags().BoolVar(&upPhaseRainbond, "rainbond", false, "Execute Rainbond installation phase only")
 
 	// Storage-specific flags (fine-grained control)
@@ -115,10 +104,6 @@ Requirements:
 	// Installation options
 	cmd.Flags().BoolVar(&upSkipProdCheck, "skip-production-check", false, "Skip production environment checks")
 	cmd.Flags().BoolVar(&upSkipOptimize, "skip-optimize", false, "Skip system optimization")
-
-	// Version options (only for single mode)
-	cmd.Flags().StringVar(&upK8sVersion, "k8s-version", "v1.30.4+rke2r1", "Kubernetes version (single mode only)")
-	cmd.Flags().StringVar(&upRainbondVersion, "rainbond-version", "v6.3.4-release", "Rainbond version (single mode only)")
 
 	return cmd
 }
@@ -132,20 +117,41 @@ func runUp(cmd *cobra.Command, args []string) error {
 	var mode install.InstallMode
 	var err error
 
-	// Determine installation mode
-	if upSingle {
-		// Single-node mode: install on local machine
-		cluster, mode, err = generateLocalSingleNodeConfig()
+	// Check if configuration file exists
+	if _, err := os.Stat(upConfig); os.IsNotExist(err) {
+		// Configuration file does not exist, generate it
+		fmt.Printf("⚠️  Configuration file '%s' not found\n", upConfig)
+		fmt.Println("📝 Generating single-node configuration...")
+		fmt.Println()
+
+		cluster, err = generateAndSaveConfig(upConfig)
 		if err != nil {
-			return err
+			return fmt.Errorf("failed to generate configuration: %w", err)
 		}
+
+		fmt.Printf("✓ Configuration file generated: %s\n\n", upConfig)
+		fmt.Println("You can edit the configuration file and re-run 'roi up' to customize your installation.")
+		fmt.Println()
+
+		// Ask user if they want to continue
+		fmt.Print("Continue with the generated configuration? [y/N]: ")
+		var response string
+		fmt.Scanln(&response)
+		if response != "y" && response != "Y" && response != "yes" {
+			fmt.Println("Installation cancelled. Please edit the configuration file and re-run 'roi up'.")
+			return nil
+		}
+		fmt.Println()
 	} else {
-		// Cluster mode: load from configuration file
+		// Load existing configuration file
 		cluster, mode, err = loadClusterConfig()
 		if err != nil {
 			return err
 		}
 	}
+
+	// Determine installation mode from cluster configuration
+	mode = install.DetermineMode(cluster)
 
 	// Determine which phases to execute
 	phases := determinePhases(mode, cluster)
@@ -164,10 +170,10 @@ func runUp(cmd *cobra.Command, args []string) error {
 
 	// Execute installation
 	fmt.Println("\n🔧 Starting installation...")
-	if upSingle {
-		fmt.Println("Mode: Single-node (local machine)")
+	if len(cluster.Hosts) == 1 {
+		fmt.Println("Mode: Single-node")
 	} else {
-		fmt.Println("Mode: Cluster")
+		fmt.Println("Mode: Multi-node cluster")
 	}
 	fmt.Println()
 
@@ -196,75 +202,50 @@ func runUp(cmd *cobra.Command, args []string) error {
 	return nil
 }
 
-// generateLocalSingleNodeConfig generates configuration for local single-node installation
-func generateLocalSingleNodeConfig() (*v1alpha1.Cluster, install.InstallMode, error) {
-	fmt.Println("📊 Configuring single-node installation (local machine)...")
-
+// generateAndSaveConfig generates a single-node configuration and saves it to file
+func generateAndSaveConfig(configPath string) (*v1alpha1.Cluster, error) {
 	// Get hostname
 	hostname, err := os.Hostname()
 	if err != nil {
-		hostname = "localhost"
+		hostname = "node1"
 	}
 
-	fmt.Printf("  Hostname: %s\n", hostname)
-	fmt.Printf("  Mode: Single-node (all components on local machine)\n\n")
-
-	// Generate configuration with actual hostname
-	cluster := &v1alpha1.Cluster{
-		Hosts: []v1alpha1.HostConfig{
-			{
-				Name:            hostname,
-				Address:         hostname, // Use actual hostname instead of 127.0.0.1
-				InternalAddress: hostname,
-				Port:            22,
-				User:            "root",
-				Password:        "", // No password needed for local
-				Arch:            "amd64",
-			},
-		},
-		RoleGroups: v1alpha1.RoleGroups{
-			Etcd:    []string{hostname},
-			Master:  []string{hostname},
-			// Worker is not included - single node runs as server only
-			Gateway: []string{hostname},
-			Chaos:   []string{hostname},
-		},
-		Kubernetes: v1alpha1.KubernetesConfig{
-			Version: upK8sVersion,
-			Mirror:  "cn",
-		},
-		Storage: v1alpha1.StorageConfig{
-			LVM: v1alpha1.LVMConfig{
-				Enabled: false,
-			},
-			NFS: v1alpha1.NFSConfig{
-				Enabled: false,
-			},
-		},
-		Registry: v1alpha1.RegistryConfig{
-			Harbor: v1alpha1.HarborConfig{
-				Enabled: false,
-			},
-		},
-		Database: v1alpha1.DatabaseConfig{
-			MySQL: v1alpha1.MySQLConfig{
-				Enabled: false,
-			},
-		},
-		Rainbond: v1alpha1.RainbondConfig{
-			Version:   upRainbondVersion,
-			Namespace: "rbd-system",
-			ImageHub: v1alpha1.ImageHubConfig{
-				Enable: false, // Use built-in registry
-			},
-		},
+	// Detect primary IP address
+	hostIP := detectPrimaryIP()
+	if hostIP == "" {
+		// Fallback to hostname if IP detection fails
+		hostIP = hostname
 	}
 
-	// Apply defaults and auto-infer
+	fmt.Printf("Host Information:\n")
+	fmt.Printf("  - Name: %s\n", hostname)
+	fmt.Printf("  - IP Address: %s\n", hostIP)
+	fmt.Printf("  - Installation: Local (no SSH required)\n")
+	fmt.Println()
+
+	// Generate single-node configuration
+	cluster := v1alpha1.GenerateSingleNodeConfig(hostIP, "root", hostname)
+
+	// Apply defaults
 	cluster.ApplyDefaults()
 	cluster.AutoInfer()
 
-	return cluster, install.ModeSingleNode, nil
+	// Save configuration to file (need to clear kubernetes field for YAML output)
+	// Create a copy for saving
+	clusterForSave := *cluster
+	clusterForSave.Kubernetes = v1alpha1.KubernetesConfig{} // Clear kubernetes field to avoid writing defaults
+
+	data, err := v1alpha1.MarshalYAML(&clusterForSave)
+	if err != nil {
+		return nil, fmt.Errorf("failed to marshal configuration: %w", err)
+	}
+
+	if err := os.WriteFile(configPath, data, 0644); err != nil {
+		return nil, fmt.Errorf("failed to write configuration file: %w", err)
+	}
+
+	// Return the cluster with full defaults applied (not the saved version)
+	return cluster, nil
 }
 
 // loadClusterConfig loads cluster configuration from file
@@ -307,7 +288,7 @@ func loadClusterConfig() (*v1alpha1.Cluster, install.InstallMode, error) {
 func determinePhases(mode install.InstallMode, cluster *v1alpha1.Cluster) []string {
 	// Check if any phase flag is specified
 	hasPhaseFlags := upPhaseCheck || upPhaseOptimize || upPhaseRKE2 ||
-		upPhaseMySQL || upPhaseHarbor || upPhaseRainbond
+		upPhaseMySQL || /* upPhaseHarbor || */ upPhaseRainbond
 
 	// Check if any storage-specific flag is specified
 	hasStorageFlags := upStorageLVM || upStorageNFS || upStorageNFSProvisioner
@@ -336,13 +317,14 @@ func determinePhases(mode install.InstallMode, cluster *v1alpha1.Cluster) []stri
 			fmt.Println("⚠️  Warning: --mysql specified but MySQL is not enabled in config")
 		}
 	}
-	if upPhaseHarbor {
-		if cluster.Registry.Harbor.Enabled {
-			phases = append(phases, "harbor")
-		} else {
-			fmt.Println("⚠️  Warning: --harbor specified but Harbor is not enabled in config")
-		}
-	}
+	// TODO: Harbor installation - to be implemented later
+	// if upPhaseHarbor {
+	// 	if cluster.Registry.Harbor.Enabled {
+	// 		phases = append(phases, "harbor")
+	// 	} else {
+	// 		fmt.Println("⚠️  Warning: --harbor specified but Harbor is not enabled in config")
+	// 	}
+	// }
 	if upPhaseRainbond {
 		phases = append(phases, "rainbond")
 	}
@@ -387,7 +369,11 @@ func displayInstallationPlan(cluster *v1alpha1.Cluster, mode install.InstallMode
 	fmt.Printf("    - Kubernetes: %s (mirror: %s)\n", cluster.Kubernetes.Version, cluster.Kubernetes.Mirror)
 
 	if cluster.Storage.NFS.Enabled {
-		fmt.Printf("    - Storage: NFS (%s)\n", cluster.GetNFSServerIP())
+		if cluster.IsSingleNodeMode() {
+			fmt.Printf("    - Storage: NFS [default] (server: %s, path: %s)\n", cluster.GetNFSServerIP(), cluster.Storage.NFS.SharePath)
+		} else {
+			fmt.Printf("    - Storage: NFS (server: %s, path: %s)\n", cluster.GetNFSServerIP(), cluster.Storage.NFS.SharePath)
+		}
 	} else {
 		fmt.Println("    - Storage: Local path provisioner")
 	}
@@ -514,4 +500,26 @@ func printRainbondBanner() {
         ================================================
 `
 	fmt.Println(banner)
+}
+
+// detectPrimaryIP detects the primary non-loopback IP address of the host
+func detectPrimaryIP() string {
+	// Get all network interfaces
+	addrs, err := net.InterfaceAddrs()
+	if err != nil {
+		return ""
+	}
+
+	// Iterate through addresses to find a valid non-loopback IP
+	for _, addr := range addrs {
+		// Check if it's an IP address (not a network address)
+		if ipNet, ok := addr.(*net.IPNet); ok && !ipNet.IP.IsLoopback() {
+			// Prefer IPv4 addresses
+			if ipNet.IP.To4() != nil {
+				return ipNet.IP.String()
+			}
+		}
+	}
+
+	return ""
 }

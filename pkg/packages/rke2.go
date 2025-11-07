@@ -1,0 +1,82 @@
+package packages
+
+import "fmt"
+
+const (
+	DefaultRKE2Version = "v1.28.8+rke2r1"
+)
+
+// GetRKE2Packages 获取 RKE2 相关包
+func GetRKE2Packages(version, arch string) []Package {
+	if version == "" {
+		version = DefaultRKE2Version
+	}
+
+	// 架构映射
+	rke2Arch := arch
+	if arch == "arm64" {
+		rke2Arch = "arm64"
+	} else {
+		rke2Arch = "amd64"
+	}
+
+	packages := []Package{
+		// RKE2 安装脚本
+		{
+			Name:      "install.sh",
+			Component: "rke2",
+			Version:   version,
+			Arch:      "all",
+			URLs: []string{
+				"https://pkg.rainbond.com/rke2/rke2-install.sh",
+			},
+			LocalPath: "install.sh",
+			Size:      50 * 1024, // 约 50KB
+			Required:  true,
+		},
+
+		// RKE2 二进制包
+		{
+			Name:      fmt.Sprintf("rke2.linux-%s.tar.gz", rke2Arch),
+			Component: "rke2",
+			Version:   version,
+			Arch:      arch,
+			URLs: []string{
+				fmt.Sprintf("https://pkg.rainbond.com/rke2/releases/download/%s/rke2.linux-%s.tar.gz", version, rke2Arch),
+			},
+			LocalPath: fmt.Sprintf("rke2.linux-%s.tar.gz", rke2Arch),
+			Size:      520 * 1024 * 1024, // 约 520MB
+			Required:  true,
+		},
+
+		// RKE2 镜像包
+		{
+			Name:      fmt.Sprintf("rke2-images.linux-%s.tar.zst", rke2Arch),
+			Component: "rke2",
+			Version:   version,
+			Arch:      arch,
+			URLs: []string{
+				fmt.Sprintf("https://pkg.rainbond.com/rke2/releases/download/%s/rke2-images.linux-%s.tar.zst", version, rke2Arch),
+			},
+			LocalPath: fmt.Sprintf("rke2-images.linux-%s.tar.zst", rke2Arch),
+			Size:      1200 * 1024 * 1024, // 约 1.2GB
+			Required:  true,
+		},
+
+		// SHA256 校验文件
+		{
+			Name:      "sha256sum-amd64.txt",
+			Component: "rke2",
+			Version:   version,
+			Arch:      arch,
+			URLs: []string{
+				fmt.Sprintf("https://pkg.rainbond.com/rke2/releases/download/%s/sha256sum-amd64.txt", version),
+			},
+			LocalPath: "sha256sum-amd64.txt",
+			Size:      5 * 1024, // 约 5KB (实际约 4.2KB)
+			Required:  false,
+		},
+	}
+
+	return packages
+}

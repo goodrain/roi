@@ -25,26 +25,15 @@ func DetermineMode(cluster *v1alpha1.Cluster) InstallMode {
 
 // ValidateMode validates if the mode is compatible with cluster configuration
 func ValidateMode(mode InstallMode, cluster *v1alpha1.Cluster) error {
+	// Mode validation is relaxed - single-node and multi-node are now
+	// primarily distinguished by the number of hosts in the configuration
+	// rather than strict mode restrictions
+
 	switch mode {
-	case ModeSingleNode:
-		// Single node mode requires exactly one host
-		if !cluster.IsSingleNodeMode() {
-			return fmt.Errorf("single-node mode requires exactly 1 host, got %d", len(cluster.Hosts))
-		}
-
-		// Single node mode should not have external components enabled
-		// However, NFS is allowed (NFS server and client on same node)
-		if cluster.Database.MySQL.Enabled {
-			return fmt.Errorf("single-node mode does not support external MySQL (use built-in database)")
-		}
-		if cluster.Registry.Harbor.Enabled {
-			return fmt.Errorf("single-node mode does not support external Harbor (use built-in registry)")
-		}
-
-	case ModeProduction:
-		// Production mode requires multiple nodes
-		if cluster.IsSingleNodeMode() {
-			return fmt.Errorf("production mode requires multiple hosts, got only 1")
+	case ModeSingleNode, ModeProduction:
+		// Basic validation - ensure at least one host
+		if len(cluster.Hosts) == 0 {
+			return fmt.Errorf("cluster configuration must have at least one host")
 		}
 
 	case ModeAuto:
@@ -116,10 +105,11 @@ func GetRequiredPhases(mode InstallMode, cluster *v1alpha1.Cluster) []string {
 			phases = append(phases, "mysql")
 		}
 
+		// TODO: Harbor installation - to be implemented later
 		// Add Harbor if enabled
-		if cluster.Registry.Harbor.Enabled {
-			phases = append(phases, "harbor")
-		}
+		// if cluster.Registry.Harbor.Enabled {
+		// 	phases = append(phases, "harbor")
+		// }
 
 		phases = append(phases, "rainbond")
 

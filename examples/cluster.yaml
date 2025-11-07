@@ -1,21 +1,10 @@
-# Production Rainbond Cluster Configuration
-# Full-featured production deployment with:
-# - Multi-node HA cluster (3 masters + 2 workers)
-# - LVM auto-configuration (automatic disk scanning and setup)
-# - NFS shared storage
-# - External Harbor registry
-# - External MySQL database
-# - Complete monitoring and logging
-
 # Host configuration
 hosts:
   - name: node1
-    address: 10.10.152.83
-    internalAddress: 10.10.152.83
+    address: 10.10.152.93
+    internalAddress: 10.10.152.93
     user: root
     password: gr123465!
-    labels:
-      node-role: master
 
 # Role assignment
 roleGroups:
@@ -25,26 +14,15 @@ roleGroups:
     - node1
   worker:
     - node1
-  gateway:
-    - node1
-  chaos:
-    - node1
   nfs-server:
     - node1
-  registry:
+  rbd-gateway:
     - node1
-
-# Kubernetes configuration
-kubernetes:
-  version: v1.30.4+rke2r1
-  mirror: cn  # Mirror region: cn (China) or official (Global), default: cn
-  # Mirror URL: https://pkg.rainbond.com (for cn region)
+  rbd-chaos:
+    - node1
 
 # Storage configuration
 storage:
-  # Offline repository configuration (shared by LVM and NFS)
-  # For offline installation: specify ISO file path on remote hosts
-  # For online installation: leave empty or comment out
   offline:
     # Single ISO path (absolute path on remote hosts)
     # User must upload ISO file to this location before installation
@@ -57,15 +35,7 @@ storage:
     #   centos: "/root/offline-packages/centos-7-x86_64-rpms.iso"
     #   debian: "/root/offline-packages/debian-11-amd64-debs.iso"
 
-    # ISO mount directory (optional, default: /tmp/roi-repository)
-    # mountDir: "/tmp/roi-repository"
-
   # LVM auto-configuration
-  # Automatically scans available disks (>100GB, not in use) and creates:
-  # - VG: vg-rainbond
-  # - LV: lv-rke2 -> /var/lib/rancher/rke2 (default 70%)
-  # - LV: lv-rainbond -> /opt/rainbond (default 30%)
-  # - Filesystem: XFS
   lvm:
     enabled: false
     devices: []  # Empty for auto-scan all available disks
@@ -79,61 +49,12 @@ storage:
     # rke2Size: "200G"      # Fixed size for RKE2 storage
     # rainbondSize: "100G"  # Fixed size for Rainbond storage
 
-    # Note: User confirmation will be required before execution
-    # The installation will show disk allocation details and prompt for approval
-
   # NFS configuration
-  # NFS server IP is auto-detected from nfs-server role
-  # StorageClass configuration:
-  #   - name: nfs-storage (fixed)
-  #   - defaultClass: true (set as default StorageClass)
-  #   - Other parameters use chart defaults (reclaimPolicy, archiveOnDelete, etc.)
   nfs:
-    enabled: true
-    sharePath: /share/kubernetes
+    enabled: false
+    sharePath: /nfs-data/k8s
     storageClass:
       enabled: true  # Enable/disable StorageClass creation
-
-# Registry configuration - Harbor via Helm
-registry:
-  harbor:
-    enabled: false
-    version: v2.11.0
-    helmChart:
-      version: 1.14.0
-      values:
-        expose:
-          type: nodePort
-          tls:
-            enabled: true
-            certSource: auto  # Auto-generate self-signed certificates
-          nodePort:
-            ports:
-              http: 30002
-              https: 30003
-        externalURL: https://harbor.example.com:30003
-        persistence:
-          enabled: true
-          persistentVolumeClaim:
-            registry:
-              storageClass: "nfs-storage"
-              size: 200Gi
-            database:
-              storageClass: "nfs-storage"
-              size: 10Gi
-            redis:
-              storageClass: "nfs-storage"
-              size: 10Gi
-            trivy:
-              storageClass: "nfs-storage"
-              size: 20Gi
-        harborAdminPassword: "Harbor12345"
-        trivy:
-          enabled: true
-        notary:
-          enabled: false
-        metrics:
-          enabled: true
 
 # Database configuration - MySQL with master-slave replication
 database:
@@ -149,13 +70,6 @@ database:
 # Rainbond configuration
 rainbond:
   version: v6.3.4-release
-  namespace: rbd-system
-  imageHub:
-    enable: false
-    domain: "harbor.example.com:30003"
-    namespace: "rainbond"
-    username: "admin"
-    password: "Harbor12345"
   values:
     # Additional Rainbond Helm chart values
     operator:

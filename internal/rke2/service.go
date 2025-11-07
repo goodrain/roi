@@ -21,9 +21,8 @@ func NewService(cluster *v1alpha1.Cluster) *Service {
 		version = RKE2DefaultVersion
 	}
 
-	// Determine mirror URL based on configuration
+	// Determine mirror URL based on configuration (used only for checksum file fallback)
 	mirrorBaseURL := getMirrorURL(cluster.Kubernetes.Mirror)
-	logger.Log.Infof("Using RKE2 mirror: %s (region: %s)", mirrorBaseURL, cluster.Kubernetes.Mirror)
 
 	installer := NewInstallerWithMirror(version, RKE2DefaultToken, mirrorBaseURL)
 

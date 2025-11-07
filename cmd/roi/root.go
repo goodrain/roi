@@ -50,6 +50,7 @@ For more information:
 
 	// Add subcommands
 	cmd.AddCommand(NewUpCommand())
+	cmd.AddCommand(NewDownloadCommand())
 	cmd.AddCommand(NewCheckCommand())
 	cmd.AddCommand(NewVersionCommand())
 
@@ -249,11 +250,11 @@ func runCheckConfig(configFile string) error {
 	if len(cluster.RoleGroups.Worker) > 0 {
 		fmt.Printf("    - Worker: %v\n", cluster.RoleGroups.Worker)
 	}
-	if len(cluster.RoleGroups.Gateway) > 0 {
-		fmt.Printf("    - Gateway: %v\n", cluster.RoleGroups.Gateway)
+	if len(cluster.RoleGroups.RbdGateway) > 0 {
+		fmt.Printf("    - Rainbond Gateway: %v\n", cluster.RoleGroups.RbdGateway)
 	}
-	if len(cluster.RoleGroups.Chaos) > 0 {
-		fmt.Printf("    - Chaos: %v\n", cluster.RoleGroups.Chaos)
+	if len(cluster.RoleGroups.RbdChaos) > 0 {
+		fmt.Printf("    - Rainbond Chaos: %v\n", cluster.RoleGroups.RbdChaos)
 	}
 	if len(cluster.RoleGroups.NFSServer) > 0 {
 		fmt.Printf("    - NFS Server: %v\n", cluster.RoleGroups.NFSServer)

@@ -7,6 +7,7 @@ import (
 
 	"github.com/rainbond/rainbond-offline-installer/internal/mysql"
 	"github.com/rainbond/rainbond-offline-installer/internal/rainbond"
+	"github.com/rainbond/rainbond-offline-installer/internal/registry"
 	"github.com/rainbond/rainbond-offline-installer/pkg/config/v1alpha1"
 	"github.com/rainbond/rainbond-offline-installer/pkg/scope"
 )
@@ -52,9 +53,9 @@ func (s *ComponentServiceImpl) Install() error {
 		return fmt.Errorf("failed to install Helm: %w", err)
 	}
 
-	// Install Harbor if enabled
+	// Install Harbor if enabled (using standalone Docker Compose deployment)
 	if cluster.Registry.Harbor.Enabled {
-		if err := s.InstallHarbor(); err != nil {
+		if err := s.InstallHarborStandalone(); err != nil {
 			return fmt.Errorf("failed to install Harbor: %w", err)
 		}
 	}
@@ -135,7 +136,38 @@ helm version
 	return nil
 }
 
-// InstallHarbor installs Harbor via Helm
+// InstallHarborStandalone installs Harbor on dedicated nodes using Docker Compose
+// Following KubeKey's approach for standalone registry deployment
+func (s *ComponentServiceImpl) InstallHarborStandalone() error {
+	fmt.Println("  - Installing Harbor on dedicated registry nodes...")
+
+	// Create registry service
+	registryService, err := registry.NewService(s.clusterScope.Cluster, s.clusterScope.SSHManager)
+	if err != nil {
+		return fmt.Errorf("failed to create registry service: %w", err)
+	}
+
+	// Pre-check
+	if err := registryService.PreCheck(); err != nil {
+		return fmt.Errorf("Harbor pre-check failed: %w", err)
+	}
+
+	// Install Harbor
+	if err := registryService.InstallHarbor(); err != nil {
+		return fmt.Errorf("Harbor installation failed: %w", err)
+	}
+
+	// Post-check
+	if err := registryService.PostCheck(); err != nil {
+		return fmt.Errorf("Harbor post-check failed: %w", err)
+	}
+
+	fmt.Println("    ✓ Harbor installed successfully on dedicated nodes")
+	return nil
+}
+
+// InstallHarbor installs Harbor via Helm (DEPRECATED - kept for backward compatibility)
+// This method is deprecated. Use InstallHarborStandalone instead.
 func (s *ComponentServiceImpl) InstallHarbor() error {
 	fmt.Println("  - Installing Harbor via Helm...")
 

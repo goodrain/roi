@@ -23,24 +23,21 @@ const (
 	PackageModeAuto PackageMode = "auto"
 )
 
-// Required offline package files
+// Required offline package files (core files that should exist)
 var requiredOfflineFiles = []string{
-	"rke2-install.sh",
+	"install.sh",
 	"rke2.linux-amd64.tar.gz",
-	"sha256sum-amd64.txt",
 	"rke2-images.linux-amd64.tar.zst",
-	"rainbond-offline-images.tar",
-	"rainbond.tgz",
 }
 
 // DetectPackageMode detects the installation package mode
-// Simply checks if offline packages exist in current directory
+// Simply checks if offline packages exist in offline-packages directory
 func DetectPackageMode(cluster *v1alpha1.Cluster) PackageMode {
 	logger.Log.Info("Detecting installation mode...")
 
 	offlinePkgDir := cluster.InstallMode.OfflinePkgDir
 	if offlinePkgDir == "" {
-		offlinePkgDir = "./" // Default to current directory
+		offlinePkgDir = "./offline-packages" // Default to offline-packages directory
 	}
 
 	// Check if offline packages exist
@@ -110,7 +107,7 @@ func validateOfflineMode(cluster *v1alpha1.Cluster) error {
 
 	offlinePkgDir := cluster.InstallMode.OfflinePkgDir
 	if offlinePkgDir == "" {
-		offlinePkgDir = "./"
+		offlinePkgDir = "./offline-packages"
 	}
 
 	// Check if offline packages exist
@@ -140,7 +137,7 @@ func GetPackageModeDescription(mode PackageMode) string {
 func GetOfflinePackagePath(cluster *v1alpha1.Cluster, filename string) string {
 	offlinePkgDir := cluster.InstallMode.OfflinePkgDir
 	if offlinePkgDir == "" {
-		offlinePkgDir = "./"
+		offlinePkgDir = "./offline-packages"
 	}
 	return filepath.Join(offlinePkgDir, filename)
 }

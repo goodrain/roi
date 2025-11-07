@@ -358,19 +358,9 @@ func convertClusterToMySQLConfig(cluster *v1alpha1.Cluster) *MySQLConfig {
 		}
 	}
 
-	// 从主机配置中查找MySQL节点
-	// 这里需要根据实际的集群配置结构来确定Master和Slave节点
-	// 假设使用labels或roles来标识
-	for _, host := range cluster.Hosts {
-		// 检查主机是否被标记为MySQL Master
-		if hasLabel(host.Labels, "mysql", "master") {
-			config.MasterNode = host.Name
-		}
-		// 检查主机是否被标记为MySQL Slave
-		if hasLabel(host.Labels, "mysql", "slave") {
-			config.SlaveNode = host.Name
-		}
-	}
+	// TODO: MySQL node selection - to be implemented
+	// Currently, MySQL master and slave nodes should be specified via configuration
+	// or use the first master node for single-node MySQL deployment
 
 	return config
 }
@@ -383,14 +373,5 @@ func getHostByName(cluster *v1alpha1.Cluster, name string) *v1alpha1.HostConfig 
 		}
 	}
 	return nil
-}
-
-// hasLabel 检查主机是否有指定标签
-func hasLabel(labels map[string]string, key, value string) bool {
-	if labels == nil {
-		return false
-	}
-	v, ok := labels[key]
-	return ok && v == value
 }
 

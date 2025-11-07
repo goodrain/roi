@@ -340,10 +340,7 @@ func (c *Config) SetDefaultComponentConfig() {
 
 // SetDefaultRainbondConfig 设置默认的Rainbond配置
 func (c *Config) SetDefaultRainbondConfig() {
-	// 设置默认的namespace（如果不存在）
-	if c.Rainbond.Namespace == "" {
-		c.Rainbond.Namespace = "rbd-system"
-	}
+	// Namespace is hardcoded to "rbd-system" in the code
 }
 
 // SetDefaultMySQLConfig 设置默认的MySQL配置，根据主机配置自动判断是否启用MySQL

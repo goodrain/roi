@@ -52,11 +52,7 @@ func generateSingleNodeTemplate() *Cluster {
 			MySQL: MySQLConfig{Enabled: false},
 	},
 		Rainbond: RainbondConfig{
-			Version:   "v6.3.4-release",
-			Namespace: "rbd-system",
-			ImageHub: ImageHubConfig{
-				Enable: false, // Use built-in
-			},
+			Version: "v6.3.4-release",
 		},
 	}
 }
@@ -88,13 +84,13 @@ func generateThreeNodesTemplate() *Cluster {
 		},
 	},
 		RoleGroups: RoleGroups{
-			Etcd:      []string{"node1", "node2", "node3"},
-			Master:    []string{"node1", "node2", "node3"},
-			Worker:    []string{"node1", "node2", "node3"},
-			Gateway:   []string{"node1", "node2"},
-			Chaos:     []string{"node3"},
-			NFSServer: []string{"node2"},
-	},
+			Etcd:       []string{"node1", "node2", "node3"},
+			Master:     []string{"node1", "node2", "node3"},
+			Worker:     []string{"node1", "node2", "node3"},
+			NFSServer:  []string{"node2"},
+			RbdGateway: []string{"node1", "node2"},
+			RbdChaos:   []string{"node3"},
+		},
 		Kubernetes: KubernetesConfig{
 			Version: "v1.30.4+rke2r1",
 			Mirror:  "cn",
@@ -108,7 +104,7 @@ func generateThreeNodesTemplate() *Cluster {
 			},
 			NFS: NFSConfig{
 				Enabled:   true,
-				SharePath: "/share/kubernetes",
+				SharePath: "/nfs-data/k8s",
 				StorageClass: NFSSCConfig{
 					Enabled: true,
 				},
@@ -121,11 +117,7 @@ func generateThreeNodesTemplate() *Cluster {
 			MySQL: MySQLConfig{Enabled: false}, // Use built-in for simplicity
 	},
 		Rainbond: RainbondConfig{
-			Version:   "v6.3.4-release",
-			Namespace: "rbd-system",
-			ImageHub: ImageHubConfig{
-				Enable: false,
-			},
+			Version: "v6.3.4-release",
 		},
 	}
 }
@@ -180,61 +172,46 @@ func generateProductionTemplate() *Cluster {
 				Address:         "192.168.1.10", // CHANGEME
 				InternalAddress: "192.168.1.10",
 				User:            "root",
-				Password:        "changeme",      // CHANGEME
-				Labels: map[string]string{
-				"node-role": "master",
+				Password:        "changeme", // CHANGEME
 			},
-		},
 			{
 				Name:            "master2",
 				Address:         "192.168.1.11", // CHANGEME
 				InternalAddress: "192.168.1.11",
 				User:            "root",
-				Password:        "changeme",      // CHANGEME
-				Labels: map[string]string{
-				"node-role": "master",
+				Password:        "changeme", // CHANGEME
 			},
-		},
 			{
 				Name:            "master3",
 				Address:         "192.168.1.12", // CHANGEME
 				InternalAddress: "192.168.1.12",
 				User:            "root",
-				Password:        "changeme",      // CHANGEME
-				Labels: map[string]string{
-				"node-role": "master",
+				Password:        "changeme", // CHANGEME
 			},
-		},
 			{
 				Name:            "worker1",
 				Address:         "192.168.1.13", // CHANGEME
 				InternalAddress: "192.168.1.13",
 				User:            "root",
-				Password:        "changeme",      // CHANGEME
-				Labels: map[string]string{
-				"node-role": "worker",
+				Password:        "changeme", // CHANGEME
 			},
-		},
 			{
 				Name:            "worker2",
 				Address:         "192.168.1.14", // CHANGEME
 				InternalAddress: "192.168.1.14",
 				User:            "root",
-				Password:        "changeme",      // CHANGEME
-				Labels: map[string]string{
-				"node-role": "worker",
+				Password:        "changeme", // CHANGEME
 			},
 		},
-	},
 		RoleGroups: RoleGroups{
-			Etcd:      []string{"master1", "master2", "master3"},
-			Master:    []string{"master1", "master2", "master3"},
-			Worker:    []string{"worker1", "worker2"},
-			Gateway:   []string{"master1", "master2"},
-			Chaos:     []string{"worker1"},
-			NFSServer: []string{"master2"},
-			Registry:  []string{"master1"},
-	},
+			Etcd:       []string{"master1", "master2", "master3"},
+			Master:     []string{"master1", "master2", "master3"},
+			Worker:     []string{"worker1", "worker2"},
+			NFSServer:  []string{"master2"},
+			RbdGateway: []string{"master1", "master2"},
+			RbdChaos:   []string{"worker1"},
+			Registry:   []string{"master1"},
+		},
 		Kubernetes: KubernetesConfig{
 			Version: "v1.30.4+rke2r1",
 			Mirror:  "cn",
@@ -251,7 +228,7 @@ func generateProductionTemplate() *Cluster {
 			},
 			NFS: NFSConfig{
 				Enabled:   true,
-				SharePath: "/share/kubernetes",
+				SharePath: "/nfs-data/k8s",
 				StorageClass: NFSSCConfig{
 					Enabled: true,
 				},
@@ -280,15 +257,7 @@ func generateProductionTemplate() *Cluster {
 		},
 	},
 		Rainbond: RainbondConfig{
-			Version:   "v6.3.4-release",
-			Namespace: "rbd-system",
-			ImageHub: ImageHubConfig{
-				Enable:    true,
-				Domain:    "harbor.example.com:30003", // CHANGEME
-				Namespace: "rainbond",
-				Username:  "admin",
-				Password:  "Harbor12345", // CHANGEME
-			},
+			Version: "v6.3.4-release",
 		},
 	}
 }

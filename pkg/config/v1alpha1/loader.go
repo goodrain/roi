@@ -3,7 +3,6 @@ package v1alpha1
 import (
 	"fmt"
 	"os"
-	"strings"
 
 	"gopkg.in/yaml.v3"
 )
@@ -20,16 +19,16 @@ func LoadConfig(path string) (*Cluster, error) {
 		return nil, fmt.Errorf("failed to parse config file: %w", err)
 	}
 
-	// Validate configuration
-	if err := cluster.Validate(); err != nil {
-		return nil, fmt.Errorf("config validation failed: %w", err)
-	}
-
-	// Apply defaults
+	// Apply defaults first (before validation)
 	cluster.ApplyDefaults()
 
 	// Auto-infer missing configuration
 	cluster.AutoInfer()
+
+	// Validate configuration (after defaults are applied)
+	if err := cluster.Validate(); err != nil {
+		return nil, fmt.Errorf("config validation failed: %w", err)
+	}
 
 	return &cluster, nil
 }
@@ -37,25 +36,40 @@ func LoadConfig(path string) (*Cluster, error) {
 // ApplyDefaults sets default values for unspecified fields
 func (c *Cluster) ApplyDefaults() {
 	// Default Kubernetes settings
+	if c.Kubernetes.Version == "" {
+		c.Kubernetes.Version = "v1.30.4+rke2r1" // Default RKE2 version
+	}
 	if c.Kubernetes.Mirror == "" {
 		c.Kubernetes.Mirror = "cn" // Default to China mirror: https://pkg.rainbond.com
 	}
 
-	// Default Rainbond namespace
-	if c.Rainbond.Namespace == "" {
-		c.Rainbond.Namespace = "rbd-system"
-	}
+	// Rainbond namespace is hardcoded to "rbd-system" in the code
 
 	// Default NFS settings
 	// StorageClass.Enabled defaults to true if not specified
 	// Other StorageClass settings use fixed defaults in the provisioner
 
 	// Default Harbor settings
-	if c.Registry.Harbor.Enabled && c.Registry.Harbor.Version == "" {
-		c.Registry.Harbor.Version = "v2.11.0"
-	}
-	if c.Registry.Harbor.Enabled && c.Registry.Harbor.HelmChart.Version == "" {
-		c.Registry.Harbor.HelmChart.Version = "1.14.0"
+	if c.Registry.Harbor.Enabled {
+		if c.Registry.Harbor.Version == "" {
+			c.Registry.Harbor.Version = "v2.11.0"
+		}
+		if c.Registry.Harbor.Protocol == "" {
+			c.Registry.Harbor.Protocol = "http" // Default to HTTP for simplicity
+		}
+		if c.Registry.Harbor.AdminPassword == "" {
+			c.Registry.Harbor.AdminPassword = "Harbor12345"
+		}
+		if c.Registry.Harbor.DataDir == "" {
+			c.Registry.Harbor.DataDir = "/mnt/registry"
+		}
+		// Default domain to first registry node IP if not specified
+		if c.Registry.Harbor.Domain == "" {
+			registryHosts := c.GetRegistryHosts()
+			if len(registryHosts) > 0 {
+				c.Registry.Harbor.Domain = registryHosts[0].Address
+			}
+		}
 	}
 
 	// Default MySQL settings
@@ -79,17 +93,17 @@ func (c *Cluster) ApplyDefaults() {
 
 // AutoInfer automatically infers missing configuration based on other settings
 func (c *Cluster) AutoInfer() {
-	// Infer gateway nodes if not specified (use first master)
-	if len(c.RoleGroups.Gateway) == 0 && len(c.RoleGroups.Master) > 0 {
-		c.RoleGroups.Gateway = []string{c.RoleGroups.Master[0]}
+	// Infer rbd-gateway nodes if not specified (use first master)
+	if len(c.RoleGroups.RbdGateway) == 0 && len(c.RoleGroups.Master) > 0 {
+		c.RoleGroups.RbdGateway = []string{c.RoleGroups.Master[0]}
 	}
 
-	// Infer chaos nodes if not specified (use first worker or first master)
-	if len(c.RoleGroups.Chaos) == 0 {
+	// Infer rbd-chaos nodes if not specified (use first worker or first master)
+	if len(c.RoleGroups.RbdChaos) == 0 {
 		if len(c.RoleGroups.Worker) > 0 {
-			c.RoleGroups.Chaos = []string{c.RoleGroups.Worker[0]}
+			c.RoleGroups.RbdChaos = []string{c.RoleGroups.Worker[0]}
 		} else if len(c.RoleGroups.Master) > 0 {
-			c.RoleGroups.Chaos = []string{c.RoleGroups.Master[0]}
+			c.RoleGroups.RbdChaos = []string{c.RoleGroups.Master[0]}
 		}
 	}
 
@@ -108,35 +122,8 @@ func (c *Cluster) AutoInfer() {
 		}
 	}
 
-	// Infer Harbor image hub configuration for Rainbond
-	if c.Registry.Harbor.Enabled && c.Rainbond.ImageHub.Enable {
-		// Extract external URL from Harbor Helm values
-		if externalURL, ok := c.Registry.Harbor.HelmChart.Values["externalURL"].(string); ok {
-			// Remove https:// or http:// prefix
-			domain := strings.TrimPrefix(externalURL, "https://")
-			domain = strings.TrimPrefix(domain, "http://")
-			if c.Rainbond.ImageHub.Domain == "" {
-				c.Rainbond.ImageHub.Domain = domain
-			}
-		}
-
-		// Extract admin password
-		if password, ok := c.Registry.Harbor.HelmChart.Values["harborAdminPassword"].(string); ok {
-			if c.Rainbond.ImageHub.Password == "" {
-				c.Rainbond.ImageHub.Password = password
-			}
-		}
-
-		// Set default username if not specified
-		if c.Rainbond.ImageHub.Username == "" {
-			c.Rainbond.ImageHub.Username = "admin"
-		}
-
-		// Set default namespace if not specified
-		if c.Rainbond.ImageHub.Namespace == "" {
-			c.Rainbond.ImageHub.Namespace = "rainbond"
-		}
-	}
+	// TODO: Harbor installation - to be implemented later
+	// Harbor image hub configuration inference removed
 
 	// Infer StorageClass for MySQL if NFS is enabled
 	if c.Database.MySQL.Enabled && c.Storage.NFS.Enabled {

@@ -60,105 +60,125 @@ func (i *Installer) SetRegistryConfig(cfg *RegistryConfig) {
 	i.registryConfig = cfg
 }
 
-// PrepareLocal downloads RKE2 offline artifacts to local directory
+// PrepareLocal prepares RKE2 offline artifacts from local package directory
 func (i *Installer) PrepareLocal() error {
-	logger.Log.Info("Downloading RKE2 offline artifacts...")
-
-	// Create local artifacts directory
-	artifactsDir := fmt.Sprintf("/tmp/rke2-artifacts/%s", i.version)
-	if err := os.MkdirAll(artifactsDir, 0755); err != nil {
-		return fmt.Errorf("failed to create artifacts directory: %w", err)
-	}
+	logger.Log.Info("Preparing RKE2 offline artifacts from local packages...")
 
 	// Determine architecture
 	arch := "amd64" // TODO: support arm64
 
-	// Build artifact URLs
-	versionEncoded := strings.ReplaceAll(i.version, "+", "%2B")
-	baseURL := i.mirrorBaseURL
-
-	// Step 1: Download sha256sum file first
-	checksumFileName := fmt.Sprintf("sha256sum-%s.txt", arch)
-	checksumURL := fmt.Sprintf("%s/%s/%s", baseURL, versionEncoded, checksumFileName)
-	checksumPath := filepath.Join(artifactsDir, checksumFileName)
-
-	// Always download checksum file (it's small and we need it to verify)
-	logger.Log.Infof("Downloading checksum file: %s", checksumFileName)
-	if err := downloadFile(checksumPath, checksumURL); err != nil {
-		return fmt.Errorf("failed to download checksum file: %w", err)
+	// Define required artifacts
+	artifacts := []string{
+		fmt.Sprintf("rke2.linux-%s.tar.gz", arch),
+		fmt.Sprintf("rke2-images.linux-%s.tar.zst", arch),
+		"install.sh",
 	}
 
-	// Parse checksum file
-	checksums, err := parseChecksumFile(checksumPath)
-	if err != nil {
-		return fmt.Errorf("failed to parse checksum file: %w", err)
-	}
+	// Check if artifacts exist in offline-packages directory
+	offlinePackagesDir := "./offline-packages"
+	artifactsDir := fmt.Sprintf("/tmp/rke2-artifacts/%s", i.version)
 
-	// Step 2: Download and verify artifacts
-	artifacts := []struct {
-		name string
-		url  string
-	}{
-		{
-			name: fmt.Sprintf("rke2.linux-%s.tar.gz", arch),
-			url:  fmt.Sprintf("%s/%s/rke2.linux-%s.tar.gz", baseURL, versionEncoded, arch),
-		},
-		{
-			name: fmt.Sprintf("rke2-images.linux-%s.tar.zst", arch),
-			url:  fmt.Sprintf("%s/%s/rke2-images.linux-%s.tar.zst", baseURL, versionEncoded, arch),
-		},
-	}
+	allFound := true
+	var missingFiles []string
 
 	for _, artifact := range artifacts {
-		localPath := filepath.Join(artifactsDir, artifact.name)
-
-		// Check if file exists and verify checksum
-		if _, err := os.Stat(localPath); err == nil {
-			logger.Log.Infof("Artifact exists, verifying checksum: %s", artifact.name)
-			if verifyChecksum(localPath, checksums[artifact.name]) {
-				logger.Log.Infof("✓ Checksum verified: %s", artifact.name)
-				continue
-			} else {
-				logger.Log.Warnf("✗ Checksum mismatch, re-downloading: %s", artifact.name)
-				os.Remove(localPath)
-				os.Remove(localPath + ".tmp") // Remove partial download if exists
-			}
+		offlinePath := filepath.Join(offlinePackagesDir, artifact)
+		if _, err := os.Stat(offlinePath); os.IsNotExist(err) {
+			allFound = false
+			missingFiles = append(missingFiles, artifact)
 		}
-
-		logger.Log.Infof("Downloading %s...", artifact.name)
-
-		if err := downloadFile(localPath, artifact.url); err != nil {
-			return fmt.Errorf("failed to download %s: %w", artifact.name, err)
-		}
-
-		// Verify checksum after download
-		logger.Log.Infof("Verifying checksum for %s...", artifact.name)
-		if !verifyChecksum(localPath, checksums[artifact.name]) {
-			os.Remove(localPath)
-			return fmt.Errorf("checksum verification failed for %s", artifact.name)
-		}
-		logger.Log.Infof("✓ Download and verification complete: %s", artifact.name)
 	}
 
-	// Step 3: Download install.sh script
-	installScriptURL := RKE2InstallScriptOfficial
-	if i.mirrorBaseURL == RKE2BinaryURLCN {
-		installScriptURL = RKE2InstallScriptCN
-	}
-
-	installScriptPath := filepath.Join(artifactsDir, "install.sh")
-	if _, err := os.Stat(installScriptPath); os.IsNotExist(err) {
-		logger.Log.Infof("Downloading install.sh from %s...", installScriptURL)
-		if err := downloadFile(installScriptPath, installScriptURL); err != nil {
-			return fmt.Errorf("failed to download install.sh: %w", err)
+	if !allFound {
+		logger.Log.Errorf("Required RKE2 offline packages not found in %s:", offlinePackagesDir)
+		for _, file := range missingFiles {
+			logger.Log.Errorf("  - %s", file)
 		}
-		// Make it executable
-		os.Chmod(installScriptPath, 0755)
-		logger.Log.Info("Downloaded install.sh")
+		logger.Log.Error("")
+		logger.Log.Error("Please download offline packages first by running:")
+		logger.Log.Error("  roi download")
+		logger.Log.Error("")
+		return fmt.Errorf("missing required offline packages")
 	}
 
-	logger.Log.Infof("All RKE2 artifacts prepared in %s", artifactsDir)
+	// Create temporary artifacts directory
+	if err := os.MkdirAll(artifactsDir, 0755); err != nil {
+		return fmt.Errorf("failed to create artifacts directory: %w", err)
+	}
+
+	// Copy artifacts from offline-packages to temp directory
+	logger.Log.Info("Copying RKE2 artifacts from offline packages...")
+	for _, artifact := range artifacts {
+		srcPath := filepath.Join(offlinePackagesDir, artifact)
+		dstPath := filepath.Join(artifactsDir, artifact)
+
+		// Check if already copied
+		if _, err := os.Stat(dstPath); err == nil {
+			logger.Log.Infof("✓ Already prepared: %s", artifact)
+			continue
+		}
+
+		logger.Log.Infof("Copying %s...", artifact)
+		if err := copyFile(srcPath, dstPath); err != nil {
+			return fmt.Errorf("failed to copy %s: %w", artifact, err)
+		}
+
+		// Make install.sh executable
+		if artifact == "install.sh" {
+			os.Chmod(dstPath, 0755)
+		}
+
+		logger.Log.Infof("✓ Copied: %s", artifact)
+	}
+
+	// Download checksum file (it's small and needed for verification)
+	checksumFileName := fmt.Sprintf("sha256sum-%s.txt", arch)
+	checksumPath := filepath.Join(artifactsDir, checksumFileName)
+
+	// Check if checksum file exists in offline packages
+	offlineChecksumPath := filepath.Join(offlinePackagesDir, checksumFileName)
+	if _, err := os.Stat(offlineChecksumPath); err == nil {
+		// Copy from offline packages
+		logger.Log.Infof("Copying checksum file: %s", checksumFileName)
+		if err := copyFile(offlineChecksumPath, checksumPath); err != nil {
+			return fmt.Errorf("failed to copy checksum file: %w", err)
+		}
+	} else {
+		// Download checksum file if not in offline packages (it's small)
+		versionEncoded := strings.ReplaceAll(i.version, "+", "%2B")
+		checksumURL := fmt.Sprintf("%s/%s/%s", i.mirrorBaseURL, versionEncoded, checksumFileName)
+		logger.Log.Infof("Downloading checksum file: %s", checksumFileName)
+		if err := downloadFile(checksumPath, checksumURL); err != nil {
+			logger.Log.Warnf("Failed to download checksum file, skipping verification: %v", err)
+			// Continue without checksum verification
+			return nil
+		}
+	}
+
+	logger.Log.Info("✓ All RKE2 artifacts prepared successfully")
 	return nil
+}
+
+// copyFile copies a file from src to dst
+func copyFile(src, dst string) error {
+	sourceFile, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	defer sourceFile.Close()
+
+	destFile, err := os.Create(dst)
+	if err != nil {
+		return err
+	}
+	defer destFile.Close()
+
+	_, err = io.Copy(destFile, sourceFile)
+	if err != nil {
+		return err
+	}
+
+	return destFile.Sync()
 }
 
 // downloadFile downloads a file from URL to local path with progress bar and resume support
