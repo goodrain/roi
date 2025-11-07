@@ -42,6 +42,21 @@ func (s *Service) InstallServer(conn scope.SSHConnection) error {
 
 	logger.Log.Info("Installing NFS server...")
 
+	// Step 0: Check if NFS server is already installed and running
+	stdout, _, _ := conn.RunCommand("systemctl is-active nfs-server 2>/dev/null || systemctl is-active nfs-kernel-server 2>/dev/null")
+	if stdout == "active\n" {
+		logger.Log.Info("NFS server is already running, checking configuration...")
+
+		// Check if export already exists
+		stdout, _, _ := conn.RunCommand(fmt.Sprintf("exportfs | grep -q '%s' && echo 'exists' || echo 'not found'", sharePath))
+		if stdout == "exists\n" {
+			logger.Log.Infof("✓ NFS server already configured with share path: %s", sharePath)
+			return nil
+		}
+
+		logger.Log.Info("NFS server is running but share path not configured, updating configuration...")
+	}
+
 	// Step 1: Install NFS server packages using repository manager
 	logger.Log.Info("Setting up repository and installing NFS packages...")
 
@@ -77,7 +92,7 @@ func (s *Service) InstallServer(conn scope.SSHConnection) error {
 	}
 
 	// Verify rpcbind is running
-	stdout, _, err := conn.RunCommand("systemctl is-active rpcbind")
+	stdout, _, err = conn.RunCommand("systemctl is-active rpcbind")
 	if err != nil || stdout != "active\n" {
 		return fmt.Errorf("rpcbind service is not active")
 	}

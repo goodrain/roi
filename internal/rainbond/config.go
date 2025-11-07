@@ -261,6 +261,9 @@ func generateClusterConfig(cluster *v1alpha1.Cluster) map[string]interface{} {
 	// 标准 containerd 使用: /var/run/containerd/containerd.sock
 	config["containerdRuntimePath"] = "/run/k3s/containerd"
 
+	// 安装版本（Rainbond版本）
+	config["installVersion"] = cluster.Rainbond.Version
+
 	return config
 }
 

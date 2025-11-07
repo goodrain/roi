@@ -20,9 +20,9 @@ func GetRainbondPackages(version string) []Package {
 	cleanVersion = strings.TrimSuffix(cleanVersion, "-release")
 
 	packages := []Package{
-		// Rainbond Helm Chart
+		// Rainbond Helm Chart (固定文件名，不带版本号)
 		{
-			Name:      fmt.Sprintf("rainbond-%s.tgz", cleanVersion),
+			Name:      "rainbond.tgz",
 			Component: "rainbond",
 			Version:   version,
 			Arch:      "all",
@@ -30,7 +30,7 @@ func GetRainbondPackages(version string) []Package {
 				// Rainbond Helm 仓库
 				fmt.Sprintf("https://chart.rainbond.com/charts/rainbond-%s.tgz", cleanVersion),
 			},
-			LocalPath: fmt.Sprintf("rainbond-%s.tgz", cleanVersion),
+			LocalPath: "rainbond.tgz",
 			Size:      50 * 1024, // 约 50KB
 			Required:  true,
 		},

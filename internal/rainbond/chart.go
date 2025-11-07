@@ -6,7 +6,6 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"strings"
 	"time"
 
 	"github.com/rainbond/rainbond-offline-installer/pkg/logger"
@@ -169,18 +168,8 @@ func GetChartPath(config *InstallConfig) (string, error) {
 		logger.Log.Warnf("Configured chart path not found: %s", config.ChartPath)
 	}
 
-	// 检查默认路径
-	defaultPath := DefaultChartPath
-	if _, err := os.Stat(defaultPath); err == nil {
-		logger.Log.Infof("Using default chart: %s", defaultPath)
-		return defaultPath, nil
-	}
-
-	// 检查 offline-packages 目录
-	chartVersion := extractChartVersion(config.Version)
-	chartFileName := fmt.Sprintf("rainbond-%s.tgz", chartVersion)
-	offlineChartPath := filepath.Join("./offline-packages", chartFileName)
-
+	// 检查 offline-packages 目录（固定文件名）
+	offlineChartPath := "./offline-packages/rainbond.tgz"
 	if _, err := os.Stat(offlineChartPath); err == nil {
 		logger.Log.Infof("Using chart from offline packages: %s", offlineChartPath)
 		return offlineChartPath, nil
@@ -188,40 +177,14 @@ func GetChartPath(config *InstallConfig) (string, error) {
 
 	// Chart 文件未找到，提示用户下载
 	logger.Log.Error("")
-	logger.Log.Errorf("Rainbond Chart file not found: %s", chartFileName)
+	logger.Log.Error("Rainbond Chart file not found")
 	logger.Log.Error("")
-	logger.Log.Error("Expected locations:")
-	logger.Log.Errorf("  1. %s", defaultPath)
-	logger.Log.Errorf("  2. %s", offlineChartPath)
+	logger.Log.Error("Expected location:")
+	logger.Log.Errorf("  %s", offlineChartPath)
 	logger.Log.Error("")
 	logger.Log.Error("Please download offline packages first by running:")
 	logger.Log.Error("  roi download")
 	logger.Log.Error("")
 
 	return "", fmt.Errorf("chart file not found, please run 'roi download' first")
-}
-
-// extractChartVersion 从Rainbond版本中提取Chart版本
-// 例如: v6.3.4-release -> 6.3.4
-func extractChartVersion(version string) string {
-	// 移除 'v' 前缀
-	version = strings.TrimPrefix(version, "v")
-
-	// 移除 '-release' 等后缀
-	version = strings.TrimSuffix(version, "-release")
-	version = strings.TrimSuffix(version, "-alpha")
-	version = strings.TrimSuffix(version, "-beta")
-
-	// 如果为空，使用默认版本
-	if version == "" {
-		return DefaultChartVersion
-	}
-
-	return version
-}
-
-// DownloadChart 下载指定版本的Chart（辅助函数）
-func DownloadChart(version, destDir string) (string, error) {
-	downloader := NewChartDownloader(version, destDir)
-	return downloader.Download()
 }

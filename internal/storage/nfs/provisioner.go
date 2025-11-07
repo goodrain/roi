@@ -17,8 +17,8 @@ import (
 )
 
 const (
-	// Default namespace for NFS provisioner
-	DefaultNamespace = "nfs-provisioner"
+	// Default namespace for NFS provisioner (use default to avoid permission issues)
+	DefaultNamespace = "default"
 
 	// Default release name
 	DefaultReleaseName = "nfs-provisioner"
@@ -55,11 +55,11 @@ func (s *Service) InstallProvisioner(conn scope.SSHConnection) error {
 
 	// Step 2: Verify chart can be loaded
 	logger.Log.Infof("Loading chart: %s", chartPath)
-	chart, err := loader.Load(chartPath)
+	chartObj, err := loader.Load(chartPath)
 	if err != nil {
 		return fmt.Errorf("failed to load chart: %w", err)
 	}
-	logger.Log.Infof("✓ Chart loaded: %s-%s", chart.Metadata.Name, chart.Metadata.Version)
+	logger.Log.Infof("✓ Chart loaded: %s-%s", chartObj.Metadata.Name, chartObj.Metadata.Version)
 
 	// Step 3: Initialize Kubernetes client
 	kubeClient, err := initKubeClient(DefaultKubeconfigPath)
@@ -75,16 +75,28 @@ func (s *Service) InstallProvisioner(conn scope.SSHConnection) error {
 	}
 
 	// Step 5: Prepare Helm values
-	// Only set minimal required values, let chart use its own defaults
-	values := map[string]interface{}{
-		"nfs": map[string]interface{}{
+	// Start with chart's default values
+	values := copyMap(chartObj.Values)
+
+	// Override with our specific configurations
+	if nfsConfig, ok := values["nfs"].(map[string]interface{}); ok {
+		nfsConfig["server"] = nfsServerIP
+		nfsConfig["path"] = sharePath
+	} else {
+		values["nfs"] = map[string]interface{}{
 			"server": nfsServerIP,
 			"path":   sharePath,
-		},
-		"storageClass": map[string]interface{}{
+		}
+	}
+
+	if scConfig, ok := values["storageClass"].(map[string]interface{}); ok {
+		scConfig["name"] = storageClassName
+		scConfig["defaultClass"] = true
+	} else {
+		values["storageClass"] = map[string]interface{}{
 			"name":         storageClassName,
-			"defaultClass": true, // Set as default StorageClass
-		},
+			"defaultClass": true,
+		}
 	}
 
 	// Step 6: Create Helm client and install
@@ -204,4 +216,22 @@ func createNamespace(kubeClient kubernetes.Interface, namespace string) error {
 
 	logger.Log.Infof("✓ Namespace %s created", namespace)
 	return nil
+}
+
+// copyMap 深拷贝 map
+func copyMap(src map[string]interface{}) map[string]interface{} {
+	if src == nil {
+		return make(map[string]interface{})
+	}
+
+	dst := make(map[string]interface{}, len(src))
+	for k, v := range src {
+		// 如果值也是 map，递归拷贝
+		if vm, ok := v.(map[string]interface{}); ok {
+			dst[k] = copyMap(vm)
+		} else {
+			dst[k] = v
+		}
+	}
+	return dst
 }
