@@ -18,6 +18,18 @@ server: "{{ .Server }}"
 token: "{{ .Token }}"
 {{- end }}
 
+{{- if .NodeName }}
+
+# Node configuration
+node-name: "{{ .NodeName }}"
+{{- end }}
+{{- if .NodeIP }}
+node-ip: "{{ .NodeIP }}"
+{{- end }}
+{{- if .NodeExternalIP }}
+node-external-ip: "{{ .NodeExternalIP }}"
+{{- end }}
+
 # Node labels
 {{- if .NodeLabels }}
 node-label:

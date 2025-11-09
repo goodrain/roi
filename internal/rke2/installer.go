@@ -396,7 +396,7 @@ func isLocalHost(host string) bool {
 }
 
 // InstallServer installs RKE2 server on the given host using rke2-install.sh script
-func (i *Installer) InstallServer(conn Connection, isFirstServer bool) error {
+func (i *Installer) InstallServer(conn Connection, isFirstServer bool, hostName, internalIP, externalIP string) error {
 	logger.Log.Infof("[%s] Installing RKE2 server...", conn.GetHost())
 
 	// Check if RKE2 is already installed
@@ -427,7 +427,7 @@ func (i *Installer) InstallServer(conn Connection, isFirstServer bool) error {
 	}
 
 	// Generate and upload config BEFORE installation
-	if err := i.uploadServerConfig(conn, isFirstServer); err != nil {
+	if err := i.uploadServerConfig(conn, isFirstServer, hostName, internalIP, externalIP); err != nil {
 		return err
 	}
 
@@ -458,7 +458,7 @@ func (i *Installer) InstallServer(conn Connection, isFirstServer bool) error {
 }
 
 // InstallAgent installs RKE2 agent on the given host using rke2-install.sh script
-func (i *Installer) InstallAgent(conn Connection, serverURL string) error {
+func (i *Installer) InstallAgent(conn Connection, serverURL string, hostName, internalIP, externalIP string) error {
 	logger.Log.Infof("[%s] Installing RKE2 agent...", conn.GetHost())
 
 	// Check if RKE2 is already installed
@@ -489,7 +489,7 @@ func (i *Installer) InstallAgent(conn Connection, serverURL string) error {
 	}
 
 	// Generate and upload agent config BEFORE installation
-	if err := i.uploadAgentConfig(conn, serverURL); err != nil {
+	if err := i.uploadAgentConfig(conn, serverURL, hostName, internalIP, externalIP); err != nil {
 		return err
 	}
 
@@ -574,9 +574,9 @@ func (i *Installer) installRKE2UsingScript(conn Connection, installType string) 
 			localPath := filepath.Join(localArtifactsDir, artifact)
 			remotePath := filepath.Join(remoteArtifactsDir, artifact)
 
-			logger.Log.Infof("[%s] Uploading %s...", conn.GetHost(), artifact)
+			logger.Log.Infof("[%s] Uploading %s to %s...", conn.GetHost(), artifact, remoteArtifactsDir)
 			if err := conn.Upload(localPath, remotePath); err != nil {
-				return fmt.Errorf("failed to upload %s: %w", artifact, err)
+				return fmt.Errorf("failed to upload %s to %s: %w", artifact, remoteArtifactsDir, err)
 			}
 		}
 
@@ -620,7 +620,7 @@ func (i *Installer) installRKE2UsingScript(conn Connection, installType string) 
 }
 
 // uploadServerConfig uploads server configuration
-func (i *Installer) uploadServerConfig(conn Connection, isFirstServer bool) error {
+func (i *Installer) uploadServerConfig(conn Connection, isFirstServer bool, hostName, internalIP, externalIP string) error {
 	// Skip config file generation in minimal mode (single-node installation)
 	// RKE2 will use all default values
 	if i.serverConfig.MinimalMode {
@@ -630,9 +630,21 @@ func (i *Installer) uploadServerConfig(conn Connection, isFirstServer bool) erro
 
 	logger.Log.Debugf("[%s] Uploading server configuration...", conn.GetHost())
 
+	// Set node configuration
+	i.serverConfig.NodeName = hostName
+	i.serverConfig.NodeIP = internalIP
+	i.serverConfig.NodeExternalIP = externalIP
+
 	configContent, err := GenerateServerConfig(i.serverConfig)
 	if err != nil {
 		return fmt.Errorf("failed to generate config: %w", err)
+	}
+
+	// Print config content in debug mode
+	if logger.Log.IsDebug() {
+		logger.Log.Debugf("[%s] === RKE2 Server Config (%s) ===", conn.GetHost(), RKE2ConfigFile)
+		logger.Log.Debug(configContent)
+		logger.Log.Debug("=====================================")
 	}
 
 	// Write config to temporary file
@@ -652,13 +664,26 @@ func (i *Installer) uploadServerConfig(conn Connection, isFirstServer bool) erro
 }
 
 // uploadAgentConfig uploads agent configuration
-func (i *Installer) uploadAgentConfig(conn Connection, serverURL string) error {
+func (i *Installer) uploadAgentConfig(conn Connection, serverURL string, hostName, internalIP, externalIP string) error {
 	logger.Log.Debugf("[%s] Uploading agent configuration...", conn.GetHost())
 
 	agentConfig := NewDefaultAgentConfig(serverURL, i.token)
+
+	// Set node configuration
+	agentConfig.NodeName = hostName
+	agentConfig.NodeIP = internalIP
+	agentConfig.NodeExternalIP = externalIP
+
 	configContent, err := GenerateAgentConfig(agentConfig)
 	if err != nil {
 		return fmt.Errorf("failed to generate config: %w", err)
+	}
+
+	// Print config content in debug mode
+	if logger.Log.IsDebug() {
+		logger.Log.Debugf("[%s] === RKE2 Agent Config (%s) ===", conn.GetHost(), RKE2ConfigFile)
+		logger.Log.Debug(configContent)
+		logger.Log.Debug("====================================")
 	}
 
 	// Write config to temporary file
@@ -694,6 +719,13 @@ func (i *Installer) uploadRegistryConfig(conn Connection) error {
 
 	registryConfigFile := filepath.Join(RKE2ConfigDir, "registries.yaml")
 
+	// Print config content in debug mode
+	if logger.Log.IsDebug() {
+		logger.Log.Debugf("[%s] === RKE2 Registry Config (%s) ===", conn.GetHost(), registryConfigFile)
+		logger.Log.Debug(configContent)
+		logger.Log.Debug("==========================================")
+	}
+
 	// Write config to temporary file
 	tmpFile := "/tmp/rke2-registries.yaml"
 	if err := conn.WriteFile(tmpFile, configContent, 0644); err != nil {
@@ -717,6 +749,13 @@ func (i *Installer) uploadRainbondConfig(conn Connection) error {
 	configContent, err := GenerateRainbondConfig()
 	if err != nil {
 		return fmt.Errorf("failed to generate rainbond config: %w", err)
+	}
+
+	// Print config content in debug mode
+	if logger.Log.IsDebug() {
+		logger.Log.Debugf("[%s] === RKE2 Rainbond Config (%s) ===", conn.GetHost(), RKE2RainbondConfigFile)
+		logger.Log.Debug(configContent)
+		logger.Log.Debug("================================================")
 	}
 
 	// Write config to temporary file

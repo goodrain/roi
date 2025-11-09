@@ -66,8 +66,15 @@ type SSHConnectionImpl struct {
 
 // newSSHConnection creates a new SSH connection or local connection
 func newSSHConnection(host *v1alpha1.HostConfig) (*SSHConnectionImpl, error) {
+	// Determine which address to use for SSH connection
+	// Priority: internalAddress > address
+	connectAddr := host.Address
+	if host.InternalAddress != "" {
+		connectAddr = host.InternalAddress
+	}
+
 	// Check if this is a local connection (localhost/127.0.0.1)
-	if isLocalhost(host.Address) {
+	if isLocalhost(connectAddr) {
 		// For localhost, create a fake connection that executes commands locally
 		return &SSHConnectionImpl{
 			host:   host,
@@ -93,11 +100,11 @@ func newSSHConnection(host *v1alpha1.HostConfig) (*SSHConnectionImpl, error) {
 	if port == 0 {
 		port = 22
 	}
-	address := fmt.Sprintf("%s:%d", host.Address, port)
+	address := fmt.Sprintf("%s:%d", connectAddr, port)
 
 	client, err := ssh.Dial("tcp", address, config)
 	if err != nil {
-		return nil, fmt.Errorf("failed to dial SSH: %w", err)
+		return nil, fmt.Errorf("failed to dial SSH to %s: %w", connectAddr, err)
 	}
 
 	return &SSHConnectionImpl{

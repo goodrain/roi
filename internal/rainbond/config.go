@@ -13,7 +13,7 @@ func ConvertClusterToInstallConfig(cluster *v1alpha1.Cluster) *InstallConfig {
 	config := &InstallConfig{
 		Version:        cluster.Rainbond.Version,
 		Namespace:      "rbd-system", // Hardcoded namespace
-		ChartPath:      DefaultChartPath,
+		ChartPath:      "",            // Empty, will be resolved by GetChartPath
 		ImageRegistry:  DefaultImageRegistry,
 		ImageNamespace: DefaultImageNamespace,
 		Values:         cluster.Rainbond.Values,

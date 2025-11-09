@@ -20,8 +20,8 @@ const (
 	// Default namespace for NFS provisioner (use default to avoid permission issues)
 	DefaultNamespace = "default"
 
-	// Default release name
-	DefaultReleaseName = "nfs-provisioner"
+	// Default release name (use chart name to avoid long pod names)
+	DefaultReleaseName = "nfs-subdir-external-provisioner"
 
 	// Kubeconfig path
 	DefaultKubeconfigPath = "/etc/rancher/rke2/rke2.yaml"

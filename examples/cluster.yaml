@@ -1,25 +1,58 @@
 # Host configuration
 hosts:
-  - name: node1
-    address: 10.10.152.93
-    internalAddress: 10.10.152.93
+  - name: master1
+    address: 118.196.63.193
+    internalAddress: 10.10.152.106
+    user: root
+    password: gr123465!
+
+  - name: master2
+    address: 118.196.63.197
+    internalAddress: 10.10.152.105
+    user: root
+    password: gr123465!
+
+  - name: etcd1
+    address: 118.196.63.165
+    internalAddress: 10.10.152.107
+    user: root
+    password: gr123465!
+
+  - name: etcd2
+    address: 118.196.63.167
+    internalAddress: 10.10.152.108
+    user: root
+    password: gr123465!
+  
+  - name: etcd3
+    address: 118.196.63.198
+    internalAddress: 10.10.152.109
+    user: root
+    password: gr123465!
+  
+  - name: worker1
+    address: 14.103.247.24
+    internalAddress: 10.10.152.110
     user: root
     password: gr123465!
 
 # Role assignment
 roleGroups:
   etcd:
-    - node1
+    - etcd1
+    - etcd2
+    - etcd3
   master:
-    - node1
+    - master1
+    - master2
   worker:
-    - node1
+    - worker1
   nfs-server:
-    - node1
+    - worker1
   rbd-gateway:
-    - node1
+    - worker1
   rbd-chaos:
-    - node1
+    - worker1
 
 # Storage configuration
 storage:
@@ -51,7 +84,7 @@ storage:
 
   # NFS configuration
   nfs:
-    enabled: false
+    enabled: true
     sharePath: /nfs-data/k8s
     storageClass:
       enabled: true  # Enable/disable StorageClass creation
@@ -69,14 +102,14 @@ database:
 
 # Rainbond configuration
 rainbond:
-  version: v6.3.4-release
-  values:
-    # Additional Rainbond Helm chart values
-    operator:
-      resources:
-        limits:
-          cpu: 1000m
-          memory: 1Gi
-        requests:
-          cpu: 500m
-          memory: 512Mi
+  version: v6.3.4-dev
+  # values:
+  #   # Additional Rainbond Helm chart values
+  #   operator:
+  #     resources:
+  #       limits:
+  #         cpu: 1000m
+  #         memory: 1Gi
+  #       requests:
+  #         cpu: 500m
+  #         memory: 512Mi

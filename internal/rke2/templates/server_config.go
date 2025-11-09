@@ -17,6 +17,18 @@ token: "{{ .Token }}"
 server: "{{ .Server }}"
 {{- end }}
 
+{{- if .NodeName }}
+
+# Node configuration
+node-name: "{{ .NodeName }}"
+{{- end }}
+{{- if .NodeIP }}
+node-ip: "{{ .NodeIP }}"
+{{- end }}
+{{- if .NodeExternalIP }}
+node-external-ip: "{{ .NodeExternalIP }}"
+{{- end }}
+
 {{- if or .DisableAPIServer .DisableControllerManager .DisableScheduler .DisableEtcd }}
 
 # Disable specific control plane components based on node role

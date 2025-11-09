@@ -67,6 +67,11 @@ type ServerConfig struct {
 	Token  string
 	Server string // Server URL to join (for additional server nodes)
 
+	// Node configuration
+	NodeName       string // Node name (hostname)
+	NodeIP         string // Node internal IP
+	NodeExternalIP string // Node external IP
+
 	// Disable specific components based on node role
 	DisableAPIServer         bool
 	DisableControllerManager bool
@@ -83,6 +88,11 @@ type AgentConfig struct {
 	Token      string
 	NodeLabels []string
 	NodeTaints []string
+
+	// Node configuration
+	NodeName       string // Node name (hostname)
+	NodeIP         string // Node internal IP
+	NodeExternalIP string // Node external IP
 }
 
 // RegistryConfig represents private registry configuration

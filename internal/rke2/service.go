@@ -58,7 +58,7 @@ func (s *Service) PrepareLocal() error {
 }
 
 // InstallFirstServer installs RKE2 on the first server node
-func (s *Service) InstallFirstServer(conn scope.SSHConnection, host string) error {
+func (s *Service) InstallFirstServer(conn scope.SSHConnection, hostConfig *v1alpha1.HostConfig) error {
 	logger.Log.Info("Installing RKE2 on first server...")
 
 	// Type assert to get concrete implementation
@@ -68,10 +68,10 @@ func (s *Service) InstallFirstServer(conn scope.SSHConnection, host string) erro
 	}
 
 	// Create adapter
-	adapter := NewConnection(connImpl, host)
+	adapter := NewConnection(connImpl, hostConfig.Name)
 
 	// Install
-	if err := s.installer.InstallServer(adapter, true); err != nil {
+	if err := s.installer.InstallServer(adapter, true, hostConfig.Name, hostConfig.InternalAddress, hostConfig.Address); err != nil {
 		return fmt.Errorf("failed to install first server: %w", err)
 	}
 
@@ -86,7 +86,7 @@ func (s *Service) InstallFirstServer(conn scope.SSHConnection, host string) erro
 }
 
 // InstallAdditionalServer installs RKE2 on additional server nodes
-func (s *Service) InstallAdditionalServer(conn scope.SSHConnection, host string, serverURL string) error {
+func (s *Service) InstallAdditionalServer(conn scope.SSHConnection, hostConfig *v1alpha1.HostConfig, serverURL string) error {
 	logger.Log.Info("Installing RKE2 on additional server...")
 
 	// Type assert to get concrete implementation
@@ -99,10 +99,10 @@ func (s *Service) InstallAdditionalServer(conn scope.SSHConnection, host string,
 	s.installer.serverConfig.Server = serverURL
 
 	// Create adapter
-	adapter := NewConnection(connImpl, host)
+	adapter := NewConnection(connImpl, hostConfig.Name)
 
 	// Install
-	if err := s.installer.InstallServer(adapter, false); err != nil {
+	if err := s.installer.InstallServer(adapter, false, hostConfig.Name, hostConfig.InternalAddress, hostConfig.Address); err != nil {
 		return fmt.Errorf("failed to install additional server: %w", err)
 	}
 
@@ -111,7 +111,7 @@ func (s *Service) InstallAdditionalServer(conn scope.SSHConnection, host string,
 }
 
 // InstallAgent installs RKE2 agent on worker nodes
-func (s *Service) InstallAgent(conn scope.SSHConnection, host string, serverURL string) error {
+func (s *Service) InstallAgent(conn scope.SSHConnection, hostConfig *v1alpha1.HostConfig, serverURL string) error {
 	logger.Log.Info("Installing RKE2 agent...")
 
 	// Type assert to get concrete implementation
@@ -121,10 +121,10 @@ func (s *Service) InstallAgent(conn scope.SSHConnection, host string, serverURL 
 	}
 
 	// Create adapter
-	adapter := NewConnection(connImpl, host)
+	adapter := NewConnection(connImpl, hostConfig.Name)
 
 	// Install
-	if err := s.installer.InstallAgent(adapter, serverURL); err != nil {
+	if err := s.installer.InstallAgent(adapter, serverURL, hostConfig.Name, hostConfig.InternalAddress, hostConfig.Address); err != nil {
 		return fmt.Errorf("failed to install agent: %w", err)
 	}
 
@@ -276,12 +276,12 @@ func (s *Service) InstallCluster(sshManager scope.SSHManager) error {
 		return fmt.Errorf("failed to connect to first master: %w", err)
 	}
 
-	if err := s.InstallFirstServer(firstMasterConn, firstMaster.Address); err != nil {
+	if err := s.InstallFirstServer(firstMasterConn, firstMaster); err != nil {
 		return err
 	}
 
 	// 3. Get token
-	token, err := s.GetToken(firstMasterConn, firstMaster.Address)
+	token, err := s.GetToken(firstMasterConn, firstMaster.Name)
 	if err != nil {
 		return fmt.Errorf("failed to get token: %w", err)
 	}
@@ -291,7 +291,12 @@ func (s *Service) InstallCluster(sshManager scope.SSHManager) error {
 
 	// 4. Install additional masters
 	masters := s.cluster.GetMasterHosts()
-	serverURL := fmt.Sprintf("https://%s:9345", firstMaster.Address)
+	// Use internalAddress for server URL if available
+	serverAddr := firstMaster.Address
+	if firstMaster.InternalAddress != "" {
+		serverAddr = firstMaster.InternalAddress
+	}
+	serverURL := fmt.Sprintf("https://%s:9345", serverAddr)
 
 	for _, master := range masters {
 		if master.Name == firstMaster.Name {
@@ -304,7 +309,7 @@ func (s *Service) InstallCluster(sshManager scope.SSHManager) error {
 			return fmt.Errorf("failed to connect to %s: %w", master.Name, err)
 		}
 
-		if err := s.InstallAdditionalServer(conn, master.Address, serverURL); err != nil {
+		if err := s.InstallAdditionalServer(conn, master, serverURL); err != nil {
 			return err
 		}
 	}
@@ -331,18 +336,18 @@ func (s *Service) InstallCluster(sshManager scope.SSHManager) error {
 			return fmt.Errorf("failed to connect to %s: %w", worker.Name, err)
 		}
 
-		if err := s.InstallAgent(conn, worker.Address, serverURL); err != nil {
+		if err := s.InstallAgent(conn, worker, serverURL); err != nil {
 			return err
 		}
 	}
 
 	// 6. Wait for cluster to be ready
-	if err := s.WaitForReady(firstMasterConn, firstMaster.Address); err != nil {
+	if err := s.WaitForReady(firstMasterConn, firstMaster.Name); err != nil {
 		return err
 	}
 
 	// 7. Health check
-	if err := s.CheckHealth(firstMasterConn, firstMaster.Address); err != nil {
+	if err := s.CheckHealth(firstMasterConn, firstMaster.Name); err != nil {
 		logger.Log.Warnf("Health check failed: %v", err)
 		// Not fatal
 	}
