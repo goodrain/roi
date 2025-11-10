@@ -29,6 +29,15 @@ node-ip: "{{ .NodeIP }}"
 node-external-ip: "{{ .NodeExternalIP }}"
 {{- end }}
 
+{{- if .NodeTaints }}
+
+# Node taints
+node-taint:
+{{- range .NodeTaints }}
+  - "{{ . }}"
+{{- end }}
+{{- end }}
+
 {{- if or .DisableAPIServer .DisableControllerManager .DisableScheduler .DisableEtcd }}
 
 # Disable specific control plane components based on node role

@@ -67,6 +67,9 @@ func (s *Service) InstallFirstServer(conn scope.SSHConnection, hostConfig *v1alp
 		return fmt.Errorf("connection is not *scope.SSHConnectionImpl")
 	}
 
+	// Configure server based on node role
+	s.configureServerRole(hostConfig.Name)
+
 	// Create adapter
 	adapter := NewConnection(connImpl, hostConfig.Name)
 
@@ -75,10 +78,12 @@ func (s *Service) InstallFirstServer(conn scope.SSHConnection, hostConfig *v1alp
 		return fmt.Errorf("failed to install first server: %w", err)
 	}
 
-	// Copy kubeconfig
-	if err := s.installer.CopyKubeconfig(adapter); err != nil {
-		logger.Log.Warnf("Failed to copy kubeconfig: %v", err)
-		// Not fatal
+	// Copy kubeconfig (only for nodes with control-plane)
+	if !s.cluster.IsEtcdOnlyNode(hostConfig.Name) {
+		if err := s.installer.CopyKubeconfig(adapter); err != nil {
+			logger.Log.Warnf("Failed to copy kubeconfig: %v", err)
+			// Not fatal
+		}
 	}
 
 	logger.Log.Info("First server installed successfully")
@@ -94,6 +99,9 @@ func (s *Service) InstallAdditionalServer(conn scope.SSHConnection, hostConfig *
 	if !ok {
 		return fmt.Errorf("connection is not *scope.SSHConnectionImpl")
 	}
+
+	// Configure server based on node role
+	s.configureServerRole(hostConfig.Name)
 
 	// Update server config with server URL (for joining existing cluster)
 	s.installer.serverConfig.Server = serverURL
@@ -230,6 +238,47 @@ func (s *Service) TaintNode(conn scope.SSHConnection, host string, nodeName stri
 
 // Helper functions
 
+// configureServerRole configures server based on node role (etcd-only, control-plane-only, or full-server)
+func (s *Service) configureServerRole(hostName string) {
+	// Reset all disable flags and taints first
+	s.installer.serverConfig.DisableAPIServer = false
+	s.installer.serverConfig.DisableControllerManager = false
+	s.installer.serverConfig.DisableScheduler = false
+	s.installer.serverConfig.DisableEtcd = false
+	s.installer.serverConfig.NodeTaints = nil
+
+	if s.cluster.IsEtcdOnlyNode(hostName) {
+		// etcd-only node: disable all control-plane components
+		s.installer.serverConfig.DisableAPIServer = true
+		s.installer.serverConfig.DisableControllerManager = true
+		s.installer.serverConfig.DisableScheduler = true
+		s.installer.serverConfig.NodeTaints = []string{
+			"CriticalAddonsOnly=true:NoExecute",
+			"node-role.kubernetes.io/etcd:NoSchedule",
+		}
+		logger.Log.Debugf("[%s] Configured as etcd-only node", hostName)
+
+	} else if s.cluster.IsControlPlaneOnlyNode(hostName) {
+		// control-plane-only node: disable etcd
+		s.installer.serverConfig.DisableEtcd = true
+		s.installer.serverConfig.NodeTaints = []string{
+			"CriticalAddonsOnly=true:NoExecute",
+			"node-role.kubernetes.io/control-plane:NoSchedule",
+		}
+		logger.Log.Debugf("[%s] Configured as control-plane-only node", hostName)
+
+	} else if s.cluster.IsFullServerNode(hostName) {
+		// full-server node: no components disabled
+		// Add taints only if not also a worker
+		if !s.cluster.HasRole(hostName, "worker") {
+			s.installer.serverConfig.NodeTaints = []string{
+				"CriticalAddonsOnly=true:NoExecute",
+			}
+		}
+		logger.Log.Debugf("[%s] Configured as full-server node", hostName)
+	}
+}
+
 // getTotalNodeCount returns the total number of nodes in the cluster
 func (s *Service) getTotalNodeCount() int {
 	total := 0
@@ -264,24 +313,24 @@ func (s *Service) InstallCluster(sshManager scope.SSHManager) error {
 		return err
 	}
 
-	// 2. Install first master
-	firstMaster := s.cluster.GetFirstMaster()
-	if firstMaster == nil {
-		return fmt.Errorf("no master node found")
+	// 2. Install first server (prioritize nodes with control-plane for kubeconfig access)
+	firstServer := s.cluster.GetFirstServer()
+	if firstServer == nil {
+		return fmt.Errorf("no server node found")
 	}
 
-	logger.Log.Infof("Installing on first master: %s", firstMaster.Name)
-	firstMasterConn, err := sshManager.Connect(firstMaster)
+	logger.Log.Infof("Installing on first server: %s", firstServer.Name)
+	firstServerConn, err := sshManager.Connect(firstServer)
 	if err != nil {
-		return fmt.Errorf("failed to connect to first master: %w", err)
+		return fmt.Errorf("failed to connect to first server: %w", err)
 	}
 
-	if err := s.InstallFirstServer(firstMasterConn, firstMaster); err != nil {
+	if err := s.InstallFirstServer(firstServerConn, firstServer); err != nil {
 		return err
 	}
 
 	// 3. Get token
-	token, err := s.GetToken(firstMasterConn, firstMaster.Name)
+	token, err := s.GetToken(firstServerConn, firstServer.Name)
 	if err != nil {
 		return fmt.Errorf("failed to get token: %w", err)
 	}
@@ -289,43 +338,43 @@ func (s *Service) InstallCluster(sshManager scope.SSHManager) error {
 	s.installer.token = token
 	logger.Log.Debugf("Got join token: %s", token[:16]+"...")
 
-	// 4. Install additional masters
-	masters := s.cluster.GetMasterHosts()
+	// 4. Install additional servers (etcd + master nodes, excluding first server)
+	allServers := s.cluster.GetAllServerHosts()
 	// Use internalAddress for server URL if available
-	serverAddr := firstMaster.Address
-	if firstMaster.InternalAddress != "" {
-		serverAddr = firstMaster.InternalAddress
+	serverAddr := firstServer.Address
+	if firstServer.InternalAddress != "" {
+		serverAddr = firstServer.InternalAddress
 	}
 	serverURL := fmt.Sprintf("https://%s:9345", serverAddr)
 
-	for _, master := range masters {
-		if master.Name == firstMaster.Name {
-			continue // Skip first master
+	for _, server := range allServers {
+		if server.Name == firstServer.Name {
+			continue // Skip first server
 		}
 
-		logger.Log.Infof("Installing on master: %s", master.Name)
-		conn, err := sshManager.Connect(master)
+		logger.Log.Infof("Installing on server: %s", server.Name)
+		conn, err := sshManager.Connect(server)
 		if err != nil {
-			return fmt.Errorf("failed to connect to %s: %w", master.Name, err)
+			return fmt.Errorf("failed to connect to %s: %w", server.Name, err)
 		}
 
-		if err := s.InstallAdditionalServer(conn, master, serverURL); err != nil {
+		if err := s.InstallAdditionalServer(conn, server, serverURL); err != nil {
 			return err
 		}
 	}
 
 	// 5. Install workers (exclude nodes that are already servers)
 	workers := s.cluster.GetWorkerHosts()
-	masterMap := make(map[string]bool)
+	serverMap := make(map[string]bool)
 
-	// Build map of all master nodes
-	for _, master := range masters {
-		masterMap[master.Name] = true
+	// Build map of all server nodes
+	for _, server := range allServers {
+		serverMap[server.Name] = true
 	}
 
 	for _, worker := range workers {
 		// Skip if this node is already a server node
-		if masterMap[worker.Name] {
+		if serverMap[worker.Name] {
 			logger.Log.Infof("Skipping worker installation on %s (already installed as server)", worker.Name)
 			continue
 		}
@@ -342,12 +391,12 @@ func (s *Service) InstallCluster(sshManager scope.SSHManager) error {
 	}
 
 	// 6. Wait for cluster to be ready
-	if err := s.WaitForReady(firstMasterConn, firstMaster.Name); err != nil {
+	if err := s.WaitForReady(firstServerConn, firstServer.Name); err != nil {
 		return err
 	}
 
 	// 7. Health check
-	if err := s.CheckHealth(firstMasterConn, firstMaster.Name); err != nil {
+	if err := s.CheckHealth(firstServerConn, firstServer.Name); err != nil {
 		logger.Log.Warnf("Health check failed: %v", err)
 		// Not fatal
 	}

@@ -131,6 +131,71 @@ func (c *Cluster) HasRole(hostName, role string) bool {
 	return false
 }
 
+// IsEtcdOnlyNode checks if a host is in etcd group but not in master group
+func (c *Cluster) IsEtcdOnlyNode(hostName string) bool {
+	return c.HasRole(hostName, "etcd") && !c.HasRole(hostName, "master")
+}
+
+// IsControlPlaneOnlyNode checks if a host is in master group but not in etcd group
+func (c *Cluster) IsControlPlaneOnlyNode(hostName string) bool {
+	return c.HasRole(hostName, "master") && !c.HasRole(hostName, "etcd")
+}
+
+// IsFullServerNode checks if a host is in both etcd and master groups
+func (c *Cluster) IsFullServerNode(hostName string) bool {
+	return c.HasRole(hostName, "etcd") && c.HasRole(hostName, "master")
+}
+
+// GetAllServerHosts returns all server nodes (union of etcd and master groups)
+func (c *Cluster) GetAllServerHosts() []*HostConfig {
+	hostMap := make(map[string]*HostConfig)
+
+	// Add all etcd nodes
+	for _, host := range c.GetEtcdHosts() {
+		hostMap[host.Name] = host
+	}
+
+	// Add all master nodes
+	for _, host := range c.GetMasterHosts() {
+		hostMap[host.Name] = host
+	}
+
+	// Convert map to slice
+	hosts := make([]*HostConfig, 0, len(hostMap))
+	for _, host := range hostMap {
+		hosts = append(hosts, host)
+	}
+
+	return hosts
+}
+
+// GetFirstServer returns the first server node (prioritize full-server nodes)
+func (c *Cluster) GetFirstServer() *HostConfig {
+	allServers := c.GetAllServerHosts()
+
+	// First, try to find a full-server node (has both etcd and control-plane)
+	// This is guaranteed to exist by validation if both etcd and master groups are present
+	for _, server := range allServers {
+		if c.IsFullServerNode(server.Name) {
+			return server
+		}
+	}
+
+	// Fallback to first master node (for single-node or master-only setups)
+	masters := c.GetMasterHosts()
+	if len(masters) > 0 {
+		return masters[0]
+	}
+
+	// Fallback to first etcd node (should not happen with validation)
+	etcdHosts := c.GetEtcdHosts()
+	if len(etcdHosts) > 0 {
+		return etcdHosts[0]
+	}
+
+	return nil
+}
+
 // IsProductionMode checks if this is a production deployment
 // Production mode: multi-node cluster with external MySQL and Harbor
 func (c *Cluster) IsProductionMode() bool {

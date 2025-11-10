@@ -674,6 +674,12 @@ func (i *Installer) uploadAgentConfig(conn Connection, serverURL string, hostNam
 	agentConfig.NodeIP = internalIP
 	agentConfig.NodeExternalIP = externalIP
 
+	// Add worker role label
+	// Note: Kubernetes role labels typically use empty value
+	agentConfig.NodeLabels = []string{
+		"node-role.kubernetes.io/worker=",
+	}
+
 	configContent, err := GenerateAgentConfig(agentConfig)
 	if err != nil {
 		return fmt.Errorf("failed to generate config: %w", err)

@@ -157,6 +157,29 @@ func (c *Cluster) validateRoleGroups() error {
 		validateRole("registry", c.RoleGroups.Registry)
 	}
 
+	// Validate etcd and master relationship
+	// At least one node must be in both etcd and master groups (full-server node)
+	if len(c.RoleGroups.Etcd) > 0 && len(c.RoleGroups.Master) > 0 {
+		hasFullServer := false
+		for _, etcdNode := range c.RoleGroups.Etcd {
+			for _, masterNode := range c.RoleGroups.Master {
+				if etcdNode == masterNode {
+					hasFullServer = true
+					break
+				}
+			}
+			if hasFullServer {
+				break
+			}
+		}
+
+		if !hasFullServer {
+			errs = append(errs, "spec.roleGroups: at least one node must be in both 'etcd' and 'master' groups. "+
+				"Pure etcd-only and control-plane-only separation is not supported. "+
+				"Example: roleGroups.etcd=[node1,node2] and roleGroups.master=[node1,node3] where node1 is a full-server node")
+		}
+	}
+
 	if len(errs) > 0 {
 		return fmt.Errorf("%s", strings.Join(errs, "; "))
 	}

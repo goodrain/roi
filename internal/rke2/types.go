@@ -78,6 +78,9 @@ type ServerConfig struct {
 	DisableScheduler         bool
 	DisableEtcd              bool
 
+	// Node taints
+	NodeTaints []string // Node taints to prevent user pods from scheduling
+
 	// Minimal mode for single-node installation (only token)
 	MinimalMode bool
 }
