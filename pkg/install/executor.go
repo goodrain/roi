@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/rainbond/rainbond-offline-installer/internal/storage/nfs"
 	"github.com/rainbond/rainbond-offline-installer/pkg/config/v1alpha1"
 	"github.com/rainbond/rainbond-offline-installer/pkg/logger"
 	"github.com/rainbond/rainbond-offline-installer/pkg/scope"
@@ -350,6 +351,25 @@ func (e *Executor) phaseNFS() error {
 
 	logger.Log.Success("NFS server configured")
 
+	// Install NFS client on all nodes first
+	logger.Log.Info("Installing NFS client on all nodes...")
+	nfsService := nfs.NewService(cluster, e.clusterScope.SSHManager)
+
+	for _, host := range cluster.GetAllHosts() {
+		logger.Log.Step("Installing NFS client on %s...", host.Name)
+		conn, err := e.clusterScope.SSHManager.Connect(host)
+		if err != nil {
+			logger.Log.Warnf("Failed to connect to %s: %v (skipping NFS client installation)", host.Name, err)
+			continue
+		}
+
+		if err := nfsService.InstallClient(conn); err != nil {
+			logger.Log.Warnf("Failed to install NFS client on %s: %v (continuing anyway)", host.Name, err)
+			// Not fatal - some nodes might already have it installed
+		}
+	}
+	logger.Log.Success("NFS client installation completed")
+
 	// Install NFS provisioner in Kubernetes
 	// Connect to first master to install NFS provisioner
 	firstMaster := cluster.GetFirstMaster()
@@ -552,6 +572,25 @@ func (e *Executor) phaseStorageNFSProvisioner() error {
 		logger.Log.Warn("NFS is disabled in configuration, skipping")
 		return nil
 	}
+
+	// Install NFS client on all nodes first
+	logger.Log.Info("Installing NFS client on all nodes...")
+	nfsService := nfs.NewService(cluster, e.clusterScope.SSHManager)
+
+	for _, host := range cluster.GetAllHosts() {
+		logger.Log.Step("Installing NFS client on %s...", host.Name)
+		conn, err := e.clusterScope.SSHManager.Connect(host)
+		if err != nil {
+			logger.Log.Warnf("Failed to connect to %s: %v (skipping NFS client installation)", host.Name, err)
+			continue
+		}
+
+		if err := nfsService.InstallClient(conn); err != nil {
+			logger.Log.Warnf("Failed to install NFS client on %s: %v (continuing anyway)", host.Name, err)
+			// Not fatal - some nodes might already have it installed
+		}
+	}
+	logger.Log.Success("NFS client installation completed")
 
 	// Get first master node to run kubectl commands
 	firstMaster := cluster.GetFirstMaster()

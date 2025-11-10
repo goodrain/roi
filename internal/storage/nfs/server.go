@@ -121,10 +121,31 @@ fi
 		return fmt.Errorf("failed to start NFS server service: %w", err)
 	}
 
-	// Verify NFS server is running
-	stdout, _, _ = conn.RunCommand("systemctl is-active nfs-server 2>/dev/null || systemctl is-active nfs-kernel-server 2>/dev/null")
-	if stdout != "active\n" {
-		return fmt.Errorf("NFS server service is not active")
+	// Wait a moment for service to fully start
+	conn.RunCommand("sleep 2")
+
+	// Verify NFS server is running (check if service is active, including "active (exited)" for SysV services)
+	checkScript := `
+if systemctl list-unit-files | grep -q nfs-server.service; then
+    systemctl is-active nfs-server >/dev/null 2>&1 && echo "ok" || echo "failed"
+elif systemctl list-unit-files | grep -q nfs-kernel-server.service; then
+    # For nfs-kernel-server, check if service shows "Active: active"
+    if systemctl status nfs-kernel-server 2>&1 | grep -q "Active: active"; then
+        echo "ok"
+    else
+        echo "failed"
+    fi
+else
+    echo "not_found"
+fi
+`
+	stdout, _, _ = conn.RunScript(checkScript)
+	if stdout != "ok\n" {
+		// Get detailed status for debugging
+		status1, _, _ := conn.RunCommand("systemctl status nfs-server 2>&1 || echo 'nfs-server not found'")
+		status2, _, _ := conn.RunCommand("systemctl status nfs-kernel-server 2>&1 || echo 'nfs-kernel-server not found'")
+		logger.Log.Errorf("NFS server service is not active\nnfs-server status:\n%s\nnfs-kernel-server status:\n%s", status1, status2)
+		return fmt.Errorf("NFS server service is not active (see logs above for details)")
 	}
 	logger.Log.Info("✓ NFS server service started")
 
@@ -225,6 +246,43 @@ func (s *Service) PostCheckServer(conn scope.SSHConnection) error {
 	}
 
 	logger.Log.Info("✓ NFS server verification passed")
+	return nil
+}
+
+// InstallClient installs NFS client packages on a node
+func (s *Service) InstallClient(conn scope.SSHConnection) error {
+	logger.Log.Info("Installing NFS client packages...")
+
+	// Check if NFS client is already installed
+	stdout, _, _ := conn.RunCommand("command -v mount.nfs")
+	if stdout != "" {
+		logger.Log.Info("✓ NFS client already installed")
+		return nil
+	}
+
+	// Create repository manager (auto-detects online/offline mode)
+	repoMgr, err := repository.NewManager(&repository.Config{
+		OfflineConfig: s.cluster.Storage.Offline,
+		Conn:          conn,
+		Component:     "NFS",
+	})
+	if err != nil {
+		return fmt.Errorf("failed to create repository manager: %w", err)
+	}
+
+	// Setup repository
+	if err := repoMgr.Setup(); err != nil {
+		return fmt.Errorf("failed to setup repository: %w", err)
+	}
+	defer repoMgr.Restore()
+
+	// Install NFS client packages (nfs-common for Debian/Ubuntu, nfs-utils for RHEL/CentOS)
+	packages := []string{"nfs-common"}
+	if err := repoMgr.InstallPackages(packages); err != nil {
+		return fmt.Errorf("failed to install NFS client packages: %w", err)
+	}
+
+	logger.Log.Info("✓ NFS client packages installed")
 	return nil
 }
 

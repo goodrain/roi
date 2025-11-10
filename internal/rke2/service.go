@@ -401,6 +401,26 @@ func (s *Service) InstallCluster(sshManager scope.SSHManager) error {
 		// Not fatal
 	}
 
+	// 8. Label worker nodes
+	logger.Log.Info("Labeling worker nodes...")
+	adapter := NewConnection(firstServerConn.(*scope.SSHConnectionImpl), firstServer.Name)
+	for _, worker := range workers {
+		// Skip if this node is already a server node
+		if serverMap[worker.Name] {
+			continue
+		}
+
+		labels := map[string]string{
+			"node-role.kubernetes.io/worker": "true",
+		}
+		if err := LabelNode(adapter, worker.Name, labels); err != nil {
+			logger.Log.Warnf("Failed to label worker node %s: %v", worker.Name, err)
+			// Not fatal
+		} else {
+			logger.Log.Infof("✓ Labeled worker node: %s", worker.Name)
+		}
+	}
+
 	logger.Log.Info("=== RKE2 Cluster Installation Completed ===")
 	return nil
 }
