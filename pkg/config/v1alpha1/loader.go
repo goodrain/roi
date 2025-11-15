@@ -43,6 +43,11 @@ func (c *Cluster) ApplyDefaults() {
 		c.Kubernetes.Mirror = "cn" // Default to China mirror: https://pkg.rainbond.com
 	}
 
+	// Default Rainbond settings
+	if c.Rainbond.Version == "" {
+		c.Rainbond.Version = "v6.4.0-release" // Default Rainbond version
+	}
+
 	// Rainbond namespace is hardcoded to "rbd-system" in the code
 
 	// Default NFS settings

@@ -63,16 +63,16 @@ func GetRKE2Packages(version, arch string) []Package {
 			Required:  true,
 		},
 
-		// SHA256 校验文件
+		// SHA256 校验文件 (根据架构选择)
 		{
-			Name:      "sha256sum-amd64.txt",
+			Name:      fmt.Sprintf("sha256sum-%s.txt", rke2Arch),
 			Component: "rke2",
 			Version:   version,
 			Arch:      arch,
 			URLs: []string{
-				fmt.Sprintf("https://pkg.rainbond.com/rke2/releases/download/%s/sha256sum-amd64.txt", version),
+				fmt.Sprintf("https://pkg.rainbond.com/rke2/releases/download/%s/sha256sum-%s.txt", version, rke2Arch),
 			},
-			LocalPath: "sha256sum-amd64.txt",
+			LocalPath: fmt.Sprintf("sha256sum-%s.txt", rke2Arch),
 			Size:      5 * 1024, // 约 5KB (实际约 4.2KB)
 			Required:  false,
 		},

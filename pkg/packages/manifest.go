@@ -42,9 +42,23 @@ func (m *PackageManifest) AddPackage(pkg Package) {
 	m.Packages = append(m.Packages, pkg)
 }
 
-// AddPackages 批量添加包
+// AddPackages 批量添加包 (自动去重)
 func (m *PackageManifest) AddPackages(pkgs []Package) {
-	m.Packages = append(m.Packages, pkgs...)
+	for _, pkg := range pkgs {
+		// 检查是否已存在相同的包 (component + name + arch)
+		exists := false
+		for _, existingPkg := range m.Packages {
+			if existingPkg.Component == pkg.Component &&
+				existingPkg.Name == pkg.Name &&
+				existingPkg.Arch == pkg.Arch {
+				exists = true
+				break
+			}
+		}
+		if !exists {
+			m.Packages = append(m.Packages, pkg)
+		}
+	}
 }
 
 // GetPackage 根据名称和组件查找包

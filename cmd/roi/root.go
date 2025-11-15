@@ -3,6 +3,7 @@ package roi
 import (
 	"fmt"
 
+	"github.com/rainbond/rainbond-offline-installer/cmd/add"
 	"github.com/rainbond/rainbond-offline-installer/cmd/delete"
 	"github.com/rainbond/rainbond-offline-installer/pkg/config/v1alpha1"
 	"github.com/rainbond/rainbond-offline-installer/pkg/logger"
@@ -54,6 +55,7 @@ For more information:
 	cmd.AddCommand(NewDownloadCommand())
 	cmd.AddCommand(NewCheckCommand())
 	cmd.AddCommand(NewVersionCommand())
+	cmd.AddCommand(add.NewAddCmd())
 	cmd.AddCommand(delete.NewDeleteCmd())
 
 	// Disable default completion command

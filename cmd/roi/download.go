@@ -13,12 +13,14 @@ import (
 // NewDownloadCommand creates the 'roi download' command
 func NewDownloadCommand() *cobra.Command {
 	var (
-		configFile   string
 		outputDir    string
 		components   []string
 		concurrent   int
 		dryRun       bool
 		autoConfirm  bool
+		rke2Version  string
+		rbdVersion   string
+		arch         string
 	)
 
 	cmd := &cobra.Command{
@@ -26,9 +28,8 @@ func NewDownloadCommand() *cobra.Command {
 		Short: "Download all offline packages required for installation",
 		Long: `Download all offline packages required for cluster installation.
 
-This command analyzes your cluster.yaml configuration and downloads all
-necessary packages to a local directory. These packages can then be used
-for offline installation without internet connectivity.
+This command downloads all necessary packages to a local directory.
+These packages can then be used for offline installation without internet connectivity.
 
 Packages include:
   - RKE2 binaries and images
@@ -39,65 +40,91 @@ The downloaded packages are cached locally and can be reused across
 multiple cluster installations.
 
 Examples:
-  # Download all packages for your cluster
-  roi download -c cluster.yaml
+  # Download all packages with default versions
+  roi download
 
   # Download to a custom directory
-  roi download -c cluster.yaml --output-dir /data/offline-packages
+  roi download --output-dir /data/offline-packages
 
   # Download specific components only
-  roi download -c cluster.yaml --components rke2,storage
+  roi download --components rke2,storage
+
+  # Download with specific versions
+  roi download --rke2-version v1.28.15+rke2r1 --rbd-version v6.4.0-release
+
+  # Download for specific architecture (default: auto-detect current machine)
+  roi download --arch amd64
 
   # Preview what would be downloaded (dry run)
-  roi download -c cluster.yaml --dry-run
+  roi download --dry-run
 
   # Auto-confirm without prompting
-  roi download -c cluster.yaml -y`,
+  roi download -y`,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return runDownload(configFile, outputDir, components, concurrent, dryRun, autoConfirm)
+			return runDownload(outputDir, components, concurrent, dryRun, autoConfirm, rke2Version, rbdVersion, arch)
 		},
 	}
 
-	cmd.Flags().StringVarP(&configFile, "config", "c", "cluster.yaml", "Cluster configuration file")
 	cmd.Flags().StringVarP(&outputDir, "output-dir", "o", "./offline-packages", "Output directory for downloaded packages")
 	cmd.Flags().StringSliceVar(&components, "components", nil, "Download specific components only (comma-separated: rke2,storage,rainbond)")
 	cmd.Flags().IntVar(&concurrent, "concurrent", 3, "Number of concurrent downloads")
 	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "Show what would be downloaded without actually downloading")
 	cmd.Flags().BoolVarP(&autoConfirm, "yes", "y", false, "Auto-confirm download without prompting")
+	cmd.Flags().StringVar(&rke2Version, "rke2-version", "", "RKE2 version to download (default: from cluster defaults)")
+	cmd.Flags().StringVar(&rbdVersion, "rbd-version", "", "Rainbond version to download (default: from cluster defaults)")
+	cmd.Flags().StringVar(&arch, "arch", "", "Architecture (amd64 or arm64, default: auto-detect)")
 
 	return cmd
 }
 
-func runDownload(configFile, outputDir string, components []string, concurrent int, dryRun, autoConfirm bool) error {
+func runDownload(outputDir string, components []string, concurrent int, dryRun, autoConfirm bool, rke2Version, rbdVersion, arch string) error {
 	logger.Log.Info("🚀 Rainbond Offline Package Downloader")
 	logger.Log.Info("=" + strings.Repeat("=", 50))
 	fmt.Println()
 
-	// 1. Load configuration
-	logger.Log.Infof("Loading configuration from: %s", configFile)
-	cluster, err := v1alpha1.LoadConfig(configFile)
-	if err != nil {
-		return fmt.Errorf("failed to load config: %w", err)
+	// 1. Create a minimal cluster configuration with defaults
+	logger.Log.Info("Preparing download configuration...")
+	cluster := &v1alpha1.Cluster{}
+	cluster.ApplyDefaults()
+
+	// Override versions if specified
+	if rke2Version != "" {
+		cluster.Kubernetes.Version = rke2Version
+	}
+	if rbdVersion != "" {
+		cluster.Rainbond.Version = rbdVersion
 	}
 
-	// Apply defaults
-	cluster.ApplyDefaults()
-	cluster.AutoInfer()
+	// Enable all storage options by default (download all packages)
+	cluster.Storage.NFS.Enabled = true
+	cluster.Storage.NFS.StorageClass.Enabled = true
+	cluster.Storage.LVM.Enabled = true
+
+	logger.Log.Infof("RKE2 Version: %s", cluster.Kubernetes.Version)
+	logger.Log.Infof("Rainbond Version: %s", cluster.Rainbond.Version)
+	if arch != "" {
+		logger.Log.Infof("Architecture: %s (specified)", arch)
+	}
+	fmt.Println()
 
 	// 2. Analyze configuration and generate package manifest
-	logger.Log.Info("Analyzing cluster configuration...")
 	analyzer := packages.NewAnalyzer(cluster)
+	if arch != "" {
+		analyzer.SetArch(arch)
+	}
 
 	var manifest *packages.PackageManifest
+	var err error
 	if len(components) > 0 {
 		logger.Log.Infof("Downloading specific components: %v", components)
 		manifest, err = analyzer.AnalyzeComponents(components)
 	} else {
+		logger.Log.Info("Downloading all components...")
 		manifest, err = analyzer.Analyze()
 	}
 
 	if err != nil {
-		return fmt.Errorf("failed to analyze configuration: %w", err)
+		return fmt.Errorf("failed to analyze packages: %w", err)
 	}
 
 	if len(manifest.Packages) == 0 {
@@ -181,8 +208,11 @@ func runDownload(configFile, outputDir string, components []string, concurrent i
 	logger.Log.Info("  1. (Optional) Package for offline transfer:")
 	logger.Log.Infof("     tar -czf offline-packages.tar.gz %s", outputDir)
 	logger.Log.Info("")
-	logger.Log.Info("  2. Install cluster (will use local packages automatically):")
-	logger.Log.Infof("     roi up -c %s", configFile)
+	logger.Log.Info("  2. Create your cluster configuration:")
+	logger.Log.Info("     roi init")
+	logger.Log.Info("")
+	logger.Log.Info("  3. Install cluster (will use local packages automatically):")
+	logger.Log.Info("     roi up -c cluster.yaml")
 	fmt.Println()
 
 	return nil
