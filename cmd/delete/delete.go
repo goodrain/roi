@@ -13,7 +13,7 @@ func NewDeleteCmd() *cobra.Command {
 
 Available subcommands:
   node      - Delete a node from the cluster
-  rainbond  - Uninstall Rainbond application
+  rainbond  - Completely uninstall Rainbond application and all data
   cluster   - Delete the entire cluster`,
 	}
 

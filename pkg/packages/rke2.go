@@ -1,15 +1,15 @@
 package packages
 
-import "fmt"
+import (
+	"fmt"
 
-const (
-	DefaultRKE2Version = "v1.28.8+rke2r1"
+	"github.com/rainbond/rainbond-offline-installer/pkg/constants"
 )
 
 // GetRKE2Packages 获取 RKE2 相关包
 func GetRKE2Packages(version, arch string) []Package {
 	if version == "" {
-		version = DefaultRKE2Version
+		version = constants.DefaultRKE2Version
 	}
 
 	// 架构映射

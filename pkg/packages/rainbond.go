@@ -3,16 +3,14 @@ package packages
 import (
 	"fmt"
 	"strings"
-)
 
-const (
-	DefaultRainbondVersion = "v5.17.0"
+	"github.com/rainbond/rainbond-offline-installer/pkg/constants"
 )
 
 // GetRainbondPackages 获取 Rainbond 相关包
 func GetRainbondPackages(version string) []Package {
 	if version == "" {
-		version = DefaultRainbondVersion
+		version = constants.DefaultRainbondVersion
 	}
 
 	// 过滤掉 v 前缀和 -release 后缀用于文件名

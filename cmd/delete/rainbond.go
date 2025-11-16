@@ -11,10 +11,7 @@ import (
 )
 
 func newDeleteRainbondCmd() *cobra.Command {
-	var (
-		configFile string
-		force      bool
-	)
+	var configFile string
 
 	cmd := &cobra.Command{
 		Use:   "rainbond",
@@ -23,30 +20,26 @@ func newDeleteRainbondCmd() *cobra.Command {
 
 This will:
   1. Uninstall Rainbond Helm release
-  2. Remove Rainbond namespace (if --force is specified)
-  3. Clean up Rainbond data and configurations
-
-By default, the namespace is preserved to retain data like PVCs.
-Use --force to completely remove everything including the namespace.
+  2. Remove Rainbond namespace and all data (PVCs, ConfigMaps, Secrets)
+  3. Delete Persistent Volumes (PVs) bound to Rainbond
+  4. Delete Custom Resource Definitions (CRDs) for Rainbond and APISIX
+  5. Clean up /opt/rainbond directory on all nodes (with confirmation)
+  6. Clean up Helm configurations
 
 Examples:
-  # Uninstall Rainbond (preserve namespace)
-  roi delete rainbond
-
-  # Completely remove Rainbond and its namespace
-  roi delete rainbond --force`,
+  # Completely remove Rainbond and its data
+  roi delete rainbond`,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return runDeleteRainbond(configFile, force)
+			return runDeleteRainbond(configFile)
 		},
 	}
 
 	cmd.Flags().StringVarP(&configFile, "config", "c", "cluster.yaml", "Path to cluster configuration file")
-	cmd.Flags().BoolVar(&force, "force", false, "Force deletion including namespace and data")
 
 	return cmd
 }
 
-func runDeleteRainbond(configFile string, force bool) error {
+func runDeleteRainbond(configFile string) error {
 	logger.Log.Info("=== Uninstalling Rainbond ===")
 
 	// 1. Load cluster configuration
@@ -70,19 +63,12 @@ func runDeleteRainbond(configFile string, force bool) error {
 		SSHManager: sshManager,
 	}
 
-	// 5. Execute Rainbond uninstall
-	if err := rainbond.UninstallRainbond(clusterScope, force); err != nil {
+	// 5. Execute Rainbond uninstall (always force delete - remove namespace and data)
+	if err := rainbond.UninstallRainbond(clusterScope, true); err != nil {
 		return fmt.Errorf("failed to uninstall rainbond: %w", err)
 	}
 
-	logger.Log.Success("✓ Rainbond uninstalled successfully")
-
-	if !force {
-		logger.Log.Info("")
-		logger.Log.Info("Namespace 'rbd-system' is preserved.")
-		logger.Log.Info("To completely remove Rainbond including data:")
-		logger.Log.Info("  roi delete rainbond --force")
-	}
+	logger.Log.Success("✓ Rainbond and all data have been completely removed")
 
 	return nil
 }

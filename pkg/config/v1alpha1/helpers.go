@@ -2,6 +2,8 @@ package v1alpha1
 
 import (
 	"fmt"
+
+	"github.com/rainbond/rainbond-offline-installer/pkg/constants"
 )
 
 // FindHost finds a host by name
@@ -291,7 +293,7 @@ func GenerateSingleNodeConfig(hostIP, user, nodeName string) *Cluster {
 			},
 		},
 		Rainbond: RainbondConfig{
-			Version: "v6.3.4-release",
+			Version: constants.DefaultRainbondVersion,
 		},
 	}
 

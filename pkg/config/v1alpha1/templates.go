@@ -3,6 +3,8 @@ package v1alpha1
 import (
 	"fmt"
 	"os"
+
+	"github.com/rainbond/rainbond-offline-installer/pkg/constants"
 )
 
 // GenerateConfigTemplate generates a configuration template based on type
@@ -52,7 +54,7 @@ func generateSingleNodeTemplate() *Cluster {
 			MySQL: MySQLConfig{Enabled: false},
 	},
 		Rainbond: RainbondConfig{
-			Version: "v6.3.4-release",
+			Version: constants.DefaultRainbondVersion,
 		},
 	}
 }
@@ -117,7 +119,7 @@ func generateThreeNodesTemplate() *Cluster {
 			MySQL: MySQLConfig{Enabled: false}, // Use built-in for simplicity
 	},
 		Rainbond: RainbondConfig{
-			Version: "v6.3.4-release",
+			Version: constants.DefaultRainbondVersion,
 		},
 	}
 }
@@ -237,7 +239,7 @@ func generateProductionTemplate() *Cluster {
 		Registry: RegistryConfig{
 			Harbor: HarborConfig{
 				Enabled: true,
-				Version: "v2.11.0",
+				Version: constants.DefaultHarborVersion,
 				HelmChart: HarborHelmConfig{
 				Version: "1.14.0",
 				Values:  harborValues,
@@ -257,7 +259,7 @@ func generateProductionTemplate() *Cluster {
 		},
 	},
 		Rainbond: RainbondConfig{
-			Version: "v6.3.4-release",
+			Version: constants.DefaultRainbondVersion,
 		},
 	}
 }
