@@ -2,6 +2,7 @@ package cluster
 
 import (
 	"fmt"
+	"strings"
 	"sync"
 
 	"github.com/rainbond/rainbond-offline-installer/pkg/config/v1alpha1"
@@ -12,17 +13,16 @@ import (
 )
 
 // DeleteCluster deletes the entire RKE2 cluster
-// force: if true, completely removes all data including etcd
-func DeleteCluster(clusterScope *scope.ClusterScope, force bool) error {
+func DeleteCluster(clusterScope *scope.ClusterScope) error {
 	cluster := clusterScope.Cluster
 
-	logger.Log.Info("=== Starting Cluster Deletion ===")
-
 	// Step 1: Uninstall Rainbond if installed
-	logger.Log.Info("Step 1: Checking for Rainbond installation...")
+	logger.Log.Info("[1/3] Uninstalling Rainbond")
+	logger.Log.Info(strings.Repeat("-", 50))
 	if err := rainbond.UninstallRainbond(clusterScope, true); err != nil {
 		logger.Log.Warnf("Failed to uninstall Rainbond: %v (continuing anyway)", err)
 	}
+	logger.Log.Success("Phase completed\n")
 
 	// Step 2: Get all hosts
 	allHosts := cluster.GetAllHosts()
@@ -30,27 +30,22 @@ func DeleteCluster(clusterScope *scope.ClusterScope, force bool) error {
 		return fmt.Errorf("no hosts found in cluster configuration")
 	}
 
-	logger.Log.Infof("Found %d nodes to clean", len(allHosts))
-
 	// Step 3: Stop RKE2 services on all nodes (in parallel)
-	logger.Log.Info("Step 2: Stopping RKE2 services on all nodes...")
+	logger.Log.Info("[2/3] Stopping RKE2 Services")
+	logger.Log.Info(strings.Repeat("-", 50))
+	logger.Log.Infof("Found %d nodes to process\n", len(allHosts))
 	if err := stopAllRKE2Services(clusterScope, allHosts); err != nil {
 		logger.Log.Warnf("Some services failed to stop: %v (continuing anyway)", err)
 	}
+	logger.Log.Success("Phase completed\n")
 
 	// Step 4: Uninstall RKE2 from all nodes (in parallel)
-	logger.Log.Info("Step 3: Uninstalling RKE2 from all nodes...")
+	logger.Log.Info("[3/3] Uninstalling RKE2")
+	logger.Log.Info(strings.Repeat("-", 50))
 	if err := uninstallAllNodes(clusterScope, allHosts); err != nil {
 		logger.Log.Warnf("Some nodes failed to uninstall: %v (continuing anyway)", err)
 	}
-
-	// Step 5: Clean up system on all nodes (in parallel)
-	logger.Log.Info("Step 4: Cleaning up system on all nodes...")
-	if err := cleanupAllNodes(clusterScope, allHosts); err != nil {
-		logger.Log.Warnf("Some nodes failed to cleanup: %v (continuing anyway)", err)
-	}
-
-	logger.Log.Success("✓ Cluster deletion completed")
+	logger.Log.Success("Phase completed")
 
 	return nil
 }
@@ -65,7 +60,7 @@ func stopAllRKE2Services(clusterScope *scope.ClusterScope, hosts []*v1alpha1.Hos
 		go func(h *v1alpha1.HostConfig) {
 			defer wg.Done()
 
-			logger.Log.Infof("  Stopping RKE2 on %s...", h.Name)
+			logger.Log.Step("Stopping RKE2 on %s...", h.Name)
 
 			conn, err := clusterScope.SSHManager.Connect(h)
 			if err != nil {
@@ -80,7 +75,7 @@ func stopAllRKE2Services(clusterScope *scope.ClusterScope, hosts []*v1alpha1.Hos
 				return
 			}
 
-			logger.Log.Infof("  ✓ Stopped RKE2 on %s", h.Name)
+			logger.Log.SubStep("✓ Stopped RKE2 on %s", h.Name)
 		}(host)
 	}
 
@@ -111,7 +106,7 @@ func uninstallAllNodes(clusterScope *scope.ClusterScope, hosts []*v1alpha1.HostC
 		go func(h *v1alpha1.HostConfig) {
 			defer wg.Done()
 
-			logger.Log.Infof("  Uninstalling RKE2 on %s...", h.Name)
+			logger.Log.Step("Uninstalling RKE2 on %s...", h.Name)
 
 			conn, err := clusterScope.SSHManager.Connect(h)
 			if err != nil {
@@ -129,7 +124,7 @@ func uninstallAllNodes(clusterScope *scope.ClusterScope, hosts []*v1alpha1.HostC
 				return
 			}
 
-			logger.Log.Infof("  ✓ Uninstalled RKE2 on %s", h.Name)
+			logger.Log.SubStep("✓ Uninstalled RKE2 on %s", h.Name)
 		}(host)
 	}
 
@@ -149,47 +144,3 @@ func uninstallAllNodes(clusterScope *scope.ClusterScope, hosts []*v1alpha1.HostC
 	return nil
 }
 
-// cleanupAllNodes cleans up system on all nodes in parallel
-func cleanupAllNodes(clusterScope *scope.ClusterScope, hosts []*v1alpha1.HostConfig) error {
-	var wg sync.WaitGroup
-	errors := make(chan error, len(hosts))
-
-	for _, host := range hosts {
-		wg.Add(1)
-		go func(h *v1alpha1.HostConfig) {
-			defer wg.Done()
-
-			logger.Log.Infof("  Cleaning up %s...", h.Name)
-
-			conn, err := clusterScope.SSHManager.Connect(h)
-			if err != nil {
-				logger.Log.Warnf("  Failed to connect to %s: %v", h.Name, err)
-				errors <- fmt.Errorf("failed to connect to %s: %w", h.Name, err)
-				return
-			}
-
-			if err := node.CleanupSystem(conn); err != nil {
-				logger.Log.Warnf("  Failed to cleanup %s: %v", h.Name, err)
-				errors <- fmt.Errorf("failed to cleanup %s: %w", h.Name, err)
-				return
-			}
-
-			logger.Log.Infof("  ✓ Cleaned up %s", h.Name)
-		}(host)
-	}
-
-	wg.Wait()
-	close(errors)
-
-	// Collect any errors
-	var errs []error
-	for err := range errors {
-		errs = append(errs, err)
-	}
-
-	if len(errs) > 0 {
-		return fmt.Errorf("encountered %d errors while cleaning up", len(errs))
-	}
-
-	return nil
-}

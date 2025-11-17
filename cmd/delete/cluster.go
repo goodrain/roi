@@ -2,6 +2,7 @@ package delete
 
 import (
 	"fmt"
+	"strings"
 
 	"github.com/rainbond/rainbond-offline-installer/pkg/config/v1alpha1"
 	clusterdelete "github.com/rainbond/rainbond-offline-installer/pkg/delete/cluster"
@@ -11,11 +12,7 @@ import (
 )
 
 func newDeleteClusterCmd() *cobra.Command {
-	var (
-		configFile string
-		force      bool
-		skipConfirm bool
-	)
+	var configFile string
 
 	cmd := &cobra.Command{
 		Use:   "cluster",
@@ -26,63 +23,53 @@ func newDeleteClusterCmd() *cobra.Command {
 
 This will:
   1. Uninstall Rainbond (if installed)
-  2. Stop all RKE2 services on all nodes
-  3. Uninstall RKE2 from all nodes
+  2. Stop all RKE2 services on all nodes (concurrent)
+  3. Uninstall RKE2 from all nodes (concurrent)
   4. Clean up all data and configurations
-  5. Remove network configurations
 
-By default, you will be prompted for confirmation.
-Use --skip-confirm to bypass the confirmation prompt.
-Use --force to completely remove all data including etcd.
+You will be prompted for confirmation before deletion starts.
 
 Examples:
-  # Delete cluster with confirmation
-  roi delete cluster
-
-  # Delete cluster without confirmation
-  roi delete cluster --skip-confirm
-
-  # Force delete including all data
-  roi delete cluster --force --skip-confirm`,
+  # Delete entire cluster
+  roi delete cluster`,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return runDeleteCluster(configFile, force, skipConfirm)
+			return runDeleteCluster(configFile)
 		},
 	}
 
 	cmd.Flags().StringVarP(&configFile, "config", "c", "cluster.yaml", "Path to cluster configuration file")
-	cmd.Flags().BoolVar(&force, "force", false, "Force deletion including all data")
-	cmd.Flags().BoolVar(&skipConfirm, "skip-confirm", false, "Skip confirmation prompt")
 
 	return cmd
 }
 
-func runDeleteCluster(configFile string, force, skipConfirm bool) error {
-	logger.Log.Info("=== Deleting Cluster ===")
+func runDeleteCluster(configFile string) error {
+	logger.Log.Info("🗑️  Rainbond Cluster Deletion")
+	logger.Log.Info(strings.Repeat("=", 50))
 
-	// 1. Confirmation prompt (unless skipped)
-	if !skipConfirm {
-		logger.Log.Warn("⚠️  WARNING: This will DELETE the entire cluster!")
-		logger.Log.Warn("This operation is IRREVERSIBLE and will:")
-		logger.Log.Warn("  - Stop all RKE2 services")
-		logger.Log.Warn("  - Uninstall RKE2 from all nodes")
-		logger.Log.Warn("  - Remove all Kubernetes data")
-		logger.Log.Warn("  - Clean up network configurations")
-		if force {
-			logger.Log.Warn("  - Delete all etcd data (--force enabled)")
-		}
-		logger.Log.Info("")
-		logger.Log.Info("Type 'yes' to confirm deletion:")
+	// 1. Confirmation prompt
+	fmt.Println()
+	logger.Log.Warn("⚠️  WARNING: This will DELETE the entire cluster!")
+	fmt.Println()
+	logger.Log.Warn("This operation is IRREVERSIBLE and will:")
+	logger.Log.Step("Uninstall Rainbond (if installed)")
+	logger.Log.Step("Stop all RKE2 services on all nodes")
+	logger.Log.Step("Uninstall RKE2 from all nodes")
+	logger.Log.Step("Remove all Kubernetes data")
+	logger.Log.Step("Clean up network configurations")
+	fmt.Println()
+	fmt.Print("Type 'yes' to confirm deletion: ")
 
-		var response string
-		fmt.Scanln(&response)
+	var response string
+	fmt.Scanln(&response)
+	fmt.Println()
 
-		if response != "yes" {
-			logger.Log.Info("Cluster deletion cancelled")
-			return nil
-		}
+	if response != "yes" {
+		logger.Log.Info("Cluster deletion cancelled")
+		return nil
 	}
 
 	// 2. Load cluster configuration
+	logger.Log.Info("Loading cluster configuration from %s...", configFile)
 	cluster, err := v1alpha1.LoadConfig(configFile)
 	if err != nil {
 		return fmt.Errorf("failed to load config: %w", err)
@@ -92,6 +79,9 @@ func runDeleteCluster(configFile string, force, skipConfirm bool) error {
 	if err := cluster.Validate(); err != nil {
 		return fmt.Errorf("invalid config: %w", err)
 	}
+
+	logger.Log.Success("Configuration loaded")
+	logger.Log.Infof("Hosts: %d\n", len(cluster.Hosts))
 
 	// 4. Create SSH manager
 	sshManager := scope.NewSSHManager()
@@ -104,14 +94,13 @@ func runDeleteCluster(configFile string, force, skipConfirm bool) error {
 	}
 
 	// 6. Execute cluster deletion
-	if err := clusterdelete.DeleteCluster(clusterScope, force); err != nil {
+	if err := clusterdelete.DeleteCluster(clusterScope); err != nil {
 		return fmt.Errorf("failed to delete cluster: %w", err)
 	}
 
-	logger.Log.Success("✓ Cluster deleted successfully")
-	logger.Log.Info("")
-	logger.Log.Info("All RKE2 services have been stopped and uninstalled.")
-	logger.Log.Info("All Kubernetes data has been removed from all nodes.")
+	fmt.Println()
+	logger.Log.Info(strings.Repeat("=", 50))
+	logger.Log.Success("Cluster Deletion Completed")
 
 	return nil
 }

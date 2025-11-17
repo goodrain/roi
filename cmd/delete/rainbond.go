@@ -2,6 +2,7 @@ package delete
 
 import (
 	"fmt"
+	"strings"
 
 	"github.com/rainbond/rainbond-offline-installer/pkg/config/v1alpha1"
 	"github.com/rainbond/rainbond-offline-installer/pkg/delete/rainbond"
@@ -40,9 +41,11 @@ Examples:
 }
 
 func runDeleteRainbond(configFile string) error {
-	logger.Log.Info("=== Uninstalling Rainbond ===")
+	logger.Log.Info("🗑️  Rainbond Uninstallation")
+	logger.Log.Info(strings.Repeat("=", 50))
 
 	// 1. Load cluster configuration
+	logger.Log.Info("Loading cluster configuration from %s...", configFile)
 	cluster, err := v1alpha1.LoadConfig(configFile)
 	if err != nil {
 		return fmt.Errorf("failed to load config: %w", err)
@@ -52,6 +55,9 @@ func runDeleteRainbond(configFile string) error {
 	if err := cluster.Validate(); err != nil {
 		return fmt.Errorf("invalid config: %w", err)
 	}
+
+	logger.Log.Success("Configuration loaded")
+	logger.Log.Infof("Hosts: %d\n", len(cluster.Hosts))
 
 	// 3. Create SSH manager
 	sshManager := scope.NewSSHManager()
@@ -68,7 +74,9 @@ func runDeleteRainbond(configFile string) error {
 		return fmt.Errorf("failed to uninstall rainbond: %w", err)
 	}
 
-	logger.Log.Success("✓ Rainbond and all data have been completely removed")
+	fmt.Println()
+	logger.Log.Info(strings.Repeat("=", 50))
+	logger.Log.Success("Rainbond Uninstallation Completed")
 
 	return nil
 }

@@ -2,22 +2,24 @@ package node
 
 import (
 	"fmt"
+	"strings"
 
 	"github.com/rainbond/rainbond-offline-installer/pkg/logger"
 	"github.com/rainbond/rainbond-offline-installer/pkg/scope"
 )
 
 // DeleteNode executes the node deletion pipeline
-// purge: if true, completely removes RKE2 and all data
-//
-//	if false, only removes from cluster but keeps RKE2 installed
-func DeleteNode(clusterScope *scope.ClusterScope, nodeName string, purge bool) error {
+// Completely removes the node from cluster and uninstalls RKE2
+func DeleteNode(clusterScope *scope.ClusterScope, nodeName string) error {
 	cluster := clusterScope.Cluster
 
 	// Step 1: Validate node
+	logger.Log.Info("[1/6] Validating Node")
+	logger.Log.Info(strings.Repeat("-", 50))
 	if err := ValidateNode(cluster, nodeName); err != nil {
 		return err
 	}
+	logger.Log.Success("Phase completed\n")
 
 	// Step 2: Get master connection (for kubectl commands)
 	masterHost := cluster.GetFirstMaster()
@@ -41,51 +43,46 @@ func DeleteNode(clusterScope *scope.ClusterScope, nodeName string, purge bool) e
 		return fmt.Errorf("failed to connect to node: %w", err)
 	}
 
-	// Step 4: Delete node password secret (always - critical for rejoining)
+	// Step 4: Delete node password secret
+	logger.Log.Info("[2/6] Deleting Node Secret")
+	logger.Log.Info(strings.Repeat("-", 50))
 	if err := DeleteNodeSecret(masterConn, nodeName); err != nil {
 		logger.Log.Warnf("Failed to delete secret: %v (continuing anyway)", err)
 	}
+	logger.Log.Success("Phase completed\n")
 
-	// Step 5: Drain node
-	if err := DrainNode(masterConn, nodeName); err != nil {
+	// Step 5: Drain node (with confirmation if pods exist)
+	logger.Log.Info("[3/6] Draining Node")
+	logger.Log.Info(strings.Repeat("-", 50))
+	if err := DrainNodeWithConfirmation(masterConn, nodeName); err != nil {
 		logger.Log.Warnf("Failed to drain node: %v (continuing anyway)", err)
 	}
+	logger.Log.Success("Phase completed\n")
 
 	// Step 6: Delete node from cluster
+	logger.Log.Info("[4/6] Deleting Node from Cluster")
+	logger.Log.Info(strings.Repeat("-", 50))
 	if err := DeleteNodeFromCluster(masterConn, nodeName); err != nil {
 		logger.Log.Warnf("Failed to delete node from cluster: %v (continuing anyway)", err)
 	}
+	logger.Log.Success("Phase completed\n")
 
 	// Step 7: Stop RKE2 service
+	logger.Log.Info("[5/6] Stopping RKE2 Service")
+	logger.Log.Info(strings.Repeat("-", 50))
 	if err := StopRKE2Service(nodeConn); err != nil {
 		logger.Log.Warnf("Failed to stop service: %v (continuing anyway)", err)
 	}
+	logger.Log.Success("Phase completed\n")
 
-	// Step 8: Purge mode - uninstall and cleanup
-	if purge {
-		logger.Log.Info("=== Purging RKE2 and data ===")
-
-		nodeType := GetNodeType(cluster, nodeName)
-		if err := UninstallRKE2(nodeConn, nodeType); err != nil {
-			logger.Log.Warnf("Failed to uninstall RKE2: %v (continuing anyway)", err)
-		}
-
-		if err := CleanupSystem(nodeConn); err != nil {
-			logger.Log.Warnf("Failed to cleanup system: %v (continuing anyway)", err)
-		}
-
-		logger.Log.Success("✓ Node completely removed")
-	} else {
-		logger.Log.Success("✓ Node deleted from cluster (RKE2 still installed)")
-		logger.Log.Info("")
-		logger.Log.Info("The node has been removed from the cluster but RKE2 is still installed.")
-		logger.Log.Info("To rejoin this node:")
-		logger.Log.Info("  1. Update cluster.yaml if needed")
-		logger.Log.Info("  2. Run: roi up")
-		logger.Log.Info("")
-		logger.Log.Info("To completely remove RKE2:")
-		logger.Log.Infof("  roi delete node %s --purge", nodeName)
+	// Step 8: Uninstall RKE2
+	logger.Log.Info("[6/6] Uninstalling RKE2")
+	logger.Log.Info(strings.Repeat("-", 50))
+	nodeType := GetNodeType(cluster, nodeName)
+	if err := UninstallRKE2(nodeConn, nodeType); err != nil {
+		logger.Log.Warnf("Failed to uninstall RKE2: %v (continuing anyway)", err)
 	}
+	logger.Log.Success("Phase completed")
 
 	return nil
 }

@@ -21,19 +21,20 @@ func UninstallRainbond(clusterScope *scope.ClusterScope, force bool) error {
 	cluster := clusterScope.Cluster
 
 	// Step 1: Get master connection
+	logger.Log.Step("Connecting to master node...")
 	masterHost := cluster.GetFirstMaster()
 	if masterHost == nil {
 		return fmt.Errorf("no master node found")
 	}
 
-	logger.Log.Infof("Connecting to master node: %s", masterHost.Name)
 	masterConn, err := clusterScope.SSHManager.Connect(masterHost)
 	if err != nil {
 		return fmt.Errorf("failed to connect to master: %w", err)
 	}
+	logger.Log.SubStep("✓ Connected to %s", masterHost.Name)
 
 	// Step 2: Check if Rainbond is installed
-	logger.Log.Info("Checking Rainbond installation...")
+	logger.Log.Step("Checking Rainbond installation...")
 	installed, err := checkRainbondInstalled(masterConn)
 	if err != nil {
 		return fmt.Errorf("failed to check rainbond installation: %w", err)
@@ -69,11 +70,11 @@ func UninstallRainbond(clusterScope *scope.ClusterScope, force bool) error {
 		if err := cleanupLocalDirectories(clusterScope); err != nil {
 			logger.Log.Warnf("Failed to cleanup local directories: %v (continuing anyway)", err)
 		}
-	}
 
-	// Step 8: Clean up local Helm configuration
-	if err := cleanupHelmConfig(masterConn); err != nil {
-		logger.Log.Warnf("Failed to cleanup helm config: %v (continuing anyway)", err)
+		// Step 8: Clean up local Helm configuration
+		if err := cleanupHelmConfig(masterConn); err != nil {
+			logger.Log.Warnf("Failed to cleanup helm config: %v (continuing anyway)", err)
+		}
 	}
 
 	return nil
@@ -94,7 +95,7 @@ func checkRainbondInstalled(_ scope.SSHConnection) (bool, error) {
 
 // uninstallHelmRelease uninstalls the Rainbond Helm release using Helm SDK
 func uninstallHelmRelease(_ scope.SSHConnection) error {
-	logger.Log.Info("Uninstalling Rainbond Helm release...")
+	logger.Log.Step("Uninstalling Rainbond Helm release...")
 
 	// Create Helm client using SDK
 	helmClient, err := rainbond.NewHelmClient(KubeconfigPath, DefaultNamespace)
@@ -107,13 +108,13 @@ func uninstallHelmRelease(_ scope.SSHConnection) error {
 		return fmt.Errorf("helm uninstall failed: %w", err)
 	}
 
-	logger.Log.Info("✓ Rainbond Helm release uninstalled")
+	logger.Log.SubStep("✓ Rainbond Helm release uninstalled")
 	return nil
 }
 
 // deleteNamespace deletes the Rainbond namespace
 func deleteNamespace(conn scope.SSHConnection) error {
-	logger.Log.Infof("Deleting namespace: %s", DefaultNamespace)
+	logger.Log.Step("Deleting namespace: %s", DefaultNamespace)
 
 	cmd := fmt.Sprintf("KUBECONFIG=%s kubectl delete namespace %s --timeout=5m --ignore-not-found",
 		KubeconfigPath, DefaultNamespace)
@@ -124,14 +125,14 @@ func deleteNamespace(conn scope.SSHConnection) error {
 	}
 
 	logger.Log.Debugf("Namespace deletion output: %s", stdout)
-	logger.Log.Infof("✓ Namespace %s deleted", DefaultNamespace)
+	logger.Log.SubStep("✓ Namespace %s deleted", DefaultNamespace)
 
 	return nil
 }
 
 // deletePersistentVolumes deletes PVs related to Rainbond namespace
 func deletePersistentVolumes(conn scope.SSHConnection) error {
-	logger.Log.Info("Deleting Persistent Volumes...")
+	logger.Log.Step("Deleting Persistent Volumes...")
 
 	// Get all PVs that were bound to rbd-system namespace
 	cmd := fmt.Sprintf("KUBECONFIG=%s kubectl get pv -o json | jq -r '.items[] | select(.spec.claimRef.namespace==\"%s\") | .metadata.name'",
@@ -169,13 +170,13 @@ func deletePersistentVolumes(conn scope.SSHConnection) error {
 		_, _, _ = conn.RunCommand(deleteCmd)
 	}
 
-	logger.Log.Info("✓ Persistent Volumes deleted")
+	logger.Log.SubStep("✓ Persistent Volumes deleted")
 	return nil
 }
 
 // deleteCRDs deletes CRDs related to Rainbond and APISIX
 func deleteCRDs(conn scope.SSHConnection) error {
-	logger.Log.Info("Deleting Custom Resource Definitions...")
+	logger.Log.Step("Deleting Custom Resource Definitions...")
 
 	// List of Rainbond and APISIX CRDs to delete
 	crdPatterns := []string{
@@ -191,63 +192,61 @@ func deleteCRDs(conn scope.SSHConnection) error {
 		_, _, _ = conn.RunCommand(cmd)
 	}
 
-	logger.Log.Info("✓ Custom Resource Definitions deleted")
+	logger.Log.SubStep("✓ Custom Resource Definitions deleted")
 	return nil
 }
 
 // cleanupLocalDirectories removes /opt/rainbond directory on all nodes
 func cleanupLocalDirectories(clusterScope *scope.ClusterScope) error {
-	logger.Log.Info("")
+	logger.Log.Step("Cleaning up local directories on all nodes...")
+	fmt.Println()
 	logger.Log.Warn("⚠️  WARNING: This will delete /opt/rainbond directory on all nodes!")
-	logger.Log.Info("")
+	fmt.Println()
 	fmt.Print("Type 'yes' to confirm: ")
 
 	var response string
 	fmt.Scanln(&response)
 
 	response = strings.ToLower(strings.TrimSpace(response))
+	fmt.Println()
 	if response != "yes" {
 		logger.Log.Info("Skipped local directory cleanup")
 		return nil
 	}
-
-	logger.Log.Info("Cleaning up local directories on all nodes...")
 
 	// Get all hosts
 	allHosts := clusterScope.Cluster.GetAllHosts()
 
 	// Delete /opt/rainbond on each node
 	for _, host := range allHosts {
-		logger.Log.Infof("  Cleaning /opt/rainbond on %s...", host.Name)
+		logger.Log.SubStep("Cleaning /opt/rainbond on %s...", host.Name)
 
 		conn, err := clusterScope.SSHManager.Connect(host)
 		if err != nil {
-			logger.Log.Warnf("  Failed to connect to %s: %v", host.Name, err)
+			logger.Log.Warnf("    Failed to connect to %s: %v", host.Name, err)
 			continue
 		}
 
 		cmd := "rm -rf /opt/rainbond"
 		_, _, err = conn.RunCommand(cmd)
 		if err != nil {
-			logger.Log.Warnf("  Failed to delete /opt/rainbond on %s: %v", host.Name, err)
+			logger.Log.Warnf("    Failed to delete /opt/rainbond on %s: %v", host.Name, err)
 			continue
 		}
-
-		logger.Log.Infof("  ✓ Cleaned /opt/rainbond on %s", host.Name)
 	}
 
-	logger.Log.Info("✓ Local directories cleaned")
+	logger.Log.SubStep("✓ Local directories cleaned")
 	return nil
 }
 
 // cleanupHelmConfig removes Helm-related configuration files
 func cleanupHelmConfig(conn scope.SSHConnection) error {
-	logger.Log.Info("Cleaning up Helm configuration...")
+	logger.Log.Step("Cleaning up Helm configuration...")
 
 	// Remove Helm cache for this release (optional)
 	cmd := "rm -rf ~/.cache/helm/repository/rainbond-* 2>/dev/null || true"
 	conn.RunCommand(cmd)
 
-	logger.Log.Info("✓ Helm configuration cleaned")
+	logger.Log.SubStep("✓ Helm configuration cleaned")
 	return nil
 }

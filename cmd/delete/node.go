@@ -2,6 +2,7 @@ package delete
 
 import (
 	"fmt"
+	"strings"
 
 	"github.com/spf13/cobra"
 
@@ -13,44 +14,42 @@ import (
 
 // newDeleteNodeCmd creates the delete node command
 func newDeleteNodeCmd() *cobra.Command {
-	var (
-		configFile string
-		purge      bool
-	)
+	var configFile string
 
 	cmd := &cobra.Command{
 		Use:   "node <node-name>",
 		Short: "Delete a node from the cluster",
-		Long: `Delete a node from the RKE2 cluster.
+		Long: `Delete a node from the RKE2 cluster and completely remove RKE2.
 
-By default, removes node from cluster but keeps RKE2 installed for quick rejoining.
-This also deletes the node password secret to avoid "Node password rejected" errors.
-
-Use --purge to completely remove RKE2 and all data.
+This will:
+  1. Validate the node exists in cluster configuration
+  2. Delete node password secret to avoid rejoin errors
+  3. Drain the node (evict all pods) with confirmation if pods exist
+  4. Delete the node from Kubernetes cluster
+  5. Stop RKE2 service on the node
+  6. Uninstall RKE2 and clean up all data
 
 Examples:
-  # Remove node from cluster (can rejoin later)
-  roi delete node worker-1
-
-  # Completely remove node and RKE2
-  roi delete node worker-1 --purge`,
+  # Delete node and completely remove RKE2
+  roi delete node worker-1`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			nodeName := args[0]
-			return runDeleteNode(configFile, nodeName, purge)
+			return runDeleteNode(configFile, nodeName)
 		},
 	}
 
 	cmd.Flags().StringVarP(&configFile, "config", "c", "cluster.yaml", "Path to cluster configuration file")
-	cmd.Flags().BoolVar(&purge, "purge", false, "Completely remove RKE2 and data")
 
 	return cmd
 }
 
-func runDeleteNode(configFile, nodeName string, purge bool) error {
-	logger.Log.Infof("=== Deleting Node: %s ===", nodeName)
+func runDeleteNode(configFile, nodeName string) error {
+	logger.Log.Infof("🗑️  Deleting Node: %s", nodeName)
+	logger.Log.Info(strings.Repeat("=", 50))
 
 	// 1. Load cluster configuration
+	logger.Log.Info("Loading cluster configuration from %s...", configFile)
 	cluster, err := v1alpha1.LoadConfig(configFile)
 	if err != nil {
 		return fmt.Errorf("failed to load config: %w", err)
@@ -60,6 +59,8 @@ func runDeleteNode(configFile, nodeName string, purge bool) error {
 	if err := cluster.Validate(); err != nil {
 		return fmt.Errorf("invalid config: %w", err)
 	}
+
+	logger.Log.Success("Configuration loaded\n")
 
 	// 3. Create SSH manager
 	sshManager := scope.NewSSHManager()
@@ -71,11 +72,13 @@ func runDeleteNode(configFile, nodeName string, purge bool) error {
 		SSHManager: sshManager,
 	}
 
-	// 5. Execute delete
-	if err := deletenode.DeleteNode(clusterScope, nodeName, purge); err != nil {
+	// 5. Execute delete (always purge - complete removal)
+	if err := deletenode.DeleteNode(clusterScope, nodeName); err != nil {
 		return fmt.Errorf("failed to delete node: %w", err)
 	}
 
-	logger.Log.Success("=== Node Deletion Completed ===")
+	fmt.Println()
+	logger.Log.Info(strings.Repeat("=", 50))
+	logger.Log.Success("Node Deletion Completed")
 	return nil
 }
