@@ -46,7 +46,22 @@ func runDeleteCluster(configFile string) error {
 	logger.Log.Info("🗑️  Rainbond Cluster Deletion")
 	logger.Log.Info(strings.Repeat("=", 50))
 
-	// 1. Confirmation prompt
+	// 1. Load cluster configuration first
+	logger.Log.Infof("Loading cluster configuration from %s...", configFile)
+	cluster, err := v1alpha1.LoadConfig(configFile)
+	if err != nil {
+		return fmt.Errorf("failed to load config: %w", err)
+	}
+
+	// 2. Validate cluster config
+	if err := cluster.Validate(); err != nil {
+		return fmt.Errorf("invalid config: %w", err)
+	}
+
+	logger.Log.Success("Configuration loaded")
+
+	// 3. Show what will be deleted
+	allHosts := cluster.GetAllHosts()
 	fmt.Println()
 	logger.Log.Warn("⚠️  WARNING: This will DELETE the entire cluster!")
 	fmt.Println()
@@ -55,33 +70,24 @@ func runDeleteCluster(configFile string) error {
 	logger.Log.Step("Stop all RKE2 services on all nodes")
 	logger.Log.Step("Uninstall RKE2 from all nodes")
 	logger.Log.Step("Remove all Kubernetes data")
-	logger.Log.Step("Clean up network configurations")
+	logger.Log.Step("Clean up NFS data directories")
 	fmt.Println()
-	fmt.Print("Type 'yes' to confirm deletion: ")
+	logger.Log.Infof("The following %d node(s) will be affected:", len(allHosts))
+	for _, host := range allHosts {
+		logger.Log.Infof("  - %s (%s)", host.Name, host.Address)
+	}
+	fmt.Println()
+	fmt.Print("Continue with deletion? [y/N]: ")
 
 	var response string
 	fmt.Scanln(&response)
 	fmt.Println()
 
-	if response != "yes" {
+	response = strings.ToLower(strings.TrimSpace(response))
+	if response != "y" {
 		logger.Log.Info("Cluster deletion cancelled")
 		return nil
 	}
-
-	// 2. Load cluster configuration
-	logger.Log.Info("Loading cluster configuration from %s...", configFile)
-	cluster, err := v1alpha1.LoadConfig(configFile)
-	if err != nil {
-		return fmt.Errorf("failed to load config: %w", err)
-	}
-
-	// 3. Validate cluster config
-	if err := cluster.Validate(); err != nil {
-		return fmt.Errorf("invalid config: %w", err)
-	}
-
-	logger.Log.Success("Configuration loaded")
-	logger.Log.Infof("Hosts: %d\n", len(cluster.Hosts))
 
 	// 4. Create SSH manager
 	sshManager := scope.NewSSHManager()
@@ -98,9 +104,15 @@ func runDeleteCluster(configFile string) error {
 		return fmt.Errorf("failed to delete cluster: %w", err)
 	}
 
+	// 7. Show deletion summary
 	fmt.Println()
 	logger.Log.Info(strings.Repeat("=", 50))
 	logger.Log.Success("Cluster Deletion Completed")
+	fmt.Println()
+	logger.Log.Infof("Deleted %d node(s):", len(allHosts))
+	for _, host := range allHosts {
+		logger.Log.Infof("  ✓ %s (%s)", host.Name, host.Address)
+	}
 
 	return nil
 }

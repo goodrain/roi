@@ -19,28 +19,19 @@ func NewRootCommand() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "roi",
 		Short: "Rainbond Offline Installer - Deploy Rainbond clusters with ease",
-		Long: `Rainbond Offline Installer (ROI) is a powerful CLI tool for deploying
-production-ready Rainbond clusters on Kubernetes.
-
-ROI v2.0 Features:
-  - Single-node and production-mode installations
-  - Comprehensive production environment checks
-  - Automatic configuration validation
-  - Support for Harbor registry and MySQL cluster
-  - NFS storage provisioning
-  - Step-by-step progress tracking
+		Long: `Rainbond Offline Installer (ROI) is a powerful CLI tool for deploying production-ready Rainbond clusters on Kubernetes.
 
 Quick Start:
   # Install cluster (auto-generates cluster.yaml for single-node if not exists)
   roi up
 
   # Use custom configuration file
-  roi up -f production.yaml
+  roi up -f cluster.yaml
 
 For more information:
   roi <command> --help
   https://www.rainbond.com/docs`,
-		Version: "v2.0.0",
+		Version: "v1.0.0",
 		PersistentPreRunE: func(cmd *cobra.Command, args []string) error {
 			// Initialize logger before any command runs
 			return initLogger()
@@ -190,17 +181,17 @@ func printVersionBanner() {
  ╚═╝  ╚═╝╚═╝  ╚═╝╚═╝╚═╝  ╚═══╝╚═════╝  ╚═════╝ ╚═╝  ╚═══╝╚═════╝
 
              Rainbond Offline Installer (ROI)
-             Version: v2.0.0 | Built with Go 1.21
+             Version: v1.0.0 | Built with Go 1.24
              ========================================
 `
 	fmt.Println(banner)
 	fmt.Println("✨ Features:")
-	fmt.Println("  • 双模式安装 (单机 / 生产集群)")
-	fmt.Println("  • 生产环境检查 (硬件 / 磁盘 I/O / 网络)")
-	fmt.Println("  • Harbor 镜像仓库 (Helm 部署)")
-	fmt.Println("  • NFS 存储配置")
-	fmt.Println("  • MySQL 主从集群")
-	fmt.Println("  • 配置版本: v1alpha1")
+	fmt.Println("  • Dual-mode Installation (Standalone / Production Cluster)")
+	fmt.Println("  • Production Environment Check (Hardware / Disk / Network)")
+	fmt.Println("  • Kubernetes Cluster HA Deployment")
+	fmt.Println("  • NFS Storage")
+	fmt.Println("  • MySQL Master-slave Replication Cluster")
+	fmt.Println("  • Rainbond Cluster")
 	fmt.Println()
 	fmt.Println("📚 Documentation: https://www.rainbond.com/docs")
 	fmt.Println()

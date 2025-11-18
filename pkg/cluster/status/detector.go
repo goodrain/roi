@@ -128,7 +128,8 @@ func (d *Detector) getKubernetesVersion(conn scope.SSHConnection) (string, error
 // getNodeList gets the list of nodes in the cluster
 func (d *Detector) getNodeList(conn scope.SSHConnection) (map[string]*NodeInfo, error) {
 	// Get nodes with custom columns: name, version, internal-ip, roles, status
-	cmd := fmt.Sprintf(`KUBECONFIG=%s /var/lib/rancher/rke2/bin/kubectl get nodes -o custom-columns=NAME:.metadata.name,VERSION:.status.nodeInfo.kubeletVersion,INTERNAL-IP:.status.addresses[?(@.type=="InternalIP")].address,ROLES:.metadata.labels.node-role\.kubernetes\.io/master,STATUS:.status.conditions[?(@.type=="Ready")].status --no-headers`, KubeconfigPath)
+	// Use single quotes around custom-columns to avoid bash syntax errors with JSONPath
+	cmd := fmt.Sprintf("KUBECONFIG=%s /var/lib/rancher/rke2/bin/kubectl get nodes -o custom-columns='NAME:.metadata.name,VERSION:.status.nodeInfo.kubeletVersion,INTERNAL-IP:.status.addresses[?(@.type==\"InternalIP\")].address,ROLES:.metadata.labels.node-role\\.kubernetes\\.io/master,STATUS:.status.conditions[?(@.type==\"Ready\")].status' --no-headers", KubeconfigPath)
 
 	stdout, stderr, err := conn.RunCommand(cmd)
 	if err != nil {

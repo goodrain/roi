@@ -78,11 +78,6 @@ func (c *Cluster) ApplyDefaults() {
 		}
 	}
 
-	// Default MySQL settings
-	if c.Database.MySQL.Enabled && c.Database.MySQL.Persistence.Size == "" {
-		c.Database.MySQL.Persistence.Size = "20Gi"
-	}
-
 	// Default host settings
 	for i := range c.Hosts {
 		if c.Hosts[i].Port == 0 {

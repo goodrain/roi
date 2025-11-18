@@ -2,6 +2,7 @@ package addnode
 
 import (
 	"fmt"
+	"strings"
 
 	"github.com/rainbond/rainbond-offline-installer/pkg/cluster/status"
 	"github.com/rainbond/rainbond-offline-installer/pkg/config/v1alpha1"
@@ -58,12 +59,13 @@ func AddAllNodes(clusterScope *scope.ClusterScope, skipConfirm bool) error {
 	if !skipConfirm {
 		logger.Log.Info("")
 		logger.Log.Infof("This will add %d new node(s) to the cluster", len(diff.NewNodes))
-		logger.Log.Info("Type 'yes' to confirm:")
+		fmt.Print("Continue with addition? [y/N]: ")
 
 		var response string
 		fmt.Scanln(&response)
 
-		if response != "yes" {
+		response = strings.ToLower(strings.TrimSpace(response))
+		if response != "y" {
 			logger.Log.Info("Operation cancelled")
 			return nil
 		}

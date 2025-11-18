@@ -16,7 +16,7 @@ func StopRKE2Service(conn scope.SSHConnection) error {
 	return nil
 }
 
-// UninstallRKE2 runs the RKE2 uninstall script
+// UninstallRKE2 runs the RKE2 uninstall script and cleans up data
 func UninstallRKE2(conn scope.SSHConnection, nodeType string) error {
 	logger.Log.Info("Uninstalling RKE2...")
 
@@ -32,7 +32,15 @@ func UninstallRKE2(conn scope.SSHConnection, nodeType string) error {
 		logger.Log.Warnf("Uninstall script failed (continuing anyway): %s", stderr)
 		logger.Log.Debugf("Uninstall stdout: %s", stdout)
 		// Not fatal - script might not exist or already run
-		return nil
+	}
+
+	// Clean up NFS data directory if it exists
+	logger.Log.Info("Cleaning up NFS data directory...")
+	_, stderr, err = conn.RunCommand("rm -rf /nfs-data/k8s 2>/dev/null || true")
+	if err != nil {
+		logger.Log.Warnf("Failed to clean NFS data directory: %s (continuing anyway)", stderr)
+	} else {
+		logger.Log.Info("✓ NFS data directory cleaned")
 	}
 
 	logger.Log.Info("✓ RKE2 uninstalled")

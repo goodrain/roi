@@ -247,35 +247,44 @@ func (s *Service) configureServerRole(hostName string) {
 	s.installer.serverConfig.DisableEtcd = false
 	s.installer.serverConfig.NodeTaints = nil
 
+	// Check if node is also a worker - if so, don't add taints
+	isWorker := s.cluster.HasRole(hostName, "worker")
+
 	if s.cluster.IsEtcdOnlyNode(hostName) {
 		// etcd-only node: disable all control-plane components
 		s.installer.serverConfig.DisableAPIServer = true
 		s.installer.serverConfig.DisableControllerManager = true
 		s.installer.serverConfig.DisableScheduler = true
-		s.installer.serverConfig.NodeTaints = []string{
-			"CriticalAddonsOnly=true:NoExecute",
-			"node-role.kubernetes.io/etcd:NoSchedule",
+		// Only add taints if not also a worker
+		if !isWorker {
+			s.installer.serverConfig.NodeTaints = []string{
+				"CriticalAddonsOnly=true:NoExecute",
+				"node-role.kubernetes.io/etcd:NoSchedule",
+			}
 		}
-		logger.Log.Debugf("[%s] Configured as etcd-only node", hostName)
+		logger.Log.Debugf("[%s] Configured as etcd-only node (worker: %v)", hostName, isWorker)
 
 	} else if s.cluster.IsControlPlaneOnlyNode(hostName) {
 		// control-plane-only node: disable etcd
 		s.installer.serverConfig.DisableEtcd = true
-		s.installer.serverConfig.NodeTaints = []string{
-			"CriticalAddonsOnly=true:NoExecute",
-			"node-role.kubernetes.io/control-plane:NoSchedule",
+		// Only add taints if not also a worker
+		if !isWorker {
+			s.installer.serverConfig.NodeTaints = []string{
+				"CriticalAddonsOnly=true:NoExecute",
+				"node-role.kubernetes.io/control-plane:NoSchedule",
+			}
 		}
-		logger.Log.Debugf("[%s] Configured as control-plane-only node", hostName)
+		logger.Log.Debugf("[%s] Configured as control-plane-only node (worker: %v)", hostName, isWorker)
 
 	} else if s.cluster.IsFullServerNode(hostName) {
 		// full-server node: no components disabled
 		// Add taints only if not also a worker
-		if !s.cluster.HasRole(hostName, "worker") {
+		if !isWorker {
 			s.installer.serverConfig.NodeTaints = []string{
 				"CriticalAddonsOnly=true:NoExecute",
 			}
 		}
-		logger.Log.Debugf("[%s] Configured as full-server node", hostName)
+		logger.Log.Debugf("[%s] Configured as full-server node (worker: %v)", hostName, isWorker)
 	}
 }
 

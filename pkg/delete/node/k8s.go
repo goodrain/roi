@@ -81,14 +81,14 @@ func DrainNodeWithConfirmation(conn scope.SSHConnection, nodeName string) error 
 		}
 	}
 	logger.Log.Info("")
-	fmt.Print("Type 'yes' to confirm eviction: ")
+	fmt.Print("Continue with pod eviction? [y/N]: ")
 
 	var response string
 	fmt.Scanln(&response)
 
 	response = strings.ToLower(strings.TrimSpace(response))
-	if response != "yes" {
-		logger.Log.Info("Skipped pod eviction")
+	if response != "y" {
+		logger.Log.Info("Pod eviction cancelled")
 		return fmt.Errorf("user cancelled drain operation")
 	}
 
