@@ -154,7 +154,7 @@ type MySQLConfig struct {
 
 // MySQLPersistence defines MySQL persistence configuration
 type MySQLPersistence struct {
-	Enabled      bool   `yaml:"enabled"`
+	Enabled      *bool  `yaml:"enabled,omitempty"`      // Use pointer to distinguish between unset and false
 	StorageClass string `yaml:"storageClass,omitempty"` // StorageClass name
 	Size         string `yaml:"size,omitempty"`         // Storage size (e.g., 20Gi)
 }

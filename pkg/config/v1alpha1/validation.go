@@ -343,7 +343,8 @@ func (c *Cluster) validateDatabase() error {
 		}
 
 		// MySQL requires NFS for persistence in production mode
-		if !c.IsSingleNodeMode() && c.Database.MySQL.Persistence.Enabled && !c.Storage.NFS.Enabled {
+		// 只有当用户显式启用persistence时才检查NFS
+		if !c.IsSingleNodeMode() && c.Database.MySQL.Persistence.Enabled != nil && *c.Database.MySQL.Persistence.Enabled && !c.Storage.NFS.Enabled {
 			errs = append(errs, "spec.database.mysql: NFS storage must be enabled for MySQL persistence in multi-node mode")
 		}
 	}

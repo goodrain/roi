@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/rainbond/rainbond-offline-installer/internal/rainbond"
+	"github.com/rainbond/rainbond-offline-installer/pkg/config/v1alpha1"
 	"github.com/rainbond/rainbond-offline-installer/pkg/logger"
 	"github.com/rainbond/rainbond-offline-installer/pkg/scope"
 )
@@ -45,12 +46,19 @@ func UninstallRainbond(clusterScope *scope.ClusterScope, force bool) error {
 		return nil
 	}
 
-	// Step 3: Uninstall Helm release
+	// Step 3: Unified confirmation for all deletion operations (if force delete)
+	if force {
+		if err := confirmDeletion(cluster); err != nil {
+			return err // User cancelled
+		}
+	}
+
+	// Step 4: Uninstall Helm release
 	if err := uninstallHelmRelease(masterConn); err != nil {
 		return fmt.Errorf("failed to uninstall helm release: %w", err)
 	}
 
-	// Step 4: Force deletion - remove namespace
+	// Step 5: Force deletion - remove namespace
 	if force {
 		if err := deleteNamespace(masterConn); err != nil {
 			logger.Log.Warnf("Failed to delete namespace: %v (continuing anyway)", err)
@@ -197,22 +205,9 @@ func deleteCRDs(conn scope.SSHConnection) error {
 }
 
 // cleanupLocalDirectories removes /opt/rainbond directory on all nodes
+// Note: Confirmation is done in confirmDeletion(), no need to ask again
 func cleanupLocalDirectories(clusterScope *scope.ClusterScope) error {
 	logger.Log.Step("Cleaning up local directories on all nodes...")
-	fmt.Println()
-	logger.Log.Warn("⚠️  WARNING: This will delete /opt/rainbond directory on all nodes!")
-	fmt.Println()
-	fmt.Print("Type 'yes' to confirm: ")
-
-	var response string
-	fmt.Scanln(&response)
-
-	response = strings.ToLower(strings.TrimSpace(response))
-	fmt.Println()
-	if response != "yes" {
-		logger.Log.Info("Skipped local directory cleanup")
-		return nil
-	}
 
 	// Get all hosts
 	allHosts := clusterScope.Cluster.GetAllHosts()
@@ -248,5 +243,68 @@ func cleanupHelmConfig(conn scope.SSHConnection) error {
 	conn.RunCommand(cmd)
 
 	logger.Log.SubStep("✓ Helm configuration cleaned")
+	return nil
+}
+
+// checkMySQLExists checks if MySQL is deployed (no user interaction)
+func checkMySQLExists(cluster *v1alpha1.Cluster) bool {
+	// Check if MySQL was enabled in the cluster config
+	if !cluster.Database.MySQL.Enabled {
+		return false
+	}
+
+	// Check if MySQL Helm release exists using Helm SDK
+	mysqlHelmClient, err := rainbond.NewHelmClient(KubeconfigPath, DefaultNamespace)
+	if err != nil {
+		logger.Log.Debugf("Failed to create helm client for MySQL check: %v", err)
+		return false
+	}
+
+	return mysqlHelmClient.ReleaseExists("mysql")
+}
+
+// confirmDeletion shows all items to be deleted and asks for ONE confirmation
+func confirmDeletion(cluster *v1alpha1.Cluster) error {
+	fmt.Println()
+	logger.Log.Warn("⚠️  WARNING: Complete Rainbond Deletion")
+	logger.Log.Warn("━" + strings.Repeat("━", 80))
+	logger.Log.Warn("")
+	logger.Log.Warn("  The following will be PERMANENTLY DELETED:")
+	logger.Log.Warn("")
+	logger.Log.Warn("  ✗ Rainbond Helm release and all components")
+	logger.Log.Warn("  ✗ rbd-system namespace and all resources")
+	logger.Log.Warn("  ✗ All Persistent Volumes and data")
+	logger.Log.Warn("  ✗ Custom Resource Definitions (CRDs)")
+	logger.Log.Warn("  ✗ /opt/rainbond directory on all nodes")
+
+	// Check if MySQL will also be deleted
+	if checkMySQLExists(cluster) {
+		logger.Log.Warn("")
+		logger.Log.Warn("  Additionally, MySQL database will be deleted:")
+		logger.Log.Warn("  ✗ MySQL Primary and Secondary pods")
+		logger.Log.Warn("  ✗ All MySQL data (console and region databases)")
+		logger.Log.Warn("  ✗ MySQL Persistent Volume Claims")
+	}
+
+	logger.Log.Warn("")
+	logger.Log.Warn("  ⚠️  THIS ACTION CANNOT BE UNDONE!")
+	logger.Log.Warn("")
+	logger.Log.Warn("━" + strings.Repeat("━", 80))
+	fmt.Println()
+	fmt.Print("Continue with deletion? [y/N]: ")
+
+	var response string
+	fmt.Scanln(&response)
+
+	response = strings.ToLower(strings.TrimSpace(response))
+	fmt.Println()
+
+	if response != "y" && response != "yes" {
+		logger.Log.Info("Deletion cancelled")
+		return fmt.Errorf("deletion not confirmed")
+	}
+
+	logger.Log.Info("✓ Deletion confirmed, proceeding...")
+	fmt.Println()
 	return nil
 }

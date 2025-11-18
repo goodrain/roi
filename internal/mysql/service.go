@@ -208,6 +208,7 @@ func ConvertClusterToMySQLConfig(cluster *v1alpha1.Cluster) *MySQLConfig {
 	// 自动配置持久化
 	// 如果MySQL启用,则自动启用持久化
 	if config.Enabled {
+		// 默认启用持久化
 		config.Persistence.Enabled = true
 
 		// 根据NFS配置自动选择StorageClass
@@ -227,8 +228,8 @@ func ConvertClusterToMySQLConfig(cluster *v1alpha1.Cluster) *MySQLConfig {
 		if cluster.Database.MySQL.Persistence.Size != "" {
 			config.Persistence.Size = cluster.Database.MySQL.Persistence.Size
 		}
-		// 用户可以显式禁用persistence
-		if cluster.Database.MySQL.Persistence.Enabled == false {
+		// 只有当用户显式设置为false时才禁用persistence (使用指针类型判断)
+		if cluster.Database.MySQL.Persistence.Enabled != nil && !*cluster.Database.MySQL.Persistence.Enabled {
 			config.Persistence.Enabled = false
 		}
 	} else {

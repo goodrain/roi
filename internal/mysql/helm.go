@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/rainbond/rainbond-offline-installer/pkg/logger"
+	"gopkg.in/yaml.v3"
 	"helm.sh/helm/v3/pkg/action"
 	"helm.sh/helm/v3/pkg/chart/loader"
 	"helm.sh/helm/v3/pkg/cli"
@@ -66,6 +67,18 @@ func (c *HelmClient) InstallOrUpgrade(releaseName, chartPath string, config *MyS
 // install 执行Helm安装
 func (c *HelmClient) install(releaseName, chartPath string, values map[string]interface{}) (*release.Release, error) {
 	logger.Log.Infof("Installing new release: %s", releaseName)
+
+	// DEBUG: 打印MySQL Helm Values
+	logger.Log.Debug("━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━")
+	logger.Log.Debug("DEBUG: MySQL Helm Values (values.yaml)")
+	logger.Log.Debug("━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━")
+	if valuesYAML, err := yaml.Marshal(values); err == nil {
+		logger.Log.Debug(string(valuesYAML))
+	} else {
+		logger.Log.Debugf("Failed to marshal values to YAML: %v", err)
+		logger.Log.Debugf("Raw values: %+v", values)
+	}
+	logger.Log.Debug("━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━")
 
 	client := action.NewInstall(c.actionConfig)
 	client.Namespace = c.namespace

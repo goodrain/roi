@@ -454,13 +454,23 @@ func showSuccessMessage(cluster *v1alpha1.Cluster, mode install.InstallMode) {
 	fmt.Println()
 	fmt.Println("📝 Next Steps:")
 
-	// Get access IP
+	// Get access IP (use gateway node IP)
 	accessIP := "localhost"
-	if len(cluster.Hosts) > 0 {
-		accessIP = cluster.Hosts[0].Address
-		if accessIP == "127.0.0.1" {
-			accessIP = "localhost"
+
+	// Priority 1: Use configured Gateway nodes
+	gatewayHosts := cluster.GetGatewayHosts()
+	if len(gatewayHosts) > 0 {
+		accessIP = gatewayHosts[0].Address
+	} else {
+		// Priority 2: Use first Master node as fallback
+		masterHosts := cluster.GetMasterHosts()
+		if len(masterHosts) > 0 {
+			accessIP = masterHosts[0].Address
 		}
+	}
+
+	if accessIP == "127.0.0.1" {
+		accessIP = "localhost"
 	}
 
 	fmt.Println("  1. Access Rainbond console:")

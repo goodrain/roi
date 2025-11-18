@@ -7,6 +7,11 @@ import (
 	"github.com/rainbond/rainbond-offline-installer/pkg/constants"
 )
 
+// boolPtr returns a pointer to a bool value
+func boolPtr(b bool) *bool {
+	return &b
+}
+
 // GenerateConfigTemplate generates a configuration template based on type
 func GenerateConfigTemplate(templateType string) (*Cluster, error) {
 	switch templateType {
@@ -252,7 +257,7 @@ func generateProductionTemplate() *Cluster {
 				MasterPassword:      "RootPassword123!", // CHANGEME
 				ReplicationPassword: "ReplPassword123!", // CHANGEME
 				Persistence: MySQLPersistence{
-				Enabled:      true,
+				Enabled:      boolPtr(true),
 				StorageClass: "nfs-storage",
 				Size:         "50Gi",
 			},
