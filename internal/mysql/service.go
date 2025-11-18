@@ -2,376 +2,256 @@ package mysql
 
 import (
 	"fmt"
-	"os"
-	"time"
+	"path/filepath"
 
 	"github.com/rainbond/rainbond-offline-installer/pkg/config/v1alpha1"
 	"github.com/rainbond/rainbond-offline-installer/pkg/logger"
-	"github.com/rainbond/rainbond-offline-installer/pkg/scope"
-	"k8s.io/client-go/kubernetes"
-	"k8s.io/client-go/tools/clientcmd"
 )
 
-// Service MySQL服务编排
+// Service MySQL服务
 type Service struct {
-	cluster       *v1alpha1.Cluster
-	config        *MySQLConfig
-	kubeClient    kubernetes.Interface
-	deployer      *Deployer
-	statusChecker *StatusChecker
-	sshManager    scope.SSHManager
+	cluster    *v1alpha1.Cluster
+	config     *MySQLConfig
+	helmClient *HelmClient
+	chartPath  string
+	useRbdDB   bool // 是否使用Rainbond内置数据库
 }
 
 // NewService 创建MySQL服务
-func NewService(cluster *v1alpha1.Cluster, sshManager scope.SSHManager) (*Service, error) {
+func NewService(cluster *v1alpha1.Cluster) (*Service, error) {
 	// 转换集群配置为MySQL配置
-	mysqlConfig := convertClusterToMySQLConfig(cluster)
+	mysqlConfig := ConvertClusterToMySQLConfig(cluster)
 
-	// 初始化Kubernetes客户端
-	kubeClient, err := initKubeClient()
-	if err != nil {
-		return nil, fmt.Errorf("failed to initialize kubernetes client: %w", err)
+	// 判断是否使用rbd-db
+	// 如果MySQL未启用或者是单机安装,使用rbd-db
+	useRbdDB := !mysqlConfig.Enabled || isSingleNodeCluster(cluster)
+
+	if useRbdDB {
+		logger.Log.Info("Using Rainbond built-in database (rbd-db)")
+		return &Service{
+			cluster:  cluster,
+			config:   mysqlConfig,
+			useRbdDB: true,
+		}, nil
 	}
 
-	// 创建部署器和状态检查器
-	deployer := NewDeployer(kubeClient, mysqlConfig.Namespace)
-	statusChecker := NewStatusChecker(kubeClient, mysqlConfig.Namespace)
+	// 使用外部MySQL集群
+	logger.Log.Info("Using external MySQL cluster with replication")
+
+	// 确定Chart路径 - 直接在offline-packages目录下
+	chartPath := filepath.Join("offline-packages", fmt.Sprintf("%s-%s.tgz", ChartName, DefaultChartVersion))
+
+	// 创建Helm客户端
+	helmClient, err := NewHelmClient("", DefaultNamespace)
+	if err != nil {
+		return nil, fmt.Errorf("failed to create helm client: %w", err)
+	}
 
 	return &Service{
-		cluster:       cluster,
-		config:        mysqlConfig,
-		kubeClient:    kubeClient,
-		deployer:      deployer,
-		statusChecker: statusChecker,
-		sshManager:    sshManager,
+		cluster:    cluster,
+		config:     mysqlConfig,
+		helmClient: helmClient,
+		chartPath:  chartPath,
+		useRbdDB:   false,
 	}, nil
 }
 
-// InstallCluster 安装MySQL集群
-func (s *Service) InstallCluster() error {
-	logger.Log.Info("=== Starting MySQL Cluster Installation ===")
+// Install 安装MySQL
+func (s *Service) Install() error {
+	logger.Log.Info("Installing MySQL cluster...")
 
-	// 检查是否启用
-	if !s.config.Enabled {
-		logger.Log.Info("MySQL deployment is disabled, skipping")
+	// 如果使用rbd-db,跳过安装
+	if s.useRbdDB {
+		logger.Log.Info("  - Using Rainbond built-in database (rbd-db)")
+		logger.Log.Infof("  - Database endpoint: %s.%s.svc.cluster.local:%d", RbdDBService, DefaultNamespace, RbdDBPort)
 		return nil
 	}
 
-	// 设置默认值
-	s.config.SetDefaults()
-
-	// 验证配置
-	if err := s.config.Validate(); err != nil {
-		return fmt.Errorf("invalid configuration: %w", err)
+	// 检查是否已安装
+	if s.helmClient.ReleaseExists(DefaultReleaseName) {
+		logger.Log.Info("  - MySQL release already exists, skipping installation")
+		return s.Verify()
 	}
 
-	// 检查现有部署
-	if exists, err := s.checkExisting(); err != nil {
-		return fmt.Errorf("failed to check existing deployment: %w", err)
-	} else if exists {
-		logger.Log.Info("MySQL cluster already exists, skipping deployment")
-		return s.VerifyDeployment()
+	// 执行Helm安装
+	logger.Log.Infof("  - Installing MySQL with %d secondary replica(s)...", s.config.ReplicaCount)
+	_, err := s.helmClient.InstallOrUpgrade(DefaultReleaseName, s.chartPath, s.config)
+	if err != nil {
+		return fmt.Errorf("failed to install MySQL: %w", err)
 	}
 
-	// 1. 创建数据目录
-	if err := s.prepareDataDirectories(); err != nil {
-		return fmt.Errorf("failed to prepare data directories: %w", err)
+	// 验证安装
+	if err := s.Verify(); err != nil {
+		return fmt.Errorf("installation verification failed: %w", err)
 	}
 
-	// 2. 确保命名空间存在
-	if err := s.deployer.EnsureNamespace(); err != nil {
-		return fmt.Errorf("failed to ensure namespace: %w", err)
-	}
-
-	// 3. 部署Master
-	logger.Log.Info("=== Deploying MySQL Master ===")
-	if err := s.deployMaster(); err != nil {
-		return fmt.Errorf("failed to deploy master: %w", err)
-	}
-
-	// 4. 等待Master就绪
-	if err := s.deployer.WaitForStatefulSetReady(
-		MasterStatefulSet, time.Duration(DeploymentTimeout)*time.Second); err != nil {
-		return fmt.Errorf("master not ready: %w", err)
-	}
-	logger.Log.Info("✓ MySQL Master is ready")
-
-	// 5. 部署Slave(如果配置了)
-	if s.config.SlaveNode != "" {
-		logger.Log.Info("=== Deploying MySQL Slave ===")
-		if err := s.deploySlave(); err != nil {
-			return fmt.Errorf("failed to deploy slave: %w", err)
-		}
-
-		// 等待Slave就绪
-		if err := s.deployer.WaitForStatefulSetReady(
-			SlaveStatefulSet, time.Duration(DeploymentTimeout)*time.Second); err != nil {
-			return fmt.Errorf("slave not ready: %w", err)
-		}
-		logger.Log.Info("✓ MySQL Slave is ready")
-	}
-
-	// 6. 初始化数据库
-	logger.Log.Info("=== Initializing Databases ===")
-	if err := s.initializeDatabases(); err != nil {
-		return fmt.Errorf("failed to initialize databases: %w", err)
-	}
-
-	// 7. 验证部署
-	if err := s.VerifyDeployment(); err != nil {
-		return fmt.Errorf("deployment verification failed: %w", err)
-	}
-
-	logger.Log.Info("=== MySQL Cluster Installation Completed ===")
+	logger.Log.Info("  - ✓ MySQL cluster installed successfully")
 	return nil
 }
 
-// deployMaster 部署Master节点
-func (s *Service) deployMaster() error {
-	// 准备部署参数
-	params := MasterDeploymentParams{
-		Namespace:       s.config.Namespace,
-		ServiceName:     MasterServiceName,
-		StatefulSetName: MasterStatefulSet,
-		NodeName:        s.config.MasterNode,
-		Image:           MySQLImage,
-		Port:            MySQLPort,
-		RootPassword:    s.config.RootPassword,
-		ReplUser:        s.config.ReplUser,
-		ReplPassword:    s.config.ReplPassword,
-		DataPath:        s.config.DataPath,
-		Resources:       s.config.Resources,
+// Upgrade 升级MySQL
+func (s *Service) Upgrade() error {
+	logger.Log.Info("Upgrading MySQL cluster...")
+
+	if s.useRbdDB {
+		logger.Log.Info("  - Using rbd-db, no upgrade needed")
+		return nil
 	}
 
-	// 生成清单
-	manifest, err := GenerateMasterManifest(params)
+	// 执行Helm升级
+	_, err := s.helmClient.InstallOrUpgrade(DefaultReleaseName, s.chartPath, s.config)
 	if err != nil {
-		return fmt.Errorf("failed to generate master manifest: %w", err)
+		return fmt.Errorf("failed to upgrade MySQL: %w", err)
 	}
 
-	// 部署
-	return s.deployer.DeployManifest(manifest, "MySQL Master")
-}
-
-// deploySlave 部署Slave节点
-func (s *Service) deploySlave() error {
-	// 准备部署参数
-	masterHost := fmt.Sprintf("%s-0.%s.%s.svc.cluster.local",
-		MasterStatefulSet, MasterServiceName, s.config.Namespace)
-
-	params := SlaveDeploymentParams{
-		Namespace:       s.config.Namespace,
-		ServiceName:     SlaveServiceName,
-		StatefulSetName: SlaveStatefulSet,
-		NodeName:        s.config.SlaveNode,
-		MasterHost:      masterHost,
-		Image:           MySQLImage,
-		Port:            MySQLPort,
-		RootPassword:    s.config.RootPassword,
-		ReplUser:        s.config.ReplUser,
-		ReplPassword:    s.config.ReplPassword,
-		DataPath:        s.config.DataPath,
-		Resources:       s.config.Resources,
+	// 验证升级
+	if err := s.Verify(); err != nil {
+		return fmt.Errorf("upgrade verification failed: %w", err)
 	}
 
-	// 生成清单
-	manifest, err := GenerateSlaveManifest(params)
-	if err != nil {
-		return fmt.Errorf("failed to generate slave manifest: %w", err)
-	}
-
-	// 部署
-	return s.deployer.DeployManifest(manifest, "MySQL Slave")
-}
-
-// initializeDatabases 初始化数据库
-func (s *Service) initializeDatabases() error {
-	masterHost := fmt.Sprintf("%s-0.%s.%s.svc.cluster.local",
-		MasterStatefulSet, MasterServiceName, s.config.Namespace)
-	slaveHost := fmt.Sprintf("%s-0.%s.%s.svc.cluster.local",
-		SlaveStatefulSet, SlaveServiceName, s.config.Namespace)
-
-	params := InitJobParams{
-		JobName:      InitJobName,
-		Namespace:    s.config.Namespace,
-		Image:        MySQLImage,
-		MasterHost:   masterHost,
-		SlaveHost:    slaveHost,
-		SlaveEnabled: s.config.SlaveNode != "",
-		RootPassword: s.config.RootPassword,
-	}
-
-	// 生成清单
-	manifest, err := GenerateInitJobManifest(params)
-	if err != nil {
-		return fmt.Errorf("failed to generate init job manifest: %w", err)
-	}
-
-	// 部署Job
-	if err := s.deployer.DeployManifest(manifest, "MySQL Init Job"); err != nil {
-		return fmt.Errorf("failed to deploy init job: %w", err)
-	}
-
-	// 等待Job完成
-	if err := s.deployer.WaitForJobComplete(
-		InitJobName, time.Duration(InitTimeout)*time.Second); err != nil {
-		return fmt.Errorf("init job failed: %w", err)
-	}
-
-	logger.Log.Info("✓ Database initialization completed")
+	logger.Log.Info("  - ✓ MySQL cluster upgraded successfully")
 	return nil
 }
 
-// prepareDataDirectories 准备数据目录
-func (s *Service) prepareDataDirectories() error {
-	logger.Log.Info("Preparing MySQL data directories...")
+// Uninstall 卸载MySQL
+func (s *Service) Uninstall() error {
+	logger.Log.Info("Uninstalling MySQL cluster...")
 
-	// 获取Master节点主机配置
-	masterHost := getHostByName(s.cluster, s.config.MasterNode)
-	if masterHost == nil {
-		return fmt.Errorf("master node %s not found in cluster configuration", s.config.MasterNode)
+	if s.useRbdDB {
+		logger.Log.Info("  - Using rbd-db, no uninstall needed")
+		return nil
 	}
 
-	// 创建Master数据目录
-	masterPath := fmt.Sprintf("%s/master", s.config.DataPath)
-	if err := s.createDataDirectory(masterHost, masterPath); err != nil {
-		return fmt.Errorf("failed to create master data directory: %w", err)
+	// 执行Helm卸载
+	if err := s.helmClient.Uninstall(DefaultReleaseName); err != nil {
+		return fmt.Errorf("failed to uninstall MySQL: %w", err)
 	}
 
-	// 如果有Slave节点,创建Slave数据目录
-	if s.config.SlaveNode != "" {
-		slaveHost := getHostByName(s.cluster, s.config.SlaveNode)
-		if slaveHost == nil {
-			return fmt.Errorf("slave node %s not found in cluster configuration", s.config.SlaveNode)
-		}
-
-		slavePath := fmt.Sprintf("%s/slave", s.config.DataPath)
-		if err := s.createDataDirectory(slaveHost, slavePath); err != nil {
-			return fmt.Errorf("failed to create slave data directory: %w", err)
-		}
-	}
-
+	logger.Log.Info("  - ✓ MySQL cluster uninstalled successfully")
 	return nil
 }
 
-// createDataDirectory 创建数据目录
-func (s *Service) createDataDirectory(host *v1alpha1.HostConfig, path string) error {
-	conn, err := s.sshManager.Connect(host)
-	if err != nil {
-		return fmt.Errorf("failed to connect to host %s: %w", host.Address, err)
+// Verify 验证部署
+func (s *Service) Verify() error {
+	if s.useRbdDB {
+		logger.Log.Info("  - ✓ Using rbd-db")
+		return nil
 	}
 
-	// 创建目录并设置权限(1001:1001是bitnami mysql用户)
-	cmd := fmt.Sprintf("rm -rf %s && mkdir -p %s && chown -R 1001:1001 %s && chmod -R 755 %s",
-		path, path, path, path)
-
-	_, stderr, err := conn.RunCommand(cmd)
-	if err != nil {
-		return fmt.Errorf("failed to create directory on %s: %v (stderr: %s)",
-			host.Address, err, stderr)
-	}
-
-	logger.Log.Infof("✓ Data directory created on %s: %s", host.Address, path)
-	return nil
-}
-
-// checkExisting 检查是否已存在部署
-func (s *Service) checkExisting() (bool, error) {
-	status, err := s.statusChecker.GetDeploymentStatus()
-	if err != nil {
-		return false, err
-	}
-
-	return status.Master.Deployed, nil
-}
-
-// VerifyDeployment 验证部署
-func (s *Service) VerifyDeployment() error {
-	logger.Log.Info("Verifying MySQL deployment...")
-
-	// 获取部署状态
-	status, err := s.statusChecker.GetDeploymentStatus()
+	status, err := s.helmClient.GetReleaseStatus(DefaultReleaseName)
 	if err != nil {
 		return fmt.Errorf("failed to get deployment status: %w", err)
 	}
 
-	// 打印状态
-	PrintStatus(status)
+	logger.Log.Info("  - MySQL Status:")
+	logger.Log.Infof("    Namespace: %s", status.Namespace)
+	logger.Log.Infof("    Release: %s", status.ReleaseName)
+	logger.Log.Infof("    Status: %s", status.Status)
+	logger.Log.Infof("    Chart Version: %s", status.ChartVersion)
 
-	// 执行健康检查
-	if err := s.statusChecker.CheckHealth(); err != nil {
-		return fmt.Errorf("health check failed: %w", err)
-	}
-
-	logger.Log.Info("✓ MySQL deployment verified successfully")
 	return nil
 }
 
 // GetStatus 获取状态
 func (s *Service) GetStatus() (*DeploymentStatus, error) {
-	return s.statusChecker.GetDeploymentStatus()
-}
-
-// CheckHealth 健康检查
-func (s *Service) CheckHealth() error {
-	return s.statusChecker.CheckHealth()
-}
-
-// Helper functions
-
-// initKubeClient 初始化Kubernetes客户端
-func initKubeClient() (kubernetes.Interface, error) {
-	kubeconfigPath := "./kubeconfig"
-
-	// 检查kubeconfig文件是否存在
-	if _, err := os.Stat(kubeconfigPath); err != nil {
-		return nil, fmt.Errorf("kubeconfig not found at %s: %w", kubeconfigPath, err)
+	if s.useRbdDB {
+		return &DeploymentStatus{
+			Namespace:   DefaultNamespace,
+			ReleaseName: "rbd-db",
+			Status:      "using built-in database",
+			Message:     fmt.Sprintf("Endpoint: %s:%d", RbdDBService, RbdDBPort),
+		}, nil
 	}
 
-	// 创建配置
-	config, err := clientcmd.BuildConfigFromFlags("", kubeconfigPath)
-	if err != nil {
-		return nil, fmt.Errorf("failed to build kubeconfig: %w", err)
-	}
-
-	// 创建客户端
-	clientset, err := kubernetes.NewForConfig(config)
-	if err != nil {
-		return nil, fmt.Errorf("failed to create kubernetes client: %w", err)
-	}
-
-	return clientset, nil
+	return s.helmClient.GetReleaseStatus(DefaultReleaseName)
 }
 
-// convertClusterToMySQLConfig 转换集群配置为MySQL配置
-func convertClusterToMySQLConfig(cluster *v1alpha1.Cluster) *MySQLConfig {
-	config := NewDefaultMySQLConfig()
+// GetDatabaseEndpoint 获取数据库连接端点
+func (s *Service) GetDatabaseEndpoint() string {
+	if s.useRbdDB {
+		return fmt.Sprintf("%s:%d", RbdDBService, RbdDBPort)
+	}
 
-	// 从集群配置中提取MySQL相关配置
-	if cluster.Database.MySQL.Enabled {
-		config.Enabled = true
-		if cluster.Database.MySQL.MasterPassword != "" {
-			config.RootPassword = cluster.Database.MySQL.MasterPassword
+	// 外部MySQL集群: mysql-primary.rbd-system.svc.cluster.local:3306
+	return fmt.Sprintf("%s-primary.%s.svc.cluster.local:3306", DefaultReleaseName, DefaultNamespace)
+}
+
+// GetDatabaseConnectionInfo 获取数据库连接信息(用于Rainbond配置)
+func (s *Service) GetDatabaseConnectionInfo() (host string, port int, password string, useExternal bool) {
+	if s.useRbdDB {
+		// 使用rbd-db(Rainbond内置数据库)
+		return "", 0, "", false
+	}
+
+	// 使用外部MySQL集群
+	host = fmt.Sprintf("%s-primary.%s.svc.cluster.local", DefaultReleaseName, DefaultNamespace)
+	port = 3306
+	password = s.config.MasterPassword
+	useExternal = true
+	return
+}
+
+// ConvertClusterToMySQLConfig 转换集群配置为MySQL配置
+func ConvertClusterToMySQLConfig(cluster *v1alpha1.Cluster) *MySQLConfig {
+	config := &MySQLConfig{
+		Enabled:             cluster.Database.MySQL.Enabled,
+		MasterPassword:      cluster.Database.MySQL.MasterPassword,
+		ReplicationPassword: cluster.Database.MySQL.ReplicationPassword,
+		ReplicaCount:        DefaultReplicaCount, // 默认1个secondary节点
+	}
+
+	// 允许用户自定义replicaCount
+	if cluster.Database.MySQL.ReplicaCount > 0 {
+		config.ReplicaCount = cluster.Database.MySQL.ReplicaCount
+	}
+
+	// 自动配置持久化
+	// 如果MySQL启用,则自动启用持久化
+	if config.Enabled {
+		config.Persistence.Enabled = true
+
+		// 根据NFS配置自动选择StorageClass
+		if cluster.Storage.NFS.Enabled {
+			config.Persistence.StorageClass = "nfs-storage"
+		} else {
+			config.Persistence.StorageClass = "local-path"
 		}
-		if cluster.Database.MySQL.ReplicationPassword != "" {
-			config.ReplPassword = cluster.Database.MySQL.ReplicationPassword
+
+		// 默认存储大小
+		config.Persistence.Size = "5Gi"
+
+		// 允许用户覆盖persistence配置(如果有明确设置)
+		if cluster.Database.MySQL.Persistence.StorageClass != "" {
+			config.Persistence.StorageClass = cluster.Database.MySQL.Persistence.StorageClass
 		}
+		if cluster.Database.MySQL.Persistence.Size != "" {
+			config.Persistence.Size = cluster.Database.MySQL.Persistence.Size
+		}
+		// 用户可以显式禁用persistence
+		if cluster.Database.MySQL.Persistence.Enabled == false {
+			config.Persistence.Enabled = false
+		}
+	} else {
+		// MySQL未启用,不配置持久化
+		config.Persistence.Enabled = false
 	}
 
-	// TODO: MySQL node selection - to be implemented
-	// Currently, MySQL master and slave nodes should be specified via configuration
-	// or use the first master node for single-node MySQL deployment
+	// 设置默认密码
+	if config.MasterPassword == "" {
+		config.MasterPassword = DefaultRootPassword
+	}
+	if config.ReplicationPassword == "" {
+		config.ReplicationPassword = DefaultReplicationPassword
+	}
 
 	return config
 }
 
-// getHostByName 根据名称查找主机
-func getHostByName(cluster *v1alpha1.Cluster, name string) *v1alpha1.HostConfig {
-	for i := range cluster.Hosts {
-		if cluster.Hosts[i].Name == name {
-			return &cluster.Hosts[i]
-		}
-	}
-	return nil
-}
+// isSingleNodeCluster 判断是否为单节点集群
+func isSingleNodeCluster(cluster *v1alpha1.Cluster) bool {
+	// 统计总节点数 (master + worker)
+	totalNodes := len(cluster.RoleGroups.Master) + len(cluster.RoleGroups.Worker)
 
+	// 单节点集群使用rbd-db
+	return totalNodes == 1
+}

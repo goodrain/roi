@@ -148,6 +148,7 @@ type MySQLConfig struct {
 	Enabled             bool                `yaml:"enabled"`
 	MasterPassword      string              `yaml:"masterPassword,omitempty"`      // MySQL root password
 	ReplicationPassword string              `yaml:"replicationPassword,omitempty"` // Replication password
+	ReplicaCount        int                 `yaml:"replicaCount,omitempty"`        // Number of secondary replicas (default: 1)
 	Persistence         MySQLPersistence    `yaml:"persistence,omitempty"`
 }
 

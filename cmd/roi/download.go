@@ -100,6 +100,9 @@ func runDownload(outputDir string, components []string, concurrent int, dryRun, 
 	cluster.Storage.NFS.StorageClass.Enabled = true
 	cluster.Storage.LVM.Enabled = true
 
+	// Enable MySQL by default (download MySQL chart)
+	cluster.Database.MySQL.Enabled = true
+
 	logger.Log.Infof("RKE2 Version: %s", cluster.Kubernetes.Version)
 	logger.Log.Infof("Rainbond Version: %s", cluster.Rainbond.Version)
 	if arch != "" {

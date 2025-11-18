@@ -31,11 +31,11 @@ ROI v2.0 Features:
   - Step-by-step progress tracking
 
 Quick Start:
-  # Single-node installation (local machine, no config needed)
-  roi up --single
-
-  # Multi-node cluster installation (use cluster.yaml)
+  # Install cluster (auto-generates cluster.yaml for single-node if not exists)
   roi up
+
+  # Use custom configuration file
+  roi up -f production.yaml
 
 For more information:
   roi <command> --help

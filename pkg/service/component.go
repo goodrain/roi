@@ -406,13 +406,13 @@ func (s *ComponentServiceImpl) InstallMySQL() error {
 	}
 
 	// Create MySQL service using new modular implementation
-	mysqlService, err := mysql.NewService(cluster, s.clusterScope.SSHManager)
+	mysqlService, err := mysql.NewService(cluster)
 	if err != nil {
 		return fmt.Errorf("failed to create MySQL service: %w", err)
 	}
 
 	// Install MySQL cluster
-	if err := mysqlService.InstallCluster(); err != nil {
+	if err := mysqlService.Install(); err != nil {
 		return fmt.Errorf("MySQL installation failed: %w", err)
 	}
 

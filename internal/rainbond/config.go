@@ -50,12 +50,27 @@ func convertDatabaseConfig(cluster *v1alpha1.Cluster) DatabaseConfig {
 
 	if dbConfig.External {
 		// 如果启用了外部MySQL,获取连接信息
-		// 默认使用集群内的MySQL服务
-		dbConfig.Host = "mysql-master.rbd-system.svc.cluster.local"
+		// 使用新的MySQL模块实现:
+		// - 多节点集群: mysql-primary.rbd-system.svc.cluster.local
+		// - 单节点集群: 自动使用rbd-db(内置数据库,不需要配置externalDatabase)
+
+		// 检查是否为单节点集群
+		totalNodes := len(cluster.RoleGroups.Master) + len(cluster.RoleGroups.Worker)
+		if totalNodes == 1 {
+			// 单节点使用rbd-db,不设置external database
+			dbConfig.External = false
+			return dbConfig
+		}
+
+		// 多节点集群使用外部MySQL
+		dbConfig.Host = "mysql-primary.rbd-system.svc.cluster.local"
 		dbConfig.Port = 3306
 		dbConfig.Username = "root"
 		dbConfig.Password = cluster.Database.MySQL.MasterPassword
-		dbConfig.Database = "region"
+
+		// console和region数据库已通过initdbScripts自动创建
+		// Rainbond会根据需要连接到这两个数据库
+		dbConfig.Database = "console"
 	}
 
 	return dbConfig
@@ -114,18 +129,6 @@ func GenerateHelmValuesFromChart(chartObj *chart.Chart, config *InstallConfig, c
 	// 3. 只覆盖必要的自定义配置
 	// 注意：不要覆盖 imageRegistry、imageNamespace、persistence、gateway 等
 	// 这些应该使用 chart 的默认值
-
-	// 数据库配置（仅在外部数据库启用时）
-	if config.Database.External {
-		values["externalDatabase"] = map[string]interface{}{
-			"enabled":  true,
-			"host":     config.Database.Host,
-			"port":     config.Database.Port,
-			"username": config.Database.Username,
-			"password": config.Database.Password,
-			"database": config.Database.Database,
-		}
-	}
 
 	// 高可用配置
 	if config.EnableHA {
@@ -263,6 +266,42 @@ func generateClusterConfig(cluster *v1alpha1.Cluster) map[string]interface{} {
 
 	// 安装版本（Rainbond版本）
 	config["installVersion"] = cluster.Rainbond.Version
+
+	// 数据库配置
+	// 检查是否为单节点集群
+	totalNodes := len(cluster.RoleGroups.Master) + len(cluster.RoleGroups.Worker)
+	isSingleNode := totalNodes == 1
+
+	if cluster.Database.MySQL.Enabled && !isSingleNode {
+		// 多节点集群且启用MySQL时，配置外部数据库
+		mysqlHost := "mysql-primary.rbd-system.svc.cluster.local"
+		mysqlPort := 3306
+		mysqlUser := "root"
+		mysqlPassword := cluster.Database.MySQL.MasterPassword
+
+		// Region数据库配置
+		config["regionDatabase"] = map[string]interface{}{
+			"enable":   true,
+			"host":     mysqlHost,
+			"port":     mysqlPort,
+			"username": mysqlUser,
+			"password": mysqlPassword,
+			"name":     "region",
+		}
+
+		// UI数据库配置 (console库)
+		config["uiDatabase"] = map[string]interface{}{
+			"enable":   true,
+			"host":     mysqlHost,
+			"port":     mysqlPort,
+			"username": mysqlUser,
+			"password": mysqlPassword,
+			"name":     "console",
+		}
+	} else {
+		// 单节点或未启用MySQL时，使用rbd-db内置数据库
+		// 不设置regionDatabase和uiDatabase，使用chart默认值（enable: false）
+	}
 
 	return config
 }

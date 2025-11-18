@@ -3,91 +3,80 @@ package mysql
 // MySQL部署常量
 const (
 	// 默认配置
-	DefaultRootPassword = "Root123456"
-	DefaultReplUser     = "repl_user"
-	DefaultReplPassword = "repl_password"
-	DefaultDataPath     = "/opt/rainbond/mysql"
-	DefaultNamespace    = "rbd-system"
+	DefaultRootPassword        = "Root123456"
+	DefaultReplicationPassword = "ReplPassword123!"
+	DefaultNamespace           = "rbd-system"
+	DefaultReleaseName         = "mysql"
+	DefaultChartVersion        = "14.0.3"
+	DefaultReplicaCount        = 1
 
-	// 组件名称
-	MasterServiceName   = "mysql-master"
-	SlaveServiceName    = "mysql-slave"
-	MasterStatefulSet   = "mysql-master"
-	SlaveStatefulSet    = "mysql-slave"
-	InitJobName         = "mysql-init-databases"
+	// Helm chart 信息
+	ChartName = "mysql"
 
-	// 镜像
-	MySQLImage = "registry.cn-hangzhou.aliyuncs.com/goodrain/mysql:8.0.34-bitnami"
+	// 超时时间
+	DeploymentTimeout = 10 // 10分钟
 
-	// 端口
-	MySQLPort = 3306
-
-	// 超时时间(秒)
-	DeploymentTimeout = 600 // 10分钟
-	InitTimeout       = 300 // 5分钟
+	// rbd-db service (Rainbond内置数据库)
+	RbdDBService = "rbd-db"
+	RbdDBPort    = 3306
 )
 
 // MySQLConfig MySQL集群配置
 type MySQLConfig struct {
 	// 基础配置
+	Enabled             bool `yaml:"enabled"`
+	MasterPassword      string `yaml:"masterPassword"`      // root密码
+	ReplicationPassword string `yaml:"replicationPassword"` // 主从复制密码
+	ReplicaCount        int    `yaml:"replicaCount"`        // 副本数量(secondary节点数)
+
+	// 持久化配置
+	Persistence PersistenceConfig `yaml:"persistence"`
+}
+
+// PersistenceConfig 持久化配置
+type PersistenceConfig struct {
 	Enabled      bool   `yaml:"enabled"`
-	RootPassword string `yaml:"rootPassword"`
-	ReplUser     string `yaml:"replUser"`
-	ReplPassword string `yaml:"replPassword"`
-	DataPath     string `yaml:"dataPath"`
-	Namespace    string `yaml:"namespace"`
-
-	// 节点配置
-	MasterNode string `yaml:"masterNode"` // Master节点名称
-	SlaveNode  string `yaml:"slaveNode"`  // Slave节点名称(可选)
-
-	// 资源配置
-	Resources ResourceRequirements `yaml:"resources,omitempty"`
+	StorageClass string `yaml:"storageClass"`
+	Size         string `yaml:"size"`
 }
 
-// ResourceRequirements 资源需求
-type ResourceRequirements struct {
-	Requests ResourceList `yaml:"requests,omitempty"`
-	Limits   ResourceList `yaml:"limits,omitempty"`
+// HelmValues Bitnami MySQL Helm Chart values
+type HelmValues struct {
+	Architecture string          `yaml:"architecture"`
+	Auth         AuthConfig      `yaml:"auth"`
+	Primary      ComponentConfig `yaml:"primary"`
+	Secondary    SecondaryConfig `yaml:"secondary"`
 }
 
-// ResourceList 资源列表
-type ResourceList struct {
-	CPU    string `yaml:"cpu,omitempty"`
-	Memory string `yaml:"memory,omitempty"`
+// AuthConfig 认证配置
+type AuthConfig struct {
+	RootPassword        string `yaml:"rootPassword"`
+	ReplicationPassword string `yaml:"replicationPassword"`
+}
+
+// ComponentConfig Primary组件配置
+type ComponentConfig struct {
+	Persistence PersistenceValues `yaml:"persistence"`
+}
+
+// SecondaryConfig Secondary组件配置
+type SecondaryConfig struct {
+	ReplicaCount int               `yaml:"replicaCount"`
+	Persistence  PersistenceValues `yaml:"persistence"`
+}
+
+// PersistenceValues 持久化Values
+type PersistenceValues struct {
+	Enabled      bool   `yaml:"enabled"`
+	StorageClass string `yaml:"storageClass,omitempty"`
+	Size         string `yaml:"size,omitempty"`
 }
 
 // DeploymentStatus MySQL部署状态
 type DeploymentStatus struct {
-	Namespace string
-	Master    ComponentStatus
-	Slave     ComponentStatus
-	Databases []DatabaseInfo
-	Message   string
-}
-
-// ComponentStatus 组件状态
-type ComponentStatus struct {
-	Deployed bool
-	Ready    bool
-	PodName  string
-	NodeName string
-	Phase    string
-	Message  string
-}
-
-// DatabaseInfo 数据库信息
-type DatabaseInfo struct {
-	Name      string
-	Charset   string
-	Collation string
-	Tables    int
-}
-
-// DeploymentOptions 部署选项
-type DeploymentOptions struct {
-	SkipMaster bool // 跳过Master部署
-	SkipSlave  bool // 跳过Slave部署
-	SkipInit   bool // 跳过数据库初始化
-	Force      bool // 强制重新部署
+	Namespace    string
+	ReleaseName  string
+	ChartVersion string
+	Status       string
+	Message      string
 }

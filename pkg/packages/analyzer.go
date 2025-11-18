@@ -64,7 +64,13 @@ func (a *Analyzer) Analyze() (*PackageManifest, error) {
 		manifest.AddPackages(lvmPkgs)
 	}
 
-	// 4. Rainbond 包（必需）
+	// 4. MySQL 包（如果启用）
+	if a.cluster.Database.MySQL.Enabled {
+		mysqlPkgs := GetMySQLPackages("")
+		manifest.AddPackages(mysqlPkgs)
+	}
+
+	// 5. Rainbond 包（必需）
 	rainbondPkgs := GetRainbondPackages(a.cluster.Rainbond.Version)
 	manifest.AddPackages(rainbondPkgs)
 
@@ -109,6 +115,12 @@ func (a *Analyzer) AnalyzeComponents(components []string) (*PackageManifest, err
 			lvmPkgs := GetLVMPackages()
 			manifest.AddPackages(lvmPkgs)
 		}
+	}
+
+	// MySQL
+	if componentMap["mysql"] && a.cluster.Database.MySQL.Enabled {
+		mysqlPkgs := GetMySQLPackages("")
+		manifest.AddPackages(mysqlPkgs)
 	}
 
 	// Rainbond
