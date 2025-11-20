@@ -50,6 +50,14 @@ Configuration File:
     roi up                    # Use/generate default cluster.yaml
     roi up -f production.yaml # Use custom config file
 
+Production Environment Checks:
+  By default, production environment checks (hardware, disk I/O, network) are
+  automatically run before installation to ensure the environment meets requirements.
+
+  Examples:
+    roi up                              # Run with production checks (default)
+    roi up --skip-production-check      # Skip production checks (for testing)
+
 Phase Execution:
   Execute specific installation phases independently.
 
@@ -60,7 +68,7 @@ Phase Execution:
     roi up --rainbond         # Only install Rainbond
 
   Available phases:
-    --check      : Environment validation
+    --check      : Environment validation (includes production checks)
     --optimize   : System optimization
     --rke2       : RKE2 Kubernetes installation
     --mysql      : MySQL cluster installation
@@ -271,6 +279,15 @@ func loadClusterConfig() (*v1alpha1.Cluster, install.InstallMode, error) {
 	}
 
 	fmt.Printf("✓ Configuration loaded\n")
+
+	// Validate configuration
+	fmt.Print("🔍 Validating configuration... ")
+	if err := cluster.Validate(); err != nil {
+		fmt.Println("✗ FAILED")
+		return nil, "", fmt.Errorf("configuration validation failed: %w", err)
+	}
+	fmt.Println("✓")
+
 	fmt.Printf("  Hosts: %d\n\n", len(cluster.Hosts))
 
 	// Determine mode

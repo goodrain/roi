@@ -2,6 +2,7 @@ package service
 
 import (
 	"fmt"
+	"strings"
 
 	"github.com/rainbond/rainbond-offline-installer/internal/check/production"
 	"github.com/rainbond/rainbond-offline-installer/pkg/scope"
@@ -89,10 +90,15 @@ func (s *ProductionCheckServiceImpl) RunProductionChecks() error {
 
 	// Check if all checks passed
 	if !report.OverallPass {
+		// Build specific error message
+		errorSummary := s.buildErrorSummary(report)
 		if s.clusterScope.Options.SkipProductionCheck {
 			fmt.Println("\n    ⚠️  Production checks failed but continuing due to --skip-production-check")
+			fmt.Println(errorSummary)
 		} else {
-			return fmt.Errorf("production environment checks failed, use --skip-production-check to bypass")
+			fmt.Println("\n    ✗ Production checks FAILED - environment does not meet requirements")
+			fmt.Println(errorSummary)
+			return fmt.Errorf("production environment requirements not met (see details above). Use --skip-production-check to bypass")
 		}
 	} else {
 		fmt.Println("\n    ✓ All production checks passed")
@@ -167,6 +173,78 @@ func (s *ProductionCheckServiceImpl) displayReport(report *production.Production
 	}
 
 	fmt.Printf("\n    Duration: %v\n", report.Duration)
+}
+
+// buildErrorSummary builds a concise summary of what failed
+func (s *ProductionCheckServiceImpl) buildErrorSummary(report *production.ProductionCheckReport) string {
+	var summary []string
+	summary = append(summary, "\n    Failed checks summary:")
+
+	// Count failures by type
+	hardwareFailures := 0
+	diskIOFailures := 0
+	networkFailures := 0
+
+	for _, result := range report.HardwareResults {
+		if !result.Pass {
+			hardwareFailures++
+		}
+	}
+
+	for _, result := range report.DiskIOResults {
+		if !result.Pass {
+			diskIOFailures++
+		}
+	}
+
+	for _, result := range report.NetworkResults {
+		if !result.Pass {
+			networkFailures++
+		}
+	}
+
+	// Show concise summary
+	if hardwareFailures > 0 {
+		summary = append(summary, fmt.Sprintf("    • %d node(s) failed hardware requirements", hardwareFailures))
+		// Show most common issues
+		memoryIssues := 0
+		diskIssues := 0
+		cpuIssues := 0
+		for _, result := range report.HardwareResults {
+			if !result.Pass {
+				for _, err := range result.Errors {
+					if strings.Contains(err, "memory") {
+						memoryIssues++
+					}
+					if strings.Contains(err, "disk") {
+						diskIssues++
+					}
+					if strings.Contains(err, "CPU") {
+						cpuIssues++
+					}
+				}
+			}
+		}
+		if memoryIssues > 0 {
+			summary = append(summary, fmt.Sprintf("      - Insufficient memory on %d node(s)", memoryIssues))
+		}
+		if diskIssues > 0 {
+			summary = append(summary, fmt.Sprintf("      - Insufficient disk space on %d node(s)", diskIssues))
+		}
+		if cpuIssues > 0 {
+			summary = append(summary, fmt.Sprintf("      - Insufficient CPU on %d node(s)", cpuIssues))
+		}
+	}
+
+	if diskIOFailures > 0 {
+		summary = append(summary, fmt.Sprintf("    • %d disk(s) failed I/O performance test", diskIOFailures))
+	}
+
+	if networkFailures > 0 {
+		summary = append(summary, fmt.Sprintf("    • %d network path(s) failed quality test", networkFailures))
+	}
+
+	return strings.Join(summary, "\n")
 }
 
 // sshExecutorAdapter adapts scope.SSHConnection to production.SSHExecutor interface

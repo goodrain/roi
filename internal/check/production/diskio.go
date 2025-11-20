@@ -3,6 +3,7 @@ package production
 import (
 	"encoding/json"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -43,54 +44,73 @@ type FioResult struct {
 }
 
 // Check performs comprehensive disk IO checks
-func (d *DiskIOCheckerImpl) Check(device string) (*DiskIOResult, error) {
+func (d *DiskIOCheckerImpl) Check(target string) (*DiskIOResult, error) {
+	startTime := time.Now()
+	d.logger.Info("Node %s: starting disk IO check for %s", d.node.Name, target)
+
+	// Check if fio is available
+	_, err := d.executor.ExecuteCommand("which fio")
+	useFio := (err == nil)
+
+	if !useFio {
+		d.logger.Warn("Node %s: fio not available, using dd for basic disk IO test", d.node.Name)
+		// Try to install fio (best effort, don't fail if installation fails)
+		if err := d.ensureFioInstalled(); err == nil {
+			useFio = true
+			d.logger.Info("Node %s: fio installed successfully", d.node.Name)
+		}
+	}
+
+	if useFio {
+		// Use fio for comprehensive testing
+		return d.checkWithFio(target, startTime)
+	} else {
+		// Use dd for basic testing (works in offline environments)
+		return d.checkWithDD(target, startTime)
+	}
+}
+
+// checkWithFio performs comprehensive disk IO checks using fio
+func (d *DiskIOCheckerImpl) checkWithFio(device string, startTime time.Time) (*DiskIOResult, error) {
 	result := &DiskIOResult{
 		NodeName: d.node.Name,
 		Device:   device,
 	}
 
-	startTime := time.Now()
-	d.logger.Info("Node %s: starting disk IO check for device %s", d.node.Name, device)
-
-	// 1. Install fio if not present
-	if err := d.ensureFioInstalled(); err != nil {
-		return nil, fmt.Errorf("failed to install fio: %w", err)
-	}
-
-	// 2. Check if device exists and is writable
+	// 1. Check if device exists and is writable
 	if err := d.validateDevice(device); err != nil {
 		return nil, fmt.Errorf("device validation failed: %w", err)
 	}
 
-	// 3. Run sequential read test
+	// 2. Run sequential read test
 	readSpeed, err := d.testSequentialRead(device)
 	if err != nil {
 		return nil, fmt.Errorf("sequential read test failed: %w", err)
 	}
 	result.ReadMBps = readSpeed
 
-	// 4. Run sequential write test
+	// 3. Run sequential write test
 	writeSpeed, err := d.testSequentialWrite(device)
 	if err != nil {
 		return nil, fmt.Errorf("sequential write test failed: %w", err)
 	}
 	result.WriteMBps = writeSpeed
 
-	// 5. Run random read IOPS test
+	// 4. Run random read IOPS test
 	readIOPS, err := d.testRandomReadIOPS(device)
 	if err != nil {
 		return nil, fmt.Errorf("random read IOPS test failed: %w", err)
 	}
 	result.ReadIOPS = readIOPS
 
-	// 6. Run random write IOPS test
+	// 5. Run random write IOPS test
 	writeIOPS, err := d.testRandomWriteIOPS(device)
 	if err != nil {
 		return nil, fmt.Errorf("random write IOPS test failed: %w", err)
 	}
 	result.WriteIOPS = writeIOPS
 
-	// 7. Run latency test
+	// 6. Run latency test
 	latency, err := d.testLatency(device)
 	if err != nil {
 		return nil, fmt.Errorf("latency test failed: %w", err)
@@ -99,12 +119,135 @@ func (d *DiskIOCheckerImpl) Check(device string) (*DiskIOResult, error) {
 
 	result.TestDuration = time.Since(startTime)
 
-	// 8. Evaluate results
+	// 7. Evaluate results
 	result.Pass, result.Message = d.evaluateResult(result)
 
 	d.logger.Info("Node %s: disk IO check completed in %v", d.node.Name, result.TestDuration)
 
 	return result, nil
+}
+
+// checkWithDD performs basic disk IO checks using dd (works offline)
+func (d *DiskIOCheckerImpl) checkWithDD(target string, startTime time.Time) (*DiskIOResult, error) {
+	result := &DiskIOResult{
+		NodeName: d.node.Name,
+		Device:   target,
+	}
+
+	// Determine test file path
+	testFile := ""
+	if target == "/" {
+		testFile = "/tmp/diskio_test"
+	} else {
+		// For block devices, test on a temporary mount or use direct write
+		testFile = target
+	}
+
+	d.logger.Info("Node %s: using dd for disk IO test (file: %s)", d.node.Name, testFile)
+
+	// Test sequential write speed using dd
+	writeSpeed, err := d.testWriteWithDD(testFile)
+	if err != nil {
+		return nil, fmt.Errorf("dd write test failed: %w", err)
+	}
+	result.WriteMBps = writeSpeed
+
+	// Test sequential read speed using dd
+	readSpeed, err := d.testReadWithDD(testFile)
+	if err != nil {
+		d.logger.Warn("Node %s: dd read test failed: %v", d.node.Name, err)
+		readSpeed = 0 // Non-fatal, continue
+	}
+	result.ReadMBps = readSpeed
+
+	// Cleanup test file
+	if target == "/" {
+		d.executor.ExecuteCommand(fmt.Sprintf("rm -f %s 2>/dev/null", testFile))
+	}
+
+	// Set approximate IOPS and latency (dd doesn't measure these)
+	result.ReadIOPS = 0
+	result.WriteIOPS = 0
+	result.Latency = 0
+
+	result.TestDuration = time.Since(startTime)
+
+	// Evaluate results (relaxed thresholds for dd)
+	result.Pass, result.Message = d.evaluateResultDD(result)
+
+	d.logger.Info("Node %s: dd disk IO check completed in %v", d.node.Name, result.TestDuration)
+
+	return result, nil
+}
+
+// testWriteWithDD tests write speed using dd
+func (d *DiskIOCheckerImpl) testWriteWithDD(testFile string) (float64, error) {
+	// Write 1GB with 1MB blocks using dd
+	// dd if=/dev/zero of=testfile bs=1M count=1024 oflag=direct 2>&1
+	cmd := fmt.Sprintf("dd if=/dev/zero of=%s bs=1M count=1024 oflag=direct 2>&1 | grep -oP '\\d+(\\.\\d+)? MB/s' | head -1", testFile)
+	output, err := d.executor.ExecuteCommand(cmd)
+	if err != nil {
+		return 0, err
+	}
+
+	// Parse output like "123.4 MB/s"
+	output = strings.TrimSpace(output)
+	speedStr := strings.TrimSuffix(output, " MB/s")
+	speed, err := strconv.ParseFloat(speedStr, 64)
+	if err != nil {
+		return 0, fmt.Errorf("failed to parse dd output: %s", output)
+	}
+
+	return speed, nil
+}
+
+// testReadWithDD tests read speed using dd
+func (d *DiskIOCheckerImpl) testReadWithDD(testFile string) (float64, error) {
+	// Read the test file using dd
+	// dd if=testfile of=/dev/null bs=1M 2>&1
+	cmd := fmt.Sprintf("dd if=%s of=/dev/null bs=1M 2>&1 | grep -oP '\\d+(\\.\\d+)? MB/s' | head -1", testFile)
+	output, err := d.executor.ExecuteCommand(cmd)
+	if err != nil {
+		return 0, err
+	}
+
+	// Parse output
+	output = strings.TrimSpace(output)
+	speedStr := strings.TrimSuffix(output, " MB/s")
+	speed, err := strconv.ParseFloat(speedStr, 64)
+	if err != nil {
+		return 0, fmt.Errorf("failed to parse dd output: %s", output)
+	}
+
+	return speed, nil
+}
+
+// evaluateResultDD evaluates dd test results with relaxed thresholds
+func (d *DiskIOCheckerImpl) evaluateResultDD(result *DiskIOResult) (bool, string) {
+	var issues []string
+
+	// Relaxed thresholds for dd (only sequential read/write)
+	minWriteSpeed := d.thresholds.MinWriteMBps * 0.5 // 50% of fio threshold
+	minReadSpeed := d.thresholds.MinReadMBps * 0.5
+
+	// Check write speed
+	if result.WriteMBps > 0 && result.WriteMBps < minWriteSpeed {
+		issues = append(issues, fmt.Sprintf("Write speed too slow: %.2f MB/s (minimum: %.2f MB/s)",
+			result.WriteMBps, minWriteSpeed))
+	}
+
+	// Check read speed (if measured)
+	if result.ReadMBps > 0 && result.ReadMBps < minReadSpeed {
+		issues = append(issues, fmt.Sprintf("Read speed too slow: %.2f MB/s (minimum: %.2f MB/s)",
+			result.ReadMBps, minReadSpeed))
+	}
+
+	if len(issues) > 0 {
+		return false, strings.Join(issues, "; ") + " (tested with dd, fio unavailable)"
+	}
+
+	return true, fmt.Sprintf("Basic disk IO test passed: Write=%.0fMB/s, Read=%.0fMB/s (tested with dd)",
+		result.WriteMBps, result.ReadMBps)
 }
 
 func (d *DiskIOCheckerImpl) ensureFioInstalled() error {

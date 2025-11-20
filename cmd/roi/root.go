@@ -5,7 +5,6 @@ import (
 
 	"github.com/rainbond/rainbond-offline-installer/cmd/add"
 	"github.com/rainbond/rainbond-offline-installer/cmd/delete"
-	"github.com/rainbond/rainbond-offline-installer/pkg/config/v1alpha1"
 	"github.com/rainbond/rainbond-offline-installer/pkg/logger"
 	"github.com/spf13/cobra"
 )
@@ -44,7 +43,6 @@ For more information:
 	// Add subcommands
 	cmd.AddCommand(NewUpCommand())
 	cmd.AddCommand(NewDownloadCommand())
-	cmd.AddCommand(NewCheckCommand())
 	cmd.AddCommand(NewVersionCommand())
 	cmd.AddCommand(add.NewAddCmd())
 	cmd.AddCommand(delete.NewDeleteCmd())
@@ -67,96 +65,6 @@ func initLogger() error {
 	}
 
 	return nil
-}
-
-// NewCheckCommand creates the 'roi check' command for environment checks
-func NewCheckCommand() *cobra.Command {
-	cmd := &cobra.Command{
-		Use:   "check",
-		Short: "Run environment and production checks",
-		Long: `Run various checks to validate the environment before installation.
-
-Available checks:
-  roi check basic        : Basic environment check (SSH, OS, packages)
-  roi check production   : Production environment check (hardware, IO, network)
-  roi check config       : Validate configuration file
-
-Example:
-  # Check configuration file
-  roi check config --config cluster.yaml
-
-  # Run production checks
-  roi check production --config cluster.yaml`,
-	}
-
-	// Add subcommands
-	cmd.AddCommand(newCheckConfigCommand())
-	cmd.AddCommand(newCheckProductionCommand())
-
-	return cmd
-}
-
-func newCheckConfigCommand() *cobra.Command {
-	var configFile string
-
-	cmd := &cobra.Command{
-		Use:   "config",
-		Short: "Validate cluster configuration file",
-		Long: `Validate a cluster configuration file for syntax and logical errors.
-
-This command checks:
-  - YAML syntax
-  - Required fields
-  - Role group consistency
-  - Component dependencies
-  - Threshold validations
-
-Example:
-  roi check config --config cluster.yaml`,
-		RunE: func(cmd *cobra.Command, args []string) error {
-			return runCheckConfig(configFile)
-		},
-	}
-
-	cmd.Flags().StringVarP(&configFile, "config", "c", "", "Configuration file to validate")
-	cmd.MarkFlagRequired("config")
-
-	return cmd
-}
-
-func newCheckProductionCommand() *cobra.Command {
-	var (
-		configFile string
-		reportDir  string
-	)
-
-	cmd := &cobra.Command{
-		Use:   "production",
-		Short: "Run production environment checks",
-		Long: `Run comprehensive production environment checks including:
-  - Hardware resources (CPU, memory, disk)
-  - Disk IO performance (sequential R/W, IOPS, latency)
-  - Network quality (latency, bandwidth, packet loss)
-
-Results are saved to JSON and TXT reports.
-
-Example:
-  roi check production --config cluster.yaml
-  roi check production --config cluster.yaml --report-dir ./reports`,
-		RunE: func(cmd *cobra.Command, args []string) error {
-			fmt.Printf("Running production checks for: %s\n", configFile)
-			fmt.Printf("Reports will be saved to: %s\n", reportDir)
-			// TODO: Implement production checks
-			fmt.Println("⚠️  Production checks will be implemented in next step")
-			return nil
-		},
-	}
-
-	cmd.Flags().StringVarP(&configFile, "config", "c", "", "Cluster configuration file")
-	cmd.Flags().StringVar(&reportDir, "report-dir", "~/.roi/reports", "Directory to save reports")
-	cmd.MarkFlagRequired("config")
-
-	return cmd
 }
 
 // NewVersionCommand creates the 'roi version' command
@@ -187,7 +95,7 @@ func printVersionBanner() {
 	fmt.Println(banner)
 	fmt.Println("✨ Features:")
 	fmt.Println("  • Dual-mode Installation (Standalone / Production Cluster)")
-	fmt.Println("  • Production Environment Check (Hardware / Disk / Network)")
+	fmt.Println("  • Automatic Production Environment Checks (Hardware / Disk I/O / Network)")
 	fmt.Println("  • Kubernetes Cluster HA Deployment")
 	fmt.Println("  • NFS Storage")
 	fmt.Println("  • MySQL Master-slave Replication Cluster")
@@ -195,87 +103,4 @@ func printVersionBanner() {
 	fmt.Println()
 	fmt.Println("📚 Documentation: https://www.rainbond.com/docs")
 	fmt.Println()
-}
-
-func runCheckConfig(configFile string) error {
-	fmt.Println("🔍 Validating Configuration")
-	fmt.Println("===========================")
-	fmt.Printf("File: %s\n\n", configFile)
-
-	// 1. Load configuration
-	fmt.Print("Loading configuration... ")
-	cluster, err := v1alpha1.LoadConfig(configFile)
-	if err != nil {
-		fmt.Println("❌ FAILED")
-		return fmt.Errorf("failed to load config: %w", err)
-	}
-	fmt.Println("✓")
-
-	// 2. Validate configuration
-	fmt.Print("Validating structure... ")
-	if err := cluster.Validate(); err != nil {
-		fmt.Println("❌ FAILED")
-		return fmt.Errorf("validation failed: %w", err)
-	}
-	fmt.Println("✓")
-
-	// 3. Apply defaults and auto-infer
-	fmt.Print("Applying defaults... ")
-	cluster.ApplyDefaults()
-	cluster.AutoInfer()
-	fmt.Println("✓")
-
-	// 4. Display summary
-	fmt.Println("\n📋 Configuration Summary:")
-	fmt.Printf("  Hosts: %d\n", len(cluster.Hosts))
-
-	mode := "Production"
-	if cluster.IsSingleNodeMode() {
-		mode = "Single-Node"
-	}
-	fmt.Printf("  Mode: %s\n", mode)
-
-	fmt.Println("\n  Role Groups:")
-	if len(cluster.RoleGroups.Etcd) > 0 {
-		fmt.Printf("    - Etcd: %v\n", cluster.RoleGroups.Etcd)
-	}
-	if len(cluster.RoleGroups.Master) > 0 {
-		fmt.Printf("    - Master: %v\n", cluster.RoleGroups.Master)
-	}
-	if len(cluster.RoleGroups.Worker) > 0 {
-		fmt.Printf("    - Worker: %v\n", cluster.RoleGroups.Worker)
-	}
-	if len(cluster.RoleGroups.RbdGateway) > 0 {
-		fmt.Printf("    - Rainbond Gateway: %v\n", cluster.RoleGroups.RbdGateway)
-	}
-	if len(cluster.RoleGroups.RbdChaos) > 0 {
-		fmt.Printf("    - Rainbond Chaos: %v\n", cluster.RoleGroups.RbdChaos)
-	}
-	if len(cluster.RoleGroups.NFSServer) > 0 {
-		fmt.Printf("    - NFS Server: %v\n", cluster.RoleGroups.NFSServer)
-	}
-	if len(cluster.RoleGroups.Registry) > 0 {
-		fmt.Printf("    - Registry: %v\n", cluster.RoleGroups.Registry)
-	}
-
-	fmt.Println("\n  Components:")
-	fmt.Printf("    - Kubernetes: %s (mirror: %s)\n", cluster.Kubernetes.Version, cluster.Kubernetes.Mirror)
-
-	if cluster.Storage.NFS.Enabled {
-		fmt.Printf("    - NFS: Enabled (server: %s)\n", cluster.GetNFSServerIP())
-	}
-
-	if cluster.Registry.Harbor.Enabled {
-		fmt.Printf("    - Harbor: Enabled (%s)\n", cluster.Registry.Harbor.Version)
-	}
-
-	if cluster.Database.MySQL.Enabled {
-		fmt.Println("    - MySQL: Enabled (external)")
-	}
-
-	fmt.Printf("    - Rainbond: %s\n", cluster.Rainbond.Version)
-
-	fmt.Println("\n✅ Configuration is valid!")
-
-	return nil
 }

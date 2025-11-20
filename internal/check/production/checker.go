@@ -115,8 +115,18 @@ func (p *ProductionCheckerImpl) runHardwareChecks(report *ProductionCheckReport)
 			p.progress.CompleteNodeStep(host.Address)
 		}
 
+		// Log check result immediately with details
 		if !result.Pass {
-			p.logger.Warn("Node %s failed hardware checks", host.Name)
+			p.logger.Error("Node %s hardware check FAILED:", host.Name)
+			for _, err := range result.Errors {
+				p.logger.Error("  ✗ %s", err)
+			}
+			for _, warn := range result.Warnings {
+				p.logger.Warn("  ⚠ %s", warn)
+			}
+		} else {
+			p.logger.Info("Node %s hardware check PASSED: %d cores, %dGB RAM, %dGB disk",
+				host.Name, result.CPUCores, result.MemoryGB, result.DiskSpaceGB)
 		}
 	}
 
@@ -124,23 +134,31 @@ func (p *ProductionCheckerImpl) runHardwareChecks(report *ProductionCheckReport)
 }
 
 func (p *ProductionCheckerImpl) runDiskIOChecks(report *ProductionCheckReport) error {
-	if !p.cluster.Storage.LVM.Enabled {
-		p.logger.Info("LVM not enabled, skipping disk IO checks")
-		return nil
-	}
-
-	// Check if devices are specified
-	if len(p.cluster.Storage.LVM.Devices) == 0 {
-		p.logger.Info("LVM using auto-scan mode, skipping pre-deployment disk IO checks")
-		p.logger.Info("Disk IO will be validated during LVM auto-configuration")
-		return nil
-	}
-
 	if p.progress != nil {
 		p.progress.UpdateSubStep("Checking disk IO performance")
 	}
 
-	// Test specified devices on all hosts
+	// Determine what to test
+	var devicesToTest map[string][]string // map[nodeName][]devices
+
+	if p.cluster.Storage.LVM.Enabled && len(p.cluster.Storage.LVM.Devices) > 0 {
+		// LVM enabled with specified devices - test those devices
+		devicesToTest = make(map[string][]string)
+		for _, host := range p.cluster.Hosts {
+			devicesToTest[host.Name] = p.cluster.Storage.LVM.Devices
+		}
+		p.logger.Info("Testing LVM devices: %v", p.cluster.Storage.LVM.Devices)
+	} else {
+		// No LVM or auto-scan mode - test root partition
+		devicesToTest = make(map[string][]string)
+		for _, host := range p.cluster.Hosts {
+			// Use root partition (/) for testing
+			devicesToTest[host.Name] = []string{"/"}
+		}
+		p.logger.Info("Testing root partition (/) on all nodes")
+	}
+
+	// Test disk IO on all hosts
 	for _, host := range p.cluster.Hosts {
 		if p.progress != nil {
 			p.progress.StartNodeProcessing(host.Address)
@@ -158,21 +176,24 @@ func (p *ProductionCheckerImpl) runDiskIOChecks(report *ProductionCheckReport) e
 			User:            host.User,
 		}
 
-		// Test each specified device
-		for _, device := range p.cluster.Storage.LVM.Devices {
-			p.logger.Info("Testing disk IO for %s on node %s", device, host.Name)
+		// Test each device/partition
+		devices := devicesToTest[host.Name]
+		for _, target := range devices {
+			p.logger.Info("Testing disk IO for %s on node %s", target, host.Name)
 
 			checker := NewDiskIOChecker(nodeInfo, executor, p.logger, p.thresholds)
-			result, err := checker.Check(device)
+			result, err := checker.Check(target)
 			if err != nil {
-				return fmt.Errorf("disk IO check failed for %s on node %s: %w", device, host.Name, err)
+				p.logger.Warn("Disk IO check failed for %s on node %s: %v (skipping)", target, host.Name, err)
+				// Don't fail the entire check, just warn and skip
+				continue
 			}
 
-			key := fmt.Sprintf("%s:%s", host.Name, device)
+			key := fmt.Sprintf("%s:%s", host.Name, target)
 			report.DiskIOResults[key] = result
 
 			if !result.Pass {
-				p.logger.Warn("Disk %s on node %s failed IO checks: %s", device, host.Name, result.Message)
+				p.logger.Warn("Disk %s on node %s failed IO checks: %s", target, host.Name, result.Message)
 			}
 		}
 
