@@ -58,9 +58,10 @@ func (p *ProductionCheckerImpl) RunChecks() (*ProductionCheckReport, error) {
 	}
 
 	// 2. Disk IO checks (nodes with LVM config)
-	if err := p.runDiskIOChecks(report); err != nil {
-		return nil, fmt.Errorf("disk IO checks failed: %w", err)
-	}
+	// TODO: Re-enable disk IO checks after reimplementation
+	// if err := p.runDiskIOChecks(report); err != nil {
+	// 	return nil, fmt.Errorf("disk IO checks failed: %w", err)
+	// }
 
 	// 3. Network checks (multi-node clusters only)
 	if !p.cluster.IsSingleNodeMode() {

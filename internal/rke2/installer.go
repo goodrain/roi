@@ -635,7 +635,12 @@ func (i *Installer) uploadServerConfig(conn Connection, isFirstServer bool, host
 	// Set node configuration
 	i.serverConfig.NodeName = hostName
 	i.serverConfig.NodeIP = internalIP
-	i.serverConfig.NodeExternalIP = externalIP
+	// Only set node-external-ip if it's different from node-ip
+	if externalIP != "" && externalIP != internalIP {
+		i.serverConfig.NodeExternalIP = externalIP
+	} else {
+		i.serverConfig.NodeExternalIP = ""
+	}
 
 	configContent, err := GenerateServerConfig(i.serverConfig)
 	if err != nil {
@@ -674,7 +679,12 @@ func (i *Installer) uploadAgentConfig(conn Connection, serverURL string, hostNam
 	// Set node configuration
 	agentConfig.NodeName = hostName
 	agentConfig.NodeIP = internalIP
-	agentConfig.NodeExternalIP = externalIP
+	// Only set node-external-ip if it's different from node-ip
+	if externalIP != "" && externalIP != internalIP {
+		agentConfig.NodeExternalIP = externalIP
+	} else {
+		agentConfig.NodeExternalIP = ""
+	}
 
 	configContent, err := GenerateAgentConfig(agentConfig)
 	if err != nil {
