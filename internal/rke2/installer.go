@@ -67,10 +67,11 @@ func (i *Installer) PrepareLocal() error {
 	// Determine architecture
 	arch := "amd64" // TODO: support arm64
 
-	// Define required artifacts
+	// Define required artifacts (including rainbond-images)
 	artifacts := []string{
 		fmt.Sprintf("rke2.linux-%s.tar.gz", arch),
 		fmt.Sprintf("rke2-images.linux-%s.tar.zst", arch),
+		fmt.Sprintf("rainbond-images-%s.tar.zst", arch),
 		"install.sh",
 	}
 
@@ -155,7 +156,7 @@ func (i *Installer) PrepareLocal() error {
 		}
 	}
 
-	logger.Log.Info("✓ All RKE2 artifacts prepared successfully")
+	logger.Log.Info("✓ All RKE2 and Rainbond artifacts prepared successfully")
 	return nil
 }
 
@@ -561,11 +562,12 @@ func (i *Installer) installRKE2UsingScript(conn Connection, installType string) 
 			return fmt.Errorf("failed to create remote artifacts directory: %w", err)
 		}
 
-		// Upload artifacts
+		// Upload artifacts (including rainbond-images)
 		arch := "amd64" // TODO: support arm64
 		artifacts := []string{
 			fmt.Sprintf("rke2.linux-%s.tar.gz", arch),
 			fmt.Sprintf("rke2-images.linux-%s.tar.zst", arch),
+			fmt.Sprintf("rainbond-images-%s.tar.zst", arch),
 			fmt.Sprintf("sha256sum-%s.txt", arch),
 			"install.sh",
 		}

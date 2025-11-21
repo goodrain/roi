@@ -8,9 +8,17 @@ import (
 )
 
 // GetRainbondPackages 获取 Rainbond 相关包
-func GetRainbondPackages(version string) []Package {
+func GetRainbondPackages(version, arch string) []Package {
 	if version == "" {
 		version = constants.DefaultRainbondVersion
+	}
+
+	// 架构映射
+	rainbondArch := arch
+	if arch == "arm64" {
+		rainbondArch = "arm64"
+	} else {
+		rainbondArch = "amd64"
 	}
 
 	// 过滤掉 v 前缀和 -release 后缀用于文件名
@@ -30,6 +38,20 @@ func GetRainbondPackages(version string) []Package {
 			},
 			LocalPath: "rainbond.tgz",
 			Size:      50 * 1024, // 约 50KB
+			Required:  true,
+		},
+
+		// Rainbond 镜像包
+		{
+			Name:      fmt.Sprintf("rainbond-images-%s.tar.zst", rainbondArch),
+			Component: "rainbond",
+			Version:   version,
+			Arch:      arch,
+			URLs: []string{
+				fmt.Sprintf("https://pkg.rainbond.com/roi/rainbond-images-%s-%s.tar.zst", version, rainbondArch),
+			},
+			LocalPath: fmt.Sprintf("rainbond-images-%s.tar.zst", rainbondArch),
+			Size:      2000 * 1024 * 1024, // 约 2GB
 			Required:  true,
 		},
 	}

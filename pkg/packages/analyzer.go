@@ -71,7 +71,7 @@ func (a *Analyzer) Analyze() (*PackageManifest, error) {
 	}
 
 	// 5. Rainbond 包（必需）
-	rainbondPkgs := GetRainbondPackages(a.cluster.Rainbond.Version)
+	rainbondPkgs := GetRainbondPackages(a.cluster.Rainbond.Version, a.arch)
 	manifest.AddPackages(rainbondPkgs)
 
 	return manifest, nil
@@ -125,7 +125,7 @@ func (a *Analyzer) AnalyzeComponents(components []string) (*PackageManifest, err
 
 	// Rainbond
 	if componentMap["rainbond"] {
-		rainbondPkgs := GetRainbondPackages(a.cluster.Rainbond.Version)
+		rainbondPkgs := GetRainbondPackages(a.cluster.Rainbond.Version, a.arch)
 		manifest.AddPackages(rainbondPkgs)
 	}
 

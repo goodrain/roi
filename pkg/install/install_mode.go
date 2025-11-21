@@ -28,6 +28,7 @@ var requiredOfflineFiles = []string{
 	"install.sh",
 	"rke2.linux-amd64.tar.gz",
 	"rke2-images.linux-amd64.tar.zst",
+	"rainbond-images-amd64.tar.zst",
 }
 
 // DetectPackageMode detects the installation package mode

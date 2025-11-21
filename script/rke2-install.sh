@@ -455,6 +455,13 @@ install_airgap_tarball() {
             cp "${IMAGE}" "${INSTALL_RKE2_AGENT_IMAGES_DIR}"
         fi
     done
+    # Search for and install rainbond images
+    for IMAGE in "${INSTALL_RKE2_ARTIFACT_PATH}"/rainbond-images-*."${SUFFIX}"*; do
+        if [ -f "${IMAGE}" ]; then
+            info "Installing rainbond airgap image from ${IMAGE}"
+            cp "${IMAGE}" "${INSTALL_RKE2_AGENT_IMAGES_DIR}"
+        fi
+    done
 }
 
 # install_dev_rpm orchestrates the installation of RKE2 unsigned development rpms
