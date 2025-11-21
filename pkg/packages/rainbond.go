@@ -48,7 +48,7 @@ func GetRainbondPackages(version, arch string) []Package {
 			Version:   version,
 			Arch:      arch,
 			URLs: []string{
-				fmt.Sprintf("https://pkg.rainbond.com/roi/rainbond-images-%s-%s.tar.zst", version, rainbondArch),
+				fmt.Sprintf("https://pkg.rainbond.com/roi/rainbond-images-%s-%s.tar.zst", cleanVersion, rainbondArch),
 			},
 			LocalPath: fmt.Sprintf("rainbond-images-%s.tar.zst", rainbondArch),
 			Size:      2000 * 1024 * 1024, // 约 2GB

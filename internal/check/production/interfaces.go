@@ -49,5 +49,4 @@ type NetworkChecker interface {
 // ProductionChecker is the main interface for production environment checks
 type ProductionChecker interface {
 	RunChecks() (*ProductionCheckReport, error)
-	SaveReport(report *ProductionCheckReport, path string) error
 }

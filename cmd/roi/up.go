@@ -497,11 +497,6 @@ func showSuccessMessage(cluster *v1alpha1.Cluster, mode install.InstallMode) {
 	fmt.Println("     kubectl get nodes")
 	fmt.Println("     kubectl get pods -n rbd-system")
 	fmt.Println()
-
-	if mode == install.ModeProduction {
-		fmt.Println("  3. Configure monitoring and backup (recommended for production)")
-		fmt.Println()
-	}
 }
 
 // confirmInstallation prompts user to confirm installation

@@ -98,17 +98,15 @@ func (s *ProductionCheckServiceImpl) RunProductionChecks() error {
 		} else {
 			fmt.Println("\n    ✗ Production checks FAILED - environment does not meet requirements")
 			fmt.Println(errorSummary)
-			return fmt.Errorf("production environment requirements not met (see details above). Use --skip-production-check to bypass")
+
+			// Ask user for confirmation
+			if err := s.confirmContinue(); err != nil {
+				return err
+			}
+			fmt.Println("\n    ⚠️  Continuing installation despite failed checks...")
 		}
 	} else {
 		fmt.Println("\n    ✓ All production checks passed")
-	}
-
-	// Save report to file
-	if err := checker.SaveReport(report, "./production-check-report.json"); err != nil {
-		fmt.Printf("    ⚠️  Failed to save report: %v\n", err)
-	} else {
-		fmt.Println("    ✓ Report saved to: ./production-check-report.json")
 	}
 
 	return nil
@@ -245,6 +243,32 @@ func (s *ProductionCheckServiceImpl) buildErrorSummary(report *production.Produc
 	}
 
 	return strings.Join(summary, "\n")
+}
+
+// confirmContinue asks user for confirmation to continue with installation
+func (s *ProductionCheckServiceImpl) confirmContinue() error {
+	fmt.Println()
+	fmt.Println("    ⚠️  Environment does not meet production requirements.")
+	fmt.Println("    Continuing may result in:")
+	fmt.Println("      • Poor system performance")
+	fmt.Println("      • Installation failures")
+	fmt.Println("      • Unstable operations")
+	fmt.Println()
+	fmt.Print("    Do you want to continue anyway? [y/N]: ")
+
+	var response string
+	fmt.Scanln(&response)
+
+	response = strings.ToLower(strings.TrimSpace(response))
+
+	if response != "y" && response != "yes" {
+		fmt.Println()
+		fmt.Println("    Installation cancelled by user")
+		fmt.Println("    Tip: Use --skip-production-check to bypass this check")
+		return fmt.Errorf("installation cancelled: production environment requirements not met")
+	}
+
+	return nil
 }
 
 // sshExecutorAdapter adapts scope.SSHConnection to production.SSHExecutor interface

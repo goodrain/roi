@@ -1,10 +1,7 @@
 package production
 
 import (
-	"encoding/json"
 	"fmt"
-	"os"
-	"path/filepath"
 	"strings"
 	"time"
 
@@ -64,11 +61,12 @@ func (p *ProductionCheckerImpl) RunChecks() (*ProductionCheckReport, error) {
 	// }
 
 	// 3. Network checks (multi-node clusters only)
-	if !p.cluster.IsSingleNodeMode() {
-		if err := p.runNetworkChecks(report); err != nil {
-			return nil, fmt.Errorf("network checks failed: %w", err)
-		}
-	}
+	// TODO: Re-enable network checks after reimplementation
+	// if !p.cluster.IsSingleNodeMode() {
+	// 	if err := p.runNetworkChecks(report); err != nil {
+	// 		return nil, fmt.Errorf("network checks failed: %w", err)
+	// 	}
+	// }
 
 	report.EndTime = time.Now()
 	report.Duration = report.EndTime.Sub(report.StartTime)
@@ -360,37 +358,4 @@ func (p *ProductionCheckerImpl) generateSummary(report *ProductionCheckReport) s
 	}
 
 	return sb.String()
-}
-
-// SaveReport saves the report to files (JSON + TXT)
-func (p *ProductionCheckerImpl) SaveReport(report *ProductionCheckReport, dirPath string) error {
-	// Create directory if not exists
-	if err := os.MkdirAll(dirPath, 0755); err != nil {
-		return fmt.Errorf("failed to create report directory: %w", err)
-	}
-
-	timestamp := report.StartTime.Format("20060102-150405")
-
-	// Save JSON report
-	jsonPath := filepath.Join(dirPath, fmt.Sprintf("production-check-%s.json", timestamp))
-	jsonData, err := json.MarshalIndent(report, "", "  ")
-	if err != nil {
-		return fmt.Errorf("failed to marshal report to JSON: %w", err)
-	}
-
-	if err := os.WriteFile(jsonPath, jsonData, 0644); err != nil {
-		return fmt.Errorf("failed to write JSON report: %w", err)
-	}
-
-	p.logger.Info("JSON report saved: %s", jsonPath)
-
-	// Save text report
-	txtPath := filepath.Join(dirPath, fmt.Sprintf("production-check-%s.txt", timestamp))
-	if err := os.WriteFile(txtPath, []byte(report.Summary), 0644); err != nil {
-		return fmt.Errorf("failed to write text report: %w", err)
-	}
-
-	p.logger.Info("Text report saved: %s", txtPath)
-
-	return nil
 }
