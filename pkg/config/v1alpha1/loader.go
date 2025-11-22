@@ -83,9 +83,6 @@ func (c *Cluster) ApplyDefaults() {
 		if c.Hosts[i].Port == 0 {
 			c.Hosts[i].Port = 22
 		}
-		if c.Hosts[i].Arch == "" {
-			c.Hosts[i].Arch = "amd64"
-		}
 		if c.Hosts[i].InternalAddress == "" {
 			c.Hosts[i].InternalAddress = c.Hosts[i].Address
 		}

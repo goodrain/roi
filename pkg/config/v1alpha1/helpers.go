@@ -264,7 +264,6 @@ func GenerateSingleNodeConfig(hostIP, user, nodeName string) *Cluster {
 				User:            user,
 				Password:        "changeme", // Default password, should be changed
 				Port:            22,
-				Arch:            "amd64",
 			},
 		},
 		RoleGroups: RoleGroups{

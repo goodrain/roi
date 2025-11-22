@@ -87,11 +87,6 @@ func (c *Cluster) validateHosts() error {
 		if host.Password == "" {
 			errs = append(errs, fmt.Sprintf("spec.hosts[%d].password is required", i))
 		}
-
-		// Check arch
-		if host.Arch != "" && host.Arch != "amd64" && host.Arch != "arm64" {
-			errs = append(errs, fmt.Sprintf("spec.hosts[%d].arch: invalid value '%s', must be 'amd64' or 'arm64'", i, host.Arch))
-		}
 	}
 
 	if len(errs) > 0 {
