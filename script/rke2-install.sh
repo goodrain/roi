@@ -456,7 +456,7 @@ install_airgap_tarball() {
         fi
     done
     # Search for and install rainbond images
-    for IMAGE in "${INSTALL_RKE2_ARTIFACT_PATH}"/rainbond-images-*."${SUFFIX}"*; do
+    for IMAGE in "${INSTALL_RKE2_ARTIFACT_PATH}"/rainbond-images-"${ARCH}"*; do
         if [ -f "${IMAGE}" ]; then
             info "Installing rainbond airgap image from ${IMAGE}"
             cp "${IMAGE}" "${INSTALL_RKE2_AGENT_IMAGES_DIR}"

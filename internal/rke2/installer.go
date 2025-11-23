@@ -77,7 +77,7 @@ func (i *Installer) PrepareLocal() error {
 
 	// Check if artifacts exist in offline-packages directory
 	offlinePackagesDir := "./offline-packages"
-	artifactsDir := fmt.Sprintf("/tmp/rke2-artifacts/%s", i.version)
+	artifactsDir := "/tmp/rke2-artifacts"
 
 	allFound := true
 	var missingFiles []string
@@ -540,8 +540,8 @@ func (i *Installer) createDirectories(conn Connection) error {
 func (i *Installer) installRKE2UsingScript(conn Connection, installType string) error {
 	logger.Log.Infof("[%s] Installing RKE2 %s using offline artifacts...", conn.GetHost(), installType)
 
-	// Local artifacts directory
-	localArtifactsDir := fmt.Sprintf("/tmp/rke2-artifacts/%s", i.version)
+	// Unified artifacts directory (no version subdirectory)
+	artifactsDir := "/tmp/rke2-artifacts"
 
 	// Check if this is a localhost installation
 	host := conn.GetHost()
@@ -551,14 +551,13 @@ func (i *Installer) installRKE2UsingScript(conn Connection, installType string) 
 	if isLocalhost {
 		// For localhost, use the local artifacts directory directly without upload
 		logger.Log.Infof("[%s] Detected localhost installation, using local artifacts directly", host)
-		artifactPath = localArtifactsDir
+		artifactPath = artifactsDir
 	} else {
 		// For remote hosts, upload artifacts via SSH
-		remoteArtifactsDir := "/tmp/rke2-artifacts"
-		artifactPath = remoteArtifactsDir
+		artifactPath = artifactsDir
 
 		// Create remote artifacts directory
-		if _, _, err := conn.RunCommand(fmt.Sprintf("mkdir -p %s", remoteArtifactsDir)); err != nil {
+		if _, _, err := conn.RunCommand(fmt.Sprintf("mkdir -p %s", artifactPath)); err != nil {
 			return fmt.Errorf("failed to create remote artifacts directory: %w", err)
 		}
 
@@ -573,17 +572,17 @@ func (i *Installer) installRKE2UsingScript(conn Connection, installType string) 
 		}
 
 		for _, artifact := range artifacts {
-			localPath := filepath.Join(localArtifactsDir, artifact)
-			remotePath := filepath.Join(remoteArtifactsDir, artifact)
+			localPath := filepath.Join(artifactsDir, artifact)
+			remotePath := filepath.Join(artifactPath, artifact)
 
-			logger.Log.Infof("[%s] Uploading %s to %s...", conn.GetHost(), artifact, remoteArtifactsDir)
+			logger.Log.Infof("[%s] Uploading %s to %s...", conn.GetHost(), artifact, artifactPath)
 			if err := conn.Upload(localPath, remotePath); err != nil {
-				return fmt.Errorf("failed to upload %s to %s: %w", artifact, remoteArtifactsDir, err)
+				return fmt.Errorf("failed to upload %s to %s: %w", artifact, artifactPath, err)
 			}
 		}
 
 		// Make install.sh executable
-		if _, _, err := conn.RunCommand(fmt.Sprintf("chmod +x %s/install.sh", remoteArtifactsDir)); err != nil {
+		if _, _, err := conn.RunCommand(fmt.Sprintf("chmod +x %s/install.sh", artifactPath)); err != nil {
 			return fmt.Errorf("failed to chmod install.sh: %w", err)
 		}
 	}
@@ -599,9 +598,23 @@ func (i *Installer) installRKE2UsingScript(conn Connection, installType string) 
 	logger.Log.Infof("[%s] Running offline installation: %s", conn.GetHost(), installCmd)
 
 	stdout, stderr, err := conn.RunCommand(installCmd)
+
+	// Show installation output in debug mode
+	if stdout != "" {
+		logger.Log.Debugf("[%s] Install stdout:\n%s", conn.GetHost(), stdout)
+	}
+	if stderr != "" {
+		logger.Log.Debugf("[%s] Install stderr:\n%s", conn.GetHost(), stderr)
+	}
+
 	if err != nil {
-		logger.Log.Debugf("[%s] Install stdout: %s", conn.GetHost(), stdout)
-		logger.Log.Debugf("[%s] Install stderr: %s", conn.GetHost(), stderr)
+		// Show output on error
+		if stdout != "" {
+			logger.Log.Errorf("[%s] Install stdout:\n%s", conn.GetHost(), stdout)
+		}
+		if stderr != "" {
+			logger.Log.Errorf("[%s] Install stderr:\n%s", conn.GetHost(), stderr)
+		}
 		return fmt.Errorf("failed to install RKE2 %s: %w", installType, err)
 	}
 

@@ -45,7 +45,15 @@ func DeleteCluster(clusterScope *scope.ClusterScope) error {
 	if err := uninstallAllNodes(clusterScope, allHosts); err != nil {
 		logger.Log.Warnf("Some nodes failed to uninstall: %v (continuing anyway)", err)
 	}
-	logger.Log.Success("Phase completed")
+	logger.Log.Success("Phase completed\n")
+
+	// Step 5: Cleanup temporary artifacts directory
+	logger.Log.Info("Cleaning up temporary artifacts")
+	logger.Log.Info(strings.Repeat("-", 50))
+	if err := cleanupArtifactsDir(clusterScope, allHosts); err != nil {
+		logger.Log.Warnf("Failed to cleanup artifacts: %v (continuing anyway)", err)
+	}
+	logger.Log.Success("Cleanup completed")
 
 	return nil
 }
@@ -139,6 +147,54 @@ func uninstallAllNodes(clusterScope *scope.ClusterScope, hosts []*v1alpha1.HostC
 
 	if len(errs) > 0 {
 		return fmt.Errorf("encountered %d errors while uninstalling", len(errs))
+	}
+
+	return nil
+}
+
+// cleanupArtifactsDir removes /tmp/rke2-artifacts directory from all nodes
+func cleanupArtifactsDir(clusterScope *scope.ClusterScope, hosts []*v1alpha1.HostConfig) error {
+	var wg sync.WaitGroup
+	errors := make(chan error, len(hosts))
+	artifactsDir := "/tmp/rke2-artifacts"
+
+	for _, host := range hosts {
+		wg.Add(1)
+		go func(h *v1alpha1.HostConfig) {
+			defer wg.Done()
+
+			logger.Log.Step("Cleaning artifacts on %s...", h.Name)
+
+			conn, err := clusterScope.SSHManager.Connect(h)
+			if err != nil {
+				logger.Log.Warnf("  Failed to connect to %s: %v", h.Name, err)
+				errors <- fmt.Errorf("failed to connect to %s: %w", h.Name, err)
+				return
+			}
+
+			// Remove artifacts directory
+			cmd := fmt.Sprintf("rm -rf %s", artifactsDir)
+			if _, _, err := conn.RunCommand(cmd); err != nil {
+				logger.Log.Warnf("  Failed to cleanup artifacts on %s: %v", h.Name, err)
+				errors <- fmt.Errorf("failed to cleanup artifacts on %s: %w", h.Name, err)
+				return
+			}
+
+			logger.Log.SubStep("✓ Cleaned artifacts on %s", h.Name)
+		}(host)
+	}
+
+	wg.Wait()
+	close(errors)
+
+	// Collect any errors
+	var errs []error
+	for err := range errors {
+		errs = append(errs, err)
+	}
+
+	if len(errs) > 0 {
+		return fmt.Errorf("encountered %d errors while cleaning artifacts", len(errs))
 	}
 
 	return nil
