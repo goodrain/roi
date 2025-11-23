@@ -2,7 +2,9 @@
   "permissions": {
     "allow": [
       "Bash(go build:*)",
-      "Bash(./roi install:*)"
+      "Bash(./roi install:*)",
+      "Bash(mkdir -p:*)",
+      "Bash(./roi delete:*)"
     ],
     "deny": [],
     "ask": []
