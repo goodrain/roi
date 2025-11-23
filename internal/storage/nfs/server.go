@@ -76,12 +76,51 @@ func (s *Service) InstallServer(conn scope.SSHConnection) error {
 	}
 	defer repoMgr.Restore()
 
-	// Install NFS packages
-	packages := []string{"nfs-kernel-server", "nfs-common", "rpcbind"}
-	if err := repoMgr.InstallPackages(packages); err != nil {
-		return fmt.Errorf("failed to install NFS packages: %w", err)
+	// Detect OS type and determine NFS packages
+	var packages []string
+	osID, _, _ := conn.RunCommand("cat /etc/os-release | grep '^ID=' | cut -d'=' -f2 | tr -d '\"'")
+
+	var isRHEL bool
+	// Check if it's RHEL-based or Debian-based
+	if osID == "centos\n" || osID == "rhel\n" || osID == "rocky\n" || osID == "almalinux\n" || osID == "fedora\n" {
+		// RHEL/CentOS/Rocky/AlmaLinux/Fedora - use nfs-utils
+		isRHEL = true
+		packages = []string{"nfs-utils", "rpcbind"}
+		logger.Log.Info("Detected RHEL-based system, using nfs-utils package")
+	} else {
+		// Debian/Ubuntu - use nfs-kernel-server and nfs-common
+		isRHEL = false
+		packages = []string{"nfs-kernel-server", "nfs-common", "rpcbind"}
+		logger.Log.Info("Detected Debian-based system, using nfs-kernel-server and nfs-common packages")
 	}
-	logger.Log.Info("✓ NFS server packages installed")
+
+	// Check if packages are already installed
+	var packagesToInstall []string
+	for _, pkg := range packages {
+		var checkCmd string
+		if isRHEL {
+			checkCmd = fmt.Sprintf("rpm -q %s >/dev/null 2>&1 && echo 'installed' || echo 'not_installed'", pkg)
+		} else {
+			checkCmd = fmt.Sprintf("dpkg -l %s 2>/dev/null | grep -q '^ii' && echo 'installed' || echo 'not_installed'", pkg)
+		}
+
+		stdout, _, _ := conn.RunCommand(checkCmd)
+		if stdout == "not_installed\n" {
+			packagesToInstall = append(packagesToInstall, pkg)
+		} else {
+			logger.Log.Infof("Package %s is already installed, skipping", pkg)
+		}
+	}
+
+	if len(packagesToInstall) == 0 {
+		logger.Log.Info("✓ All NFS server packages are already installed")
+	} else {
+		logger.Log.Infof("Installing packages: %v", packagesToInstall)
+		if err := repoMgr.InstallPackages(packagesToInstall); err != nil {
+			return fmt.Errorf("failed to install NFS packages: %w", err)
+		}
+		logger.Log.Info("✓ NFS server packages installed")
+	}
 
 	// Step 2: Start and enable rpcbind
 	logger.Log.Info("Starting rpcbind service...")
@@ -276,13 +315,50 @@ func (s *Service) InstallClient(conn scope.SSHConnection) error {
 	}
 	defer repoMgr.Restore()
 
-	// Install NFS client packages (nfs-common for Debian/Ubuntu, nfs-utils for RHEL/CentOS)
-	packages := []string{"nfs-common"}
-	if err := repoMgr.InstallPackages(packages); err != nil {
-		return fmt.Errorf("failed to install NFS client packages: %w", err)
+	// Detect OS type and determine NFS client packages
+	osID, _, _ := conn.RunCommand("cat /etc/os-release | grep '^ID=' | cut -d'=' -f2 | tr -d '\"'")
+
+	var packages []string
+	var isRHEL bool
+	if osID == "centos\n" || osID == "rhel\n" || osID == "rocky\n" || osID == "almalinux\n" || osID == "fedora\n" {
+		// RHEL/CentOS/Rocky/AlmaLinux/Fedora - use nfs-utils
+		isRHEL = true
+		packages = []string{"nfs-utils"}
+		logger.Log.Info("Detected RHEL-based system, using nfs-utils package")
+	} else {
+		// Debian/Ubuntu - use nfs-common
+		isRHEL = false
+		packages = []string{"nfs-common"}
+		logger.Log.Info("Detected Debian-based system, using nfs-common package")
 	}
 
-	logger.Log.Info("✓ NFS client packages installed")
+	// Check if packages are already installed
+	var packagesToInstall []string
+	for _, pkg := range packages {
+		var checkCmd string
+		if isRHEL {
+			checkCmd = fmt.Sprintf("rpm -q %s >/dev/null 2>&1 && echo 'installed' || echo 'not_installed'", pkg)
+		} else {
+			checkCmd = fmt.Sprintf("dpkg -l %s 2>/dev/null | grep -q '^ii' && echo 'installed' || echo 'not_installed'", pkg)
+		}
+
+		stdout, _, _ := conn.RunCommand(checkCmd)
+		if stdout == "not_installed\n" {
+			packagesToInstall = append(packagesToInstall, pkg)
+		} else {
+			logger.Log.Infof("Package %s is already installed, skipping", pkg)
+		}
+	}
+
+	if len(packagesToInstall) == 0 {
+		logger.Log.Info("✓ All NFS client packages are already installed")
+	} else {
+		logger.Log.Infof("Installing packages: %v", packagesToInstall)
+		if err := repoMgr.InstallPackages(packagesToInstall); err != nil {
+			return fmt.Errorf("failed to install NFS client packages: %w", err)
+		}
+		logger.Log.Info("✓ NFS client packages installed")
+	}
 	return nil
 }
 

@@ -13,14 +13,14 @@ import (
 // NewDownloadCommand creates the 'roi download' command
 func NewDownloadCommand() *cobra.Command {
 	var (
-		outputDir    string
-		components   []string
-		concurrent   int
-		dryRun       bool
-		autoConfirm  bool
-		rke2Version  string
-		rbdVersion   string
-		arch         string
+		outputDir   string
+		components  []string
+		concurrent  int
+		dryRun      bool
+		autoConfirm bool
+		rke2Version string
+		rbdVersion  string
+		arch        string
 	)
 
 	cmd := &cobra.Command{
@@ -203,19 +203,7 @@ func runDownload(outputDir string, components []string, concurrent int, dryRun, 
 	fmt.Println()
 	logger.Log.Info("=" + strings.Repeat("=", 50))
 	logger.Log.Info("✅ All packages downloaded successfully!")
-	logger.Log.Info("=" + strings.Repeat("=", 50))
-	fmt.Println()
 	logger.Log.Infof("📂 Packages location: %s", outputDir)
-	logger.Log.Info("")
-	logger.Log.Info("Next steps:")
-	logger.Log.Info("  1. (Optional) Package for offline transfer:")
-	logger.Log.Infof("     tar -czf offline-packages.tar.gz %s", outputDir)
-	logger.Log.Info("")
-	logger.Log.Info("  2. Create your cluster configuration:")
-	logger.Log.Info("     roi init")
-	logger.Log.Info("")
-	logger.Log.Info("  3. Install cluster (will use local packages automatically):")
-	logger.Log.Info("     roi up -c cluster.yaml")
 	fmt.Println()
 
 	return nil
