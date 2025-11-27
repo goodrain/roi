@@ -29,5 +29,5 @@ jobs:
 
       - name: build package
         run: |
-          ARCH=${{ github.event.inputs.arch }} VERSION=${{ github.event.inputs.version }} bash ./release.sh
+          TOS_ACCESS_KEY=${{ secrets.TOS_ACCESS_KEY }} TOS_SECRET_KEY=${{ secrets.TOS_SECRET_KEY }} ARCH=${{ github.event.inputs.arch }} VERSION=${{ github.event.inputs.version }} bash ./release.sh
 
