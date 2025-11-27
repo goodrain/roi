@@ -25,7 +25,7 @@ jobs:
           ref: main
       
       - name: zstd
-        run: apt-get update && apt -y install zstd
+        run: sudo apt-get update && sudo apt-get -y install zstd
 
       - name: build package
         run: |
