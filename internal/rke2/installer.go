@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/rainbond/rainbond-offline-installer/pkg/constants"
 	"github.com/rainbond/rainbond-offline-installer/pkg/logger"
 )
 
@@ -32,7 +33,7 @@ func NewInstaller(version, token string) *Installer {
 // NewInstallerWithMirror creates a new RKE2 installer with custom mirror
 func NewInstallerWithMirror(version, token, mirrorBaseURL string) *Installer {
 	if version == "" {
-		version = RKE2DefaultVersion
+		version = constants.DefaultRKE2Version
 	}
 	if token == "" {
 		token = RKE2DefaultToken

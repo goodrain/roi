@@ -45,7 +45,7 @@ func generateSingleNodeTemplate() *Cluster {
 			Worker: []string{"node1"},
 	},
 		Kubernetes: KubernetesConfig{
-			Version: "v1.30.4+rke2r1",
+			Version: constants.DefaultRKE2Version,
 			Mirror:  "cn",
 		},
 		Storage: StorageConfig{
@@ -99,7 +99,7 @@ func generateThreeNodesTemplate() *Cluster {
 			RbdChaos:   []string{"node3"},
 		},
 		Kubernetes: KubernetesConfig{
-			Version: "v1.30.4+rke2r1",
+			Version: constants.DefaultRKE2Version,
 			Mirror:  "cn",
 		},
 		Storage: StorageConfig{
@@ -220,7 +220,7 @@ func generateProductionTemplate() *Cluster {
 			Registry:   []string{"master1"},
 		},
 		Kubernetes: KubernetesConfig{
-			Version: "v1.30.4+rke2r1",
+			Version: constants.DefaultRKE2Version,
 			Mirror:  "cn",
 		},
 		Storage: StorageConfig{

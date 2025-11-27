@@ -43,20 +43,11 @@ Examples:
   # Download all packages with default versions
   roi download
 
-  # Download to a custom directory
-  roi download --output-dir /data/offline-packages
-
-  # Download specific components only
-  roi download --components rke2,storage
-
   # Download with specific versions
-  roi download --rke2-version v1.28.15+rke2r1 --rbd-version v6.4.0-release
+  roi download --rke2-version v1.30.4+rke2r1 --rbd-version v6.4.0-release
 
   # Download for specific architecture (default: auto-detect current machine)
   roi download --arch amd64
-
-  # Preview what would be downloaded (dry run)
-  roi download --dry-run
 
   # Auto-confirm without prompting
   roi download -y`,

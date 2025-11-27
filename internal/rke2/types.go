@@ -6,8 +6,7 @@ import (
 
 // Constants for RKE2
 const (
-	RKE2DefaultVersion = "v1.30.4+rke2r1"
-	RKE2DefaultToken   = "9L1wA2hTP3DmqYf3eDSeWB4J"
+	RKE2DefaultToken = "9L1wA2hTP3DmqYf3eDSeWB4J"
 
 	// Directories
 	RKE2ConfigDir      = "/etc/rancher/rke2"

@@ -4,6 +4,7 @@ import (
 	"fmt"
 
 	"github.com/rainbond/rainbond-offline-installer/pkg/config/v1alpha1"
+	"github.com/rainbond/rainbond-offline-installer/pkg/constants"
 	"github.com/rainbond/rainbond-offline-installer/pkg/logger"
 	"github.com/rainbond/rainbond-offline-installer/pkg/scope"
 )
@@ -18,7 +19,7 @@ type Service struct {
 func NewService(cluster *v1alpha1.Cluster) *Service {
 	version := cluster.Kubernetes.Version
 	if version == "" {
-		version = RKE2DefaultVersion
+		version = constants.DefaultRKE2Version
 	}
 
 	// Determine mirror URL based on configuration (used only for checksum file fallback)
