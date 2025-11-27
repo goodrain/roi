@@ -5,7 +5,7 @@ on:
       version:
         description: 'version'
         required: true
-        default: 'v6.3.3-release'
+        default: 'v6.4.0-release'
       arch:
         description: 'arch'
         required: true
@@ -23,6 +23,9 @@ jobs:
         uses: actions/checkout@v3
         with:
           ref: main
+      
+      - name: zstd
+        run: apt-get update && apt -y install zstd
 
       - name: build package
         run: |
