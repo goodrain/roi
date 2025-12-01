@@ -129,6 +129,57 @@ func (p *ProductionCheckerImpl) runHardwareChecks(report *ProductionCheckReport)
 		}
 	}
 
+	// Check architecture consistency across cluster
+	if err := p.checkArchitectureConsistency(report); err != nil {
+		return fmt.Errorf("architecture consistency check failed: %w", err)
+	}
+
+	return nil
+}
+
+// checkArchitectureConsistency verifies all nodes have the same architecture
+func (p *ProductionCheckerImpl) checkArchitectureConsistency(report *ProductionCheckReport) error {
+	if len(report.HardwareResults) <= 1 {
+		// Single node cluster, no consistency check needed
+		for _, result := range report.HardwareResults {
+			report.ClusterArchitecture = result.Architecture
+			report.ArchConsistent = true
+		}
+		p.logger.Info("Single-node cluster architecture: %s", report.ClusterArchitecture)
+		return nil
+	}
+
+	var clusterArch string
+	archMap := make(map[string][]string) // arch -> node names
+
+	for nodeName, result := range report.HardwareResults {
+		if result.Architecture == "" {
+			continue
+		}
+
+		archMap[result.Architecture] = append(archMap[result.Architecture], nodeName)
+
+		if clusterArch == "" {
+			clusterArch = result.Architecture
+		}
+	}
+
+	// Check if there are multiple architectures
+	if len(archMap) > 1 {
+		report.ArchConsistent = false
+		errMsg := "Detected different architectures in the cluster (mixed architecture not supported):\n"
+		for arch, nodes := range archMap {
+			errMsg += fmt.Sprintf("  %s: %v\n", arch, nodes)
+		}
+		p.logger.Error(errMsg)
+		return fmt.Errorf("cluster architecture inconsistent: all nodes must use the same architecture (amd64 or arm64)")
+	}
+
+	// All nodes have consistent architecture
+	report.ClusterArchitecture = clusterArch
+	report.ArchConsistent = true
+	p.logger.Info("✓ Cluster architecture consistency check passed: %s", clusterArch)
+
 	return nil
 }
 
@@ -289,7 +340,16 @@ func (p *ProductionCheckerImpl) generateSummary(report *ProductionCheckReport) s
 
 	sb.WriteString("=== Production Environment Check Report ===\n\n")
 	sb.WriteString(fmt.Sprintf("Check Time: %s\n", report.StartTime.Format("2006-01-02 15:04:05")))
-	sb.WriteString(fmt.Sprintf("Duration: %v\n\n", report.Duration))
+	sb.WriteString(fmt.Sprintf("Duration: %v\n", report.Duration))
+
+	// Architecture info
+	if report.ClusterArchitecture != "" {
+		archStatus := "✓"
+		if !report.ArchConsistent {
+			archStatus = "✗"
+		}
+		sb.WriteString(fmt.Sprintf("Cluster Architecture: [%s] %s\n\n", archStatus, report.ClusterArchitecture))
+	}
 
 	// Hardware summary
 	sb.WriteString("Hardware Checks:\n")
@@ -298,8 +358,15 @@ func (p *ProductionCheckerImpl) generateSummary(report *ProductionCheckReport) s
 		if !result.Pass {
 			status = "✗ FAIL"
 		}
-		sb.WriteString(fmt.Sprintf("  [%s] %s - CPU:%d cores, Memory:%dGB, Disk:%dGB, OS:%s\n",
-			status, nodeName, result.CPUCores, result.MemoryGB, result.DiskSpaceGB, result.OSVersion))
+		sb.WriteString(fmt.Sprintf("  [%s] %s - Arch:%s, CPU:%d cores, Memory:%dGB, Disk:%dGB, OS:%s\n",
+			status, nodeName, result.Architecture, result.CPUCores, result.MemoryGB, result.DiskSpaceGB, result.OSVersion))
+
+		// Show DNS configuration
+		if result.DNSConfigured {
+			sb.WriteString(fmt.Sprintf("    ✓ DNS: %s\n", result.DNSServers))
+		} else {
+			sb.WriteString("    ✗ DNS: Not configured\n")
+		}
 
 		for _, err := range result.Errors {
 			sb.WriteString(fmt.Sprintf("    ✗ Error: %s\n", err))

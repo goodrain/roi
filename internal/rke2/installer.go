@@ -8,7 +8,9 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 
@@ -65,8 +67,8 @@ func (i *Installer) SetRegistryConfig(cfg *RegistryConfig) {
 func (i *Installer) PrepareLocal() error {
 	logger.Log.Info("Preparing RKE2 offline artifacts from local packages...")
 
-	// Determine architecture
-	arch := "amd64" // TODO: support arm64
+	// Determine architecture from local system
+	arch := detectLocalArch()
 
 	// Define required artifacts (including rainbond-images)
 	artifacts := []string{
@@ -562,8 +564,14 @@ func (i *Installer) installRKE2UsingScript(conn Connection, installType string) 
 			return fmt.Errorf("failed to create remote artifacts directory: %w", err)
 		}
 
+		// Detect remote host architecture
+		arch, err := detectRemoteArch(conn)
+		if err != nil {
+			return fmt.Errorf("failed to detect remote architecture: %w", err)
+		}
+		logger.Log.Infof("[%s] Detected architecture: %s", conn.GetHost(), arch)
+
 		// Upload artifacts (including rainbond-images)
-		arch := "amd64" // TODO: support arm64
 		artifacts := []string{
 			fmt.Sprintf("rke2.linux-%s.tar.gz", arch),
 			fmt.Sprintf("rke2-images.linux-%s.tar.zst", arch),
@@ -861,4 +869,68 @@ func (i *Installer) CopyKubeconfig(conn Connection) error {
 	}
 
 	return nil
+}
+
+// detectLocalArch detects the architecture of the local system
+func detectLocalArch() string {
+	// Try to run uname -m to get the architecture
+	cmd := exec.Command("uname", "-m")
+	output, err := cmd.Output()
+	if err != nil {
+		// Fallback to runtime.GOARCH if uname fails
+		logger.Log.Warnf("Failed to detect local architecture using uname, falling back to runtime.GOARCH")
+		return normalizeGoArch(runtime.GOARCH)
+	}
+
+	arch := strings.TrimSpace(string(output))
+	normalized := normalizeArch(arch)
+	if normalized == "" {
+		logger.Log.Warnf("Unknown local architecture: %s, falling back to amd64", arch)
+		return "amd64"
+	}
+
+	return normalized
+}
+
+// detectRemoteArch detects the architecture of a remote host
+func detectRemoteArch(conn Connection) (string, error) {
+	stdout, _, err := conn.RunCommand("uname -m")
+	if err != nil {
+		return "", fmt.Errorf("failed to run uname -m: %w", err)
+	}
+
+	arch := strings.TrimSpace(stdout)
+	normalized := normalizeArch(arch)
+	if normalized == "" {
+		return "", fmt.Errorf("unsupported architecture: %s (only amd64/x86_64 and arm64/aarch64 are supported)", arch)
+	}
+
+	return normalized, nil
+}
+
+// normalizeArch normalizes architecture names to standard format
+// x86_64, amd64 -> amd64
+// aarch64, arm64 -> arm64
+func normalizeArch(arch string) string {
+	switch arch {
+	case "x86_64", "amd64":
+		return "amd64"
+	case "aarch64", "arm64":
+		return "arm64"
+	default:
+		return ""
+	}
+}
+
+// normalizeGoArch normalizes Go's GOARCH to our standard format
+func normalizeGoArch(goarch string) string {
+	switch goarch {
+	case "amd64":
+		return "amd64"
+	case "arm64":
+		return "arm64"
+	default:
+		logger.Log.Warnf("Unsupported GOARCH: %s, defaulting to amd64", goarch)
+		return "amd64"
+	}
 }

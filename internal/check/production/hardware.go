@@ -33,50 +33,60 @@ func (h *HardwareCheckerImpl) Check() (*HardwareResult, error) {
 		Errors:   make([]string, 0),
 	}
 
-	// 1. Check CPU
+	// 1. Check Architecture
+	if err := h.checkArchitecture(result); err != nil {
+		return nil, fmt.Errorf("architecture check failed: %w", err)
+	}
+
+	// 2. Check CPU
 	if err := h.checkCPU(result); err != nil {
 		return nil, fmt.Errorf("CPU check failed: %w", err)
 	}
 
-	// 2. Check Memory
+	// 3. Check Memory
 	if err := h.checkMemory(result); err != nil {
 		return nil, fmt.Errorf("memory check failed: %w", err)
 	}
 
-	// 3. Check Disk Space
+	// 4. Check Disk Space
 	if err := h.checkDiskSpace(result); err != nil {
 		return nil, fmt.Errorf("disk space check failed: %w", err)
 	}
 
-	// 4. Check OS Version
+	// 5. Check OS Version
 	if err := h.checkOS(result); err != nil {
 		return nil, fmt.Errorf("OS check failed: %w", err)
 	}
 
-	// 5. Check Kernel Version
+	// 6. Check Kernel Version
 	if err := h.checkKernel(result); err != nil {
 		return nil, fmt.Errorf("kernel check failed: %w", err)
 	}
 
-	// 6. Check Systemd
+	// 7. Check Systemd
 	if err := h.checkSystemd(result); err != nil {
 		h.logger.Warn("Node %s: systemd check failed: %v", h.node.Name, err)
 		result.Warnings = append(result.Warnings, fmt.Sprintf("Systemd check failed: %v", err))
 	}
 
-	// 7. Check SELinux
+	// 8. Check SELinux
 	if err := h.checkSELinux(result); err != nil {
 		h.logger.Debug("Node %s: SELinux check failed: %v", h.node.Name, err)
 	}
 
-	// 8. Check Firewall
+	// 9. Check Firewall
 	if err := h.checkFirewall(result); err != nil {
 		h.logger.Debug("Node %s: firewall check failed: %v", h.node.Name, err)
 	}
 
-	// 9. Check Time Sync
+	// 10. Check Time Sync
 	if err := h.checkTimeSync(result); err != nil {
 		h.logger.Debug("Node %s: time sync check failed: %v", h.node.Name, err)
+	}
+
+	// 11. Check DNS Configuration
+	if err := h.checkDNSConfig(result); err != nil {
+		return nil, fmt.Errorf("DNS configuration check failed: %w", err)
 	}
 
 	// Evaluate overall result
@@ -286,6 +296,100 @@ func (h *HardwareCheckerImpl) checkTimeSync(result *HardwareResult) error {
 		result.Errors = append(result.Errors,
 			"System time not synchronized, may cause certificate validation failures")
 	}
+
+	return nil
+}
+
+func (h *HardwareCheckerImpl) checkArchitecture(result *HardwareResult) error {
+	// Get system architecture
+	output, err := h.executor.ExecuteCommand("uname -m")
+	if err != nil {
+		return err
+	}
+
+	arch := strings.TrimSpace(output)
+
+	// Normalize architecture name
+	normalized := normalizeArch(arch)
+	if normalized == "" {
+		result.Errors = append(result.Errors,
+			fmt.Sprintf("Unsupported architecture: %s (only x86_64/amd64 and aarch64/arm64 are supported)", arch))
+		return nil
+	}
+
+	result.Architecture = normalized
+	h.logger.Info("Node %s: Architecture %s (%s)", h.node.Name, normalized, arch)
+
+	return nil
+}
+
+// normalizeArch normalizes architecture names to standard format
+// x86_64, amd64 -> amd64
+// aarch64, arm64 -> arm64
+func normalizeArch(arch string) string {
+	switch arch {
+	case "x86_64", "amd64":
+		return "amd64"
+	case "aarch64", "arm64":
+		return "arm64"
+	default:
+		return ""
+	}
+}
+
+func (h *HardwareCheckerImpl) checkDNSConfig(result *HardwareResult) error {
+	// Check if /etc/resolv.conf exists and is not empty
+	output, err := h.executor.ExecuteCommand("test -f /etc/resolv.conf && cat /etc/resolv.conf")
+	if err != nil {
+		result.DNSConfigured = false
+		result.Errors = append(result.Errors,
+			"DNS configuration file /etc/resolv.conf not found or not accessible")
+		h.logger.Error("Node %s: /etc/resolv.conf not accessible", h.node.Name)
+		return nil
+	}
+
+	content := strings.TrimSpace(output)
+
+	// Check if file is empty
+	if content == "" {
+		result.DNSConfigured = false
+		result.Errors = append(result.Errors,
+			"DNS configuration file /etc/resolv.conf is empty - CoreDNS will fail to start. Please configure at least one nameserver")
+		h.logger.Error("Node %s: /etc/resolv.conf is empty", h.node.Name)
+		return nil
+	}
+
+	// Extract nameserver entries
+	nameservers := []string{}
+	lines := strings.Split(content, "\n")
+	for _, line := range lines {
+		line = strings.TrimSpace(line)
+		// Skip empty lines and comments
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		// Check for nameserver directive
+		if strings.HasPrefix(line, "nameserver") {
+			fields := strings.Fields(line)
+			if len(fields) >= 2 {
+				nameservers = append(nameservers, fields[1])
+			}
+		}
+	}
+
+	// Verify at least one nameserver is configured
+	if len(nameservers) == 0 {
+		result.DNSConfigured = false
+		result.Errors = append(result.Errors,
+			"No nameserver found in /etc/resolv.conf - CoreDNS will fail to start. Please add at least one 'nameserver' entry")
+		h.logger.Error("Node %s: no nameserver in /etc/resolv.conf", h.node.Name)
+		return nil
+	}
+
+	// DNS is properly configured
+	result.DNSConfigured = true
+	result.DNSServers = strings.Join(nameservers, ", ")
+	h.logger.Info("Node %s: DNS configured with nameservers: %s", h.node.Name, result.DNSServers)
 
 	return nil
 }

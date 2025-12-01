@@ -3,7 +3,10 @@ package install
 import (
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
+	"strings"
 
 	"github.com/rainbond/rainbond-offline-installer/pkg/config/v1alpha1"
 	"github.com/rainbond/rainbond-offline-installer/pkg/logger"
@@ -23,12 +26,15 @@ const (
 	PackageModeAuto PackageMode = "auto"
 )
 
-// Required offline package files (core files that should exist)
-var requiredOfflineFiles = []string{
-	"install.sh",
-	"rke2.linux-amd64.tar.gz",
-	"rke2-images.linux-amd64.tar.zst",
-	"rainbond-images-amd64.tar.zst",
+// getRequiredOfflineFiles returns the required offline package files for the detected architecture
+func getRequiredOfflineFiles() []string {
+	arch := detectLocalArch()
+	return []string{
+		"install.sh",
+		fmt.Sprintf("rke2.linux-%s.tar.gz", arch),
+		fmt.Sprintf("rke2-images.linux-%s.tar.zst", arch),
+		fmt.Sprintf("rainbond-images-%s.tar.zst", arch),
+	}
 }
 
 // DetectPackageMode detects the installation package mode
@@ -55,6 +61,7 @@ func DetectPackageMode(cluster *v1alpha1.Cluster) PackageMode {
 func hasOfflinePackages(dir string) bool {
 	logger.Log.Debugf("Checking offline packages in: %s", dir)
 
+	requiredOfflineFiles := getRequiredOfflineFiles()
 	missingFiles := []string{}
 
 	for _, file := range requiredOfflineFiles {
@@ -181,4 +188,52 @@ func IsOnlineMode(mode PackageMode) bool {
 // IsOfflineMode checks if the current mode is offline
 func IsOfflineMode(mode PackageMode) bool {
 	return mode == PackageModeOffline
+}
+
+// detectLocalArch detects the architecture of the local system
+func detectLocalArch() string {
+	// Try to run uname -m to get the architecture
+	cmd := exec.Command("uname", "-m")
+	output, err := cmd.Output()
+	if err != nil {
+		// Fallback to runtime.GOARCH if uname fails
+		logger.Log.Debugf("Failed to detect local architecture using uname, falling back to runtime.GOARCH")
+		return normalizeGoArch(runtime.GOARCH)
+	}
+
+	arch := strings.TrimSpace(string(output))
+	normalized := normalizeArch(arch)
+	if normalized == "" {
+		logger.Log.Warnf("Unknown local architecture: %s, falling back to amd64", arch)
+		return "amd64"
+	}
+
+	return normalized
+}
+
+// normalizeArch normalizes architecture names to standard format
+// x86_64, amd64 -> amd64
+// aarch64, arm64 -> arm64
+func normalizeArch(arch string) string {
+	switch arch {
+	case "x86_64", "amd64":
+		return "amd64"
+	case "aarch64", "arm64":
+		return "arm64"
+	default:
+		return ""
+	}
+}
+
+// normalizeGoArch normalizes Go's GOARCH to our standard format
+func normalizeGoArch(goarch string) string {
+	switch goarch {
+	case "amd64":
+		return "amd64"
+	case "arm64":
+		return "arm64"
+	default:
+		logger.Log.Warnf("Unsupported GOARCH: %s, defaulting to amd64", goarch)
+		return "amd64"
+	}
 }

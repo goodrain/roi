@@ -152,8 +152,25 @@ func (e *Executor) phaseCheck() error {
 	return nil
 }
 
-// performBasicCheck performs basic connectivity and SSH checks
+// performBasicCheck performs basic connectivity and environment checks
 func (e *Executor) performBasicCheck() error {
+	// For single-node mode, run comprehensive basic checks
+	if e.mode == ModeSingleNode {
+		logger.Log.Step("Running comprehensive basic checks...")
+
+		// Create single-node check service
+		checkService := service.NewSingleNodeCheckService(e.clusterScope)
+
+		// Run checks
+		if err := checkService.Install(); err != nil {
+			return fmt.Errorf("basic checks failed: %w", err)
+		}
+
+		logger.Log.Success("Basic checks passed")
+		return nil
+	}
+
+	// For multi-node mode, just do connectivity checks
 	logger.Log.Step("Running basic connectivity checks...")
 
 	// Connect to all hosts

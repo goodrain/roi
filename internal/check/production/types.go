@@ -14,6 +14,7 @@ type CheckResult struct {
 // HardwareResult represents hardware check result for a single node
 type HardwareResult struct {
 	NodeName       string
+	Architecture   string // System architecture (amd64 or arm64)
 	CPUCores       int
 	CPUModel       string
 	MemoryGB       int
@@ -24,6 +25,8 @@ type HardwareResult struct {
 	SELinuxStatus  string
 	FirewallStatus string
 	TimeSync       bool
+	DNSConfigured  bool   // Whether /etc/resolv.conf has valid DNS servers
+	DNSServers     string // DNS servers configured
 	Pass           bool
 	Warnings       []string
 	Errors         []string
@@ -56,14 +59,16 @@ type NetworkResult struct {
 
 // ProductionCheckReport represents the complete production check report
 type ProductionCheckReport struct {
-	OverallPass     bool
-	StartTime       time.Time
-	EndTime         time.Time
-	Duration        time.Duration
-	HardwareResults map[string]*HardwareResult  // key: node name
-	DiskIOResults   map[string]*DiskIOResult    // key: "nodeName:device"
-	NetworkResults  []NetworkResult
-	Summary         string
+	OverallPass        bool
+	ClusterArchitecture string                          // Cluster architecture (amd64 or arm64)
+	ArchConsistent     bool                            // Whether all nodes have consistent architecture
+	StartTime          time.Time
+	EndTime            time.Time
+	Duration           time.Duration
+	HardwareResults    map[string]*HardwareResult  // key: node name
+	DiskIOResults      map[string]*DiskIOResult    // key: "nodeName:device"
+	NetworkResults     []NetworkResult
+	Summary            string
 }
 
 // CheckThresholds defines the minimum requirements for production environment
