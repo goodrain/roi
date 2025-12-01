@@ -65,8 +65,14 @@ func (c *Cluster) validateHosts() error {
 		// Check name uniqueness
 		if host.Name == "" {
 			errs = append(errs, fmt.Sprintf("spec.hosts[%d].name is required", i))
-		} else if hostNames[host.Name] {
-			errs = append(errs, fmt.Sprintf("spec.hosts[%d].name: duplicate host name '%s'", i, host.Name))
+		} else {
+			// 检查节点名不包含大写字母（Kubernetes 节点名必须是小写）
+			if host.Name != strings.ToLower(host.Name) {
+				errs = append(errs, fmt.Sprintf("spec.hosts[%d].name: '%s' contains uppercase letters. Kubernetes node names must be lowercase. Please use '%s' instead", i, host.Name, strings.ToLower(host.Name)))
+			}
+			if hostNames[host.Name] {
+				errs = append(errs, fmt.Sprintf("spec.hosts[%d].name: duplicate host name '%s'", i, host.Name))
+			}
 		}
 		hostNames[host.Name] = true
 
@@ -107,6 +113,10 @@ func (c *Cluster) validateRoleGroups() error {
 	// Helper function to validate role group
 	validateRole := func(roleName string, nodes []string) {
 		for _, nodeName := range nodes {
+			// 检查节点名不包含大写字母
+			if nodeName != strings.ToLower(nodeName) {
+				errs = append(errs, fmt.Sprintf("spec.roleGroups.%s: node name '%s' contains uppercase letters. Please use '%s' instead", roleName, nodeName, strings.ToLower(nodeName)))
+			}
 			if !hostMap[nodeName] {
 				errs = append(errs, fmt.Sprintf("spec.roleGroups.%s: node '%s' not found in hosts", roleName, nodeName))
 			}

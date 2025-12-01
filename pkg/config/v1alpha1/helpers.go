@@ -251,9 +251,9 @@ func (c *Cluster) findHostsByNames(names []string) []*HostConfig {
 
 // GenerateSingleNodeConfig generates a minimal configuration for single-node deployment
 func GenerateSingleNodeConfig(hostIP, user, nodeName string) *Cluster {
-	if nodeName == "" {
-		nodeName = "node1"
-	}
+	// 单机模式：使用 IP 作为节点名，避免大小写问题
+	// nodeName 参数被忽略，统一使用 IP
+	nodeName = hostIP
 
 	cluster := &Cluster{
 		Hosts: []HostConfig{
