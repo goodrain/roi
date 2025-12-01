@@ -3,14 +3,9 @@
 VERSION=${VERSION:-v6.4.0-release}
 IMAGE_DOMAIN=registry.cn-hangzhou.aliyuncs.com
 IMAGE_NAMESPACE=goodrain
+ARCH=${ARCH:-amd64}
 
 SHORT_VERSION=$(echo "$VERSION" | sed 's/^v//' | sed 's/-release$//')
-
-if [ "$(arch)" == "x86_64" ]; then
-  ARCH="amd64"
-else
-  ARCH="arm64"
-fi
 
 download_image() {
   image_list=(
