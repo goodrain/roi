@@ -183,7 +183,7 @@ func (h *HardwareCheckerImpl) checkOS(result *HardwareResult) error {
 	result.OSVersion = strings.TrimSpace(output)
 
 	// Check if OS is supported
-	supportedOS := []string{"Ubuntu", "CentOS", "Red Hat", "Rocky", "AlmaLinux", "Anolis", "Alibaba Cloud Linux", "Alinux", "SUSE", "openSUSE", "Debian"}
+	supportedOS := []string{"Ubuntu", "CentOS", "Red Hat", "Rocky", "AlmaLinux", "Anolis", "Alibaba Cloud Linux", "Alinux"}
 	supported := false
 	for _, os := range supportedOS {
 		if strings.Contains(result.OSVersion, os) {
@@ -194,7 +194,7 @@ func (h *HardwareCheckerImpl) checkOS(result *HardwareResult) error {
 
 	if !supported {
 		result.Warnings = append(result.Warnings,
-			fmt.Sprintf("Unsupported OS: %s (supported: %s)", result.OSVersion, strings.Join(supportedOS, ", ")))
+			fmt.Sprintf("Unsupported OS: %s (supported: Ubuntu, CentOS/RHEL/Rocky/AlmaLinux/Anolis/Alinux series)", result.OSVersion))
 	}
 
 	return nil

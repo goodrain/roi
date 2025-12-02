@@ -4,16 +4,45 @@ import "fmt"
 
 const (
 	DefaultNFSProvisionerVersion = "4.0.18"
+	StoragePackagesBaseURL       = "https://pkg.rainbond.com/roi"
 )
 
-// GetNFSPackages 获取 NFS Server 相关包
-// NFS Server 使用 ISO 本地源安装，不需要下载包
+// GetNFSPackages 获取 NFS/LVM Server 相关包（包含 NFS 和 LVM 工具）
 func GetNFSPackages() []Package {
-	return []Package{}
+	packages := []Package{
+		// CentOS/RHEL NFS + LVM packages
+		{
+			Name:      "centos-nfs-lvm-packages.tar.gz",
+			Component: "storage",
+			Version:   "latest",
+			Arch:      "all",
+			URLs: []string{
+				fmt.Sprintf("%s/centos-nfs-lvm-packages.tar.gz", StoragePackagesBaseURL),
+			},
+			LocalPath: "centos-nfs-lvm-packages.tar.gz",
+			Size:      50 * 1024 * 1024, // 约 50MB
+			Required:  true,
+		},
+		// Ubuntu NFS + LVM packages
+		{
+			Name:      "ubuntu-nfs-lvm-packages.tar.gz",
+			Component: "storage",
+			Version:   "latest",
+			Arch:      "all",
+			URLs: []string{
+				fmt.Sprintf("%s/ubuntu-nfs-lvm-packages.tar.gz", StoragePackagesBaseURL),
+			},
+			LocalPath: "ubuntu-nfs-lvm-packages.tar.gz",
+			Size:      50 * 1024 * 1024, // 约 50MB
+			Required:  true,
+		},
+	}
+
+	return packages
 }
 
 // GetLVMPackages 获取 LVM CSI 相关包
-// LVM 使用 ISO 本地源安装，不需要下载包
+// LVM 工具已包含在 NFS 包中，不需要额外下载
 func GetLVMPackages() []Package {
 	return []Package{}
 }

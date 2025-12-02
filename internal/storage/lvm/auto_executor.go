@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/rainbond/rainbond-offline-installer/internal/repository"
 	"github.com/rainbond/rainbond-offline-installer/pkg/config/v1alpha1"
 	"github.com/rainbond/rainbond-offline-installer/pkg/logger"
 	"github.com/rainbond/rainbond-offline-installer/pkg/scope"
@@ -102,30 +101,34 @@ func (e *AutoExecutor) AutoExecute() error {
 func (e *AutoExecutor) checkPrerequisites() error {
 	logger.Log.Info("Checking LVM prerequisites...")
 
-	// Create repository manager (auto-detects online/offline mode)
-	repoMgr, err := repository.NewManager(&repository.Config{
-		OfflineConfig: e.cluster.Storage.Offline,
-		Conn:          e.conn,
-		Component:     "LVM",
-	})
-	if err != nil {
-		return fmt.Errorf("failed to create repository manager: %w", err)
+	// Detect OS type
+	osID, _, _ := e.conn.RunCommand("cat /etc/os-release | grep '^ID=' | cut -d'=' -f2 | tr -d '\"'")
+	osID = strings.TrimSpace(osID)
+
+	var isRHEL bool
+	var packageFile string
+	var packageDir string
+
+	// Determine OS type and package info (same package as NFS - includes LVM tools)
+	if osID == "centos" || osID == "rhel" || osID == "rocky" || osID == "almalinux" || osID == "anolis" || osID == "alinux" || osID == "alios" || osID == "fedora" {
+		isRHEL = true
+		packageFile = "centos-nfs-lvm-packages.tar.gz"
+		packageDir = "centos-nfs-lvm-packages"
+		logger.Log.Debug("Detected RHEL-based system")
+	} else {
+		isRHEL = false
+		packageFile = "ubuntu-nfs-lvm-packages.tar.gz"
+		packageDir = "ubuntu-nfs-lvm-packages"
+		logger.Log.Debug("Detected Ubuntu system")
 	}
 
-	// Setup repository
-	if err := repoMgr.Setup(); err != nil {
-		return fmt.Errorf("failed to setup repository: %w", err)
-	}
-	defer repoMgr.Restore()
-
-	// Install LVM and XFS tools
-	packages := []string{"lvm2", "xfsprogs"}
-	if err := repoMgr.InstallPackages(packages); err != nil {
+	// Install LVM packages (lvm2, xfsprogs are in the same package as NFS)
+	logger.Log.Info("Installing LVM tools...")
+	if err := installStoragePackages(e.conn, isRHEL, packageFile, packageDir); err != nil {
 		return fmt.Errorf("failed to install LVM packages: %w", err)
 	}
 
 	logger.Log.Info("✓ LVM prerequisites checked")
-
 	return nil
 }
 
@@ -334,5 +337,80 @@ func (e *AutoExecutor) verify(plan *LVMPlan) error {
 	}
 
 	logger.Log.Info("✓ LVM configuration verified successfully")
+	return nil
+}
+
+// installStoragePackages uploads and installs storage packages (NFS + LVM) from local tar.gz archive
+func installStoragePackages(conn scope.SSHConnection, isRHEL bool, packageFile, packageDir string) error {
+	// Check if packages are already installed
+	if isRHEL {
+		// Check for lvm2 on RHEL-based systems
+		stdout, _, _ := conn.RunCommand("rpm -q lvm2 2>/dev/null")
+		if stdout != "" && !strings.Contains(stdout, "not installed") {
+			logger.Log.Info("✓ LVM packages already installed")
+			return nil
+		}
+	} else {
+		// Check for lvm2 on Ubuntu
+		stdout, _, _ := conn.RunCommand("dpkg -l lvm2 2>/dev/null | grep -q '^ii' && echo 'installed'")
+		if strings.Contains(stdout, "installed") {
+			logger.Log.Info("✓ LVM packages already installed")
+			return nil
+		}
+	}
+
+	// Local package path (from offline-packages directory)
+	localPackagePath := fmt.Sprintf("./offline-packages/%s", packageFile)
+
+	// Remote package path in /tmp
+	remotePackagePath := fmt.Sprintf("/tmp/%s", packageFile)
+
+	// Upload package file to remote host
+	logger.Log.Infof("Uploading package %s to remote host...", packageFile)
+	if err := conn.Upload(localPackagePath, remotePackagePath); err != nil {
+		return fmt.Errorf("failed to upload package: %w", err)
+	}
+	logger.Log.Info("✓ Package uploaded")
+
+	// Extract package in /tmp
+	logger.Log.Debug("Extracting packages...")
+	extractCmd := fmt.Sprintf("cd /tmp && tar -xzf %s", packageFile)
+	_, stderr, err := conn.RunCommand(extractCmd)
+	if err != nil {
+		return fmt.Errorf("failed to extract package: %s", stderr)
+	}
+	logger.Log.Debug("✓ Packages extracted")
+
+	// Install packages
+	logger.Log.Debug("Installing packages...")
+	var installCmd string
+	if isRHEL {
+		// For CentOS/RHEL: use rpm to install all .rpm files
+		installCmd = fmt.Sprintf("cd /tmp/%s && rpm -Uvh --replacepkgs *.rpm 2>&1 || true", packageDir)
+	} else {
+		// For Ubuntu: use dpkg to install all .deb files
+		installCmd = fmt.Sprintf("cd /tmp/%s && dpkg -i *.deb 2>&1 || true", packageDir)
+	}
+
+	stdout, stderr, err := conn.RunCommand(installCmd)
+	if err != nil {
+		logger.Log.Debugf("Package installation had warnings: %s", stderr)
+		// Don't fail - some packages might already be installed
+	}
+
+	if stdout != "" {
+		logger.Log.Debugf("Install output: %s", stdout)
+	}
+
+	// Fix any missing dependencies (best effort)
+	if !isRHEL {
+		logger.Log.Debug("Fixing any missing dependencies...")
+		conn.RunCommand("apt-get install -f -y 2>&1 || true")
+	}
+
+	// Clean up extracted directory and tar file
+	conn.RunCommand(fmt.Sprintf("rm -rf /tmp/%s %s", packageDir, remotePackagePath))
+
+	logger.Log.Debug("✓ Packages installed")
 	return nil
 }

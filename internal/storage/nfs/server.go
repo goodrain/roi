@@ -2,8 +2,8 @@ package nfs
 
 import (
 	"fmt"
+	"strings"
 
-	"github.com/rainbond/rainbond-offline-installer/internal/repository"
 	"github.com/rainbond/rainbond-offline-installer/pkg/logger"
 	"github.com/rainbond/rainbond-offline-installer/pkg/scope"
 )
@@ -60,75 +60,33 @@ func (s *Service) InstallServer(conn scope.SSHConnection) error {
 	// Step 1: Install NFS server packages using repository manager
 	logger.Log.Info("Setting up repository and installing NFS packages...")
 
-	// Create repository manager (auto-detects online/offline mode)
-	repoMgr, err := repository.NewManager(&repository.Config{
-		OfflineConfig: s.cluster.Storage.Offline,
-		Conn:          conn,
-		Component:     "NFS",
-	})
-	if err != nil {
-		return fmt.Errorf("failed to create repository manager: %w", err)
-	}
-
-	// Setup repository
-	if err := repoMgr.Setup(); err != nil {
-		return fmt.Errorf("failed to setup repository: %w", err)
-	}
-	defer repoMgr.Restore()
-
-	// Detect OS type and determine NFS packages
-	var packages []string
+	// Detect OS type
 	osID, _, _ := conn.RunCommand("cat /etc/os-release | grep '^ID=' | cut -d'=' -f2 | tr -d '\"'")
+	osID = strings.TrimSpace(osID)
 
 	var isRHEL bool
-	var isSUSE bool
-	// Check OS type
-	if osID == "centos\n" || osID == "rhel\n" || osID == "rocky\n" || osID == "almalinux\n" || osID == "anolis\n" || osID == "alinux\n" || osID == "alios\n" || osID == "fedora\n" {
-		// RHEL/CentOS/Rocky/AlmaLinux/Anolis/Alinux/Fedora - use nfs-utils
+	var packageFile string
+	var packageDir string
+
+	// Determine OS type and package info
+	if osID == "centos" || osID == "rhel" || osID == "rocky" || osID == "almalinux" || osID == "anolis" || osID == "alinux" || osID == "alios" || osID == "fedora" {
 		isRHEL = true
-		packages = []string{"nfs-utils", "rpcbind"}
-		logger.Log.Info("Detected RHEL-based system, using nfs-utils package")
-	} else if osID == "suse\n" || osID == "opensuse\n" || osID == "opensuse-leap\n" || osID == "opensuse-tumbleweed\n" || osID == "sles\n" {
-		// SUSE/openSUSE - use nfs-kernel-server
-		isSUSE = true
-		packages = []string{"nfs-kernel-server", "rpcbind"}
-		logger.Log.Info("Detected SUSE-based system, using nfs-kernel-server package")
+		packageFile = "centos-nfs-lvm-packages.tar.gz"
+		packageDir = "centos-nfs-lvm-packages"
+		logger.Log.Info("Detected RHEL-based system")
 	} else {
-		// Debian/Ubuntu - use nfs-kernel-server and nfs-common
 		isRHEL = false
-		packages = []string{"nfs-kernel-server", "nfs-common", "rpcbind"}
-		logger.Log.Info("Detected Debian-based system, using nfs-kernel-server and nfs-common packages")
+		packageFile = "ubuntu-nfs-lvm-packages.tar.gz"
+		packageDir = "ubuntu-nfs-lvm-packages"
+		logger.Log.Info("Detected Ubuntu system")
 	}
 
-	// Check if packages are already installed
-	var packagesToInstall []string
-	for _, pkg := range packages {
-		var checkCmd string
-		if isRHEL || isSUSE {
-			// RPM-based systems (RHEL/SUSE)
-			checkCmd = fmt.Sprintf("rpm -q %s >/dev/null 2>&1 && echo 'installed' || echo 'not_installed'", pkg)
-		} else {
-			// Debian-based systems
-			checkCmd = fmt.Sprintf("dpkg -l %s 2>/dev/null | grep -q '^ii' && echo 'installed' || echo 'not_installed'", pkg)
-		}
-
-		stdout, _, _ := conn.RunCommand(checkCmd)
-		if stdout == "not_installed\n" {
-			packagesToInstall = append(packagesToInstall, pkg)
-		} else {
-			logger.Log.Infof("Package %s is already installed, skipping", pkg)
-		}
+	// Install NFS packages
+	logger.Log.Info("Installing NFS server packages...")
+	if err := installNFSPackages(conn, isRHEL, packageFile, packageDir); err != nil {
+		return fmt.Errorf("failed to install NFS packages: %w", err)
 	}
-
-	if len(packagesToInstall) == 0 {
-		logger.Log.Info("✓ All NFS server packages are already installed")
-	} else {
-		logger.Log.Infof("Installing packages: %v", packagesToInstall)
-		if err := repoMgr.InstallPackages(packagesToInstall); err != nil {
-			return fmt.Errorf("failed to install NFS packages: %w", err)
-		}
-		logger.Log.Info("✓ NFS server packages installed")
-	}
+	logger.Log.Info("✓ NFS server packages installed")
 
 	// Step 2: Start and enable rpcbind
 	logger.Log.Info("Starting rpcbind service...")
@@ -307,74 +265,33 @@ func (s *Service) InstallClient(conn scope.SSHConnection) error {
 		return nil
 	}
 
-	// Create repository manager (auto-detects online/offline mode)
-	repoMgr, err := repository.NewManager(&repository.Config{
-		OfflineConfig: s.cluster.Storage.Offline,
-		Conn:          conn,
-		Component:     "NFS",
-	})
-	if err != nil {
-		return fmt.Errorf("failed to create repository manager: %w", err)
-	}
-
-	// Setup repository
-	if err := repoMgr.Setup(); err != nil {
-		return fmt.Errorf("failed to setup repository: %w", err)
-	}
-	defer repoMgr.Restore()
-
-	// Detect OS type and determine NFS client packages
+	// Detect OS type
 	osID, _, _ := conn.RunCommand("cat /etc/os-release | grep '^ID=' | cut -d'=' -f2 | tr -d '\"'")
+	osID = strings.TrimSpace(osID)
 
-	var packages []string
 	var isRHEL bool
-	var isSUSE bool
-	if osID == "centos\n" || osID == "rhel\n" || osID == "rocky\n" || osID == "almalinux\n" || osID == "anolis\n" || osID == "alinux\n" || osID == "alios\n" || osID == "fedora\n" {
-		// RHEL/CentOS/Rocky/AlmaLinux/Anolis/Alinux/Fedora - use nfs-utils
+	var packageFile string
+	var packageDir string
+
+	// Determine OS type and package info
+	if osID == "centos" || osID == "rhel" || osID == "rocky" || osID == "almalinux" || osID == "anolis" || osID == "alinux" || osID == "alios" || osID == "fedora" {
 		isRHEL = true
-		packages = []string{"nfs-utils"}
-		logger.Log.Info("Detected RHEL-based system, using nfs-utils package")
-	} else if osID == "suse\n" || osID == "opensuse\n" || osID == "opensuse-leap\n" || osID == "opensuse-tumbleweed\n" || osID == "sles\n" {
-		// SUSE/openSUSE - use nfs-client
-		isSUSE = true
-		packages = []string{"nfs-client"}
-		logger.Log.Info("Detected SUSE-based system, using nfs-client package")
+		packageFile = "centos-nfs-lvm-packages.tar.gz"
+		packageDir = "centos-nfs-lvm-packages"
+		logger.Log.Info("Detected RHEL-based system")
 	} else {
-		// Debian/Ubuntu - use nfs-common
 		isRHEL = false
-		packages = []string{"nfs-common"}
-		logger.Log.Info("Detected Debian-based system, using nfs-common package")
+		packageFile = "ubuntu-nfs-lvm-packages.tar.gz"
+		packageDir = "ubuntu-nfs-lvm-packages"
+		logger.Log.Info("Detected Ubuntu system")
 	}
 
-	// Check if packages are already installed
-	var packagesToInstall []string
-	for _, pkg := range packages {
-		var checkCmd string
-		if isRHEL || isSUSE {
-			// RPM-based systems (RHEL/SUSE)
-			checkCmd = fmt.Sprintf("rpm -q %s >/dev/null 2>&1 && echo 'installed' || echo 'not_installed'", pkg)
-		} else {
-			// Debian-based systems
-			checkCmd = fmt.Sprintf("dpkg -l %s 2>/dev/null | grep -q '^ii' && echo 'installed' || echo 'not_installed'", pkg)
-		}
-
-		stdout, _, _ := conn.RunCommand(checkCmd)
-		if stdout == "not_installed\n" {
-			packagesToInstall = append(packagesToInstall, pkg)
-		} else {
-			logger.Log.Infof("Package %s is already installed, skipping", pkg)
-		}
+	// Install NFS client packages
+	logger.Log.Info("Installing NFS client packages...")
+	if err := installNFSPackages(conn, isRHEL, packageFile, packageDir); err != nil {
+		return fmt.Errorf("failed to install NFS client packages: %w", err)
 	}
-
-	if len(packagesToInstall) == 0 {
-		logger.Log.Info("✓ All NFS client packages are already installed")
-	} else {
-		logger.Log.Infof("Installing packages: %v", packagesToInstall)
-		if err := repoMgr.InstallPackages(packagesToInstall); err != nil {
-			return fmt.Errorf("failed to install NFS client packages: %w", err)
-		}
-		logger.Log.Info("✓ NFS client packages installed")
-	}
+	logger.Log.Info("✓ NFS client packages installed")
 	return nil
 }
 
@@ -401,4 +318,79 @@ func (s *Service) GetServerStatus(conn scope.SSHConnection) (*ServerStatus, erro
 	}
 
 	return status, nil
+}
+
+// installNFSPackages uploads and installs NFS packages from local tar.gz archive
+func installNFSPackages(conn scope.SSHConnection, isRHEL bool, packageFile, packageDir string) error {
+	// Check if packages are already installed
+	if isRHEL {
+		// Check for nfs-utils on RHEL-based systems
+		stdout, _, _ := conn.RunCommand("rpm -q nfs-utils 2>/dev/null")
+		if stdout != "" && !strings.Contains(stdout, "not installed") {
+			logger.Log.Info("✓ NFS packages already installed")
+			return nil
+		}
+	} else {
+		// Check for nfs-kernel-server or nfs-common on Ubuntu
+		stdout, _, _ := conn.RunCommand("dpkg -l nfs-kernel-server 2>/dev/null | grep -q '^ii' && echo 'installed' || dpkg -l nfs-common 2>/dev/null | grep -q '^ii' && echo 'installed'")
+		if strings.Contains(stdout, "installed") {
+			logger.Log.Info("✓ NFS packages already installed")
+			return nil
+		}
+	}
+
+	// Local package path (from offline-packages directory)
+	localPackagePath := fmt.Sprintf("./offline-packages/%s", packageFile)
+
+	// Remote package path in /tmp
+	remotePackagePath := fmt.Sprintf("/tmp/%s", packageFile)
+
+	// Upload package file to remote host
+	logger.Log.Infof("Uploading package %s to remote host...", packageFile)
+	if err := conn.Upload(localPackagePath, remotePackagePath); err != nil {
+		return fmt.Errorf("failed to upload package: %w", err)
+	}
+	logger.Log.Info("✓ Package uploaded")
+
+	// Extract package in /tmp
+	logger.Log.Info("Extracting packages...")
+	extractCmd := fmt.Sprintf("cd /tmp && tar -xzf %s", packageFile)
+	_, stderr, err := conn.RunCommand(extractCmd)
+	if err != nil {
+		return fmt.Errorf("failed to extract package: %s", stderr)
+	}
+	logger.Log.Info("✓ Packages extracted")
+
+	// Install packages
+	logger.Log.Info("Installing packages...")
+	var installCmd string
+	if isRHEL {
+		// For CentOS/RHEL: use rpm to install all .rpm files
+		installCmd = fmt.Sprintf("cd /tmp/%s && rpm -Uvh --replacepkgs *.rpm 2>&1 || true", packageDir)
+	} else {
+		// For Ubuntu: use dpkg to install all .deb files
+		installCmd = fmt.Sprintf("cd /tmp/%s && dpkg -i *.deb 2>&1 || true", packageDir)
+	}
+
+	stdout, stderr, err := conn.RunCommand(installCmd)
+	if err != nil {
+		logger.Log.Warnf("Package installation had warnings: %s", stderr)
+		// Don't fail - some packages might already be installed
+	}
+
+	if stdout != "" {
+		logger.Log.Debugf("Install output: %s", stdout)
+	}
+
+	// Fix any missing dependencies (best effort)
+	if !isRHEL {
+		logger.Log.Debug("Fixing any missing dependencies...")
+		conn.RunCommand("apt-get install -f -y 2>&1 || true")
+	}
+
+	// Clean up extracted directory and tar file
+	conn.RunCommand(fmt.Sprintf("rm -rf /tmp/%s %s", packageDir, remotePackagePath))
+
+	logger.Log.Info("✓ Packages installed")
+	return nil
 }
