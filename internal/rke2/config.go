@@ -66,20 +66,7 @@ func NewDefaultServerConfig(token string) *ServerConfig {
 	}
 
 	return &ServerConfig{
-		Token:       token,
-		MinimalMode: false,
-	}
-}
-
-// NewMinimalServerConfig creates a minimal server configuration for single-node installation
-func NewMinimalServerConfig(token string) *ServerConfig {
-	if token == "" {
-		token = RKE2DefaultToken
-	}
-
-	return &ServerConfig{
-		Token:       token,
-		MinimalMode: true,
+		Token: token,
 	}
 }
 

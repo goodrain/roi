@@ -79,9 +79,6 @@ type ServerConfig struct {
 
 	// Node taints
 	NodeTaints []string // Node taints to prevent user pods from scheduling
-
-	// Minimal mode for single-node installation (only token)
-	MinimalMode bool
 }
 
 // AgentConfig represents RKE2 agent configuration

@@ -645,13 +645,6 @@ func (i *Installer) installRKE2UsingScript(conn Connection, installType string) 
 
 // uploadServerConfig uploads server configuration
 func (i *Installer) uploadServerConfig(conn Connection, isFirstServer bool, hostName, internalIP, externalIP string) error {
-	// Skip config file generation in minimal mode (single-node installation)
-	// RKE2 will use all default values
-	if i.serverConfig.MinimalMode {
-		logger.Log.Infof("[%s] Minimal mode: skipping config.yaml generation, using RKE2 defaults", conn.GetHost())
-		return nil
-	}
-
 	logger.Log.Debugf("[%s] Uploading server configuration...", conn.GetHost())
 
 	// Set node configuration

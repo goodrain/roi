@@ -27,12 +27,6 @@ func NewService(cluster *v1alpha1.Cluster) *Service {
 
 	installer := NewInstallerWithMirror(version, RKE2DefaultToken, mirrorBaseURL)
 
-	// Use minimal config for single-node mode
-	if cluster.IsSingleNodeMode() {
-		logger.Log.Info("Single-node mode detected, using minimal RKE2 configuration")
-		installer.SetServerConfig(NewMinimalServerConfig(RKE2DefaultToken))
-	}
-
 	return &Service{
 		cluster:   cluster,
 		installer: installer,
