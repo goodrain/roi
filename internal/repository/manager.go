@@ -54,8 +54,10 @@ func NewManager(cfg *Config) (Manager, error) {
 	switch osType {
 	case "ubuntu", "debian":
 		return NewAPTRepository(cfg, osType, osVersion, mode)
-	case "centos", "rhel", "rocky", "almalinux":
+	case "centos", "rhel", "rocky", "almalinux", "anolis":
 		return NewYUMRepository(cfg, osType, osVersion, mode)
+	case "suse", "opensuse", "opensuse-leap", "opensuse-tumbleweed", "sles":
+		return NewZypperRepository(cfg, osType, osVersion, mode)
 	default:
 		return nil, fmt.Errorf("unsupported OS: %s", osType)
 	}

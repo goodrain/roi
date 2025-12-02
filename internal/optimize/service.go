@@ -36,55 +36,52 @@ func NewService(cluster *v1alpha1.Cluster, sshManager scope.SSHManager) *Service
 	}
 }
 
-// OptimizeAll 优化所有主机
+// OptimizeAll optimizes all hosts
 func (s *Service) OptimizeAll() error {
-	logger.Log.Info("=== 开始系统优化 ===")
-
 	var results []*OptimizeResult
 
 	for i := range s.configs {
+		logger.Log.Step("Optimizing %s...", s.configs[i].Host.Name)
+
 		result, err := s.OptimizeHost(&s.configs[i])
 		results = append(results, result)
 
 		if err != nil {
-			logger.Log.Errorf("主机 %s 优化失败: %v", s.configs[i].Host.Name, err)
-			return fmt.Errorf("主机 %s 优化失败: %w", s.configs[i].Host.Name, err)
+			logger.Log.Failure("Failed to optimize %s", s.configs[i].Host.Name)
+			return fmt.Errorf("failed to optimize host %s: %w", s.configs[i].Host.Name, err)
 		}
 	}
 
 	PrintResults(results)
-	logger.Log.Info("=== 系统优化完成 ===")
 	return nil
 }
 
-// OptimizeHost 优化单个主机
+// OptimizeHost optimizes a single host
 func (s *Service) OptimizeHost(hostConfig *HostOptimizeConfig) (*OptimizeResult, error) {
-	logger.Log.Infof("优化主机: %s (%s)", hostConfig.Host.Name, hostConfig.Host.Address)
-
 	result := &OptimizeResult{
 		HostName: hostConfig.Host.Name,
 		HostIP:   hostConfig.Host.Address,
 		Success:  true,
 	}
 
-	// 检查root权限
+	// Check root permission
 	if err := s.checkRootPermission(hostConfig); err != nil {
 		result.Success = false
-		result.Error = fmt.Sprintf("权限检查失败: %v", err)
+		result.Error = fmt.Sprintf("permission check failed: %v", err)
 		return result, err
 	}
 
-	// 执行优化步骤
+	// Execute optimization steps
 	steps := []struct {
-		name      string
-		fn        func(*HostOptimizeConfig) (*StepResult, error)
-		required  bool
+		name     string
+		fn       func(*HostOptimizeConfig) (*StepResult, error)
+		required bool
 	}{
-		{"禁用防火墙", s.optimizeFirewall, true},
-		{"禁用SELinux", s.optimizeSELinux, true},
-		{"禁用Swap", s.optimizeSwap, true},
-		{"优化系统参数", s.sysctlOptimizer.Optimize, true},
-		{"优化系统限制", s.optimizeLimits, true},
+		{"Disable Firewall", s.optimizeFirewall, true},
+		{"Disable SELinux", s.optimizeSELinux, true},
+		{"Disable Swap", s.optimizeSwap, true},
+		{"Optimize Sysctl", s.sysctlOptimizer.Optimize, true},
+		{"Optimize Limits", s.optimizeLimits, true},
 	}
 
 	for _, step := range steps {
@@ -95,71 +92,69 @@ func (s *Service) OptimizeHost(hostConfig *HostOptimizeConfig) (*OptimizeResult,
 
 		if err != nil && step.required {
 			result.Success = false
-			result.Error = fmt.Sprintf("%s失败: %v", step.name, err)
+			result.Error = fmt.Sprintf("%s failed: %v", step.name, err)
 			return result, err
 		}
 	}
 
-	logger.Log.Infof("✓ 主机 %s 优化完成", hostConfig.Host.Name)
 	return result, nil
 }
 
-// checkRootPermission 检查root权限
+// checkRootPermission checks root permission
 func (s *Service) checkRootPermission(hostConfig *HostOptimizeConfig) error {
 	conn, err := s.sshManager.Connect(hostConfig.Host)
 	if err != nil {
-		return fmt.Errorf("SSH连接失败: %w", err)
+		return fmt.Errorf("SSH connection failed: %w", err)
 	}
 
 	stdout, _, err := conn.RunCommand("id -u")
 	if err != nil || stdout != "0\n" {
-		return fmt.Errorf("需要root权限")
+		return fmt.Errorf("root permission required")
 	}
 
 	return nil
 }
 
-// 以下为简化实现,实际应创建独立的优化器
 func (s *Service) optimizeFirewall(hostConfig *HostOptimizeConfig) (*StepResult, error) {
-	result := &StepResult{Name: "禁用防火墙"}
+	result := &StepResult{Name: "Disable Firewall"}
 	conn, _ := s.sshManager.Connect(hostConfig.Host)
 
-	// 禁用firewalld
-	conn.RunCommand("systemctl stop firewalld && systemctl disable firewalld")
-	// 禁用ufw
-	conn.RunCommand("ufw disable")
+	// Disable firewalld
+	conn.RunCommand("systemctl stop firewalld && systemctl disable firewalld 2>/dev/null")
+	// Disable ufw
+	conn.RunCommand("ufw disable 2>/dev/null")
 
 	result.Success = true
-	result.Message = "防火墙已禁用"
+	result.Message = "Firewall disabled"
 	return result, nil
 }
 
 func (s *Service) optimizeSELinux(hostConfig *HostOptimizeConfig) (*StepResult, error) {
-	result := &StepResult{Name: "禁用SELinux"}
+	result := &StepResult{Name: "Disable SELinux"}
 	conn, _ := s.sshManager.Connect(hostConfig.Host)
 
 	conn.RunCommand("setenforce 0 2>/dev/null")
-	conn.RunCommand("sed -i 's/^SELINUX=enforcing/SELINUX=disabled/' /etc/selinux/config")
+	conn.RunCommand("sed -i 's/^SELINUX=enforcing/SELINUX=disabled/' /etc/selinux/config 2>/dev/null")
 
 	result.Success = true
-	result.Message = "SELinux已禁用"
+	result.Message = "SELinux disabled"
 	return result, nil
 }
 
 func (s *Service) optimizeSwap(hostConfig *HostOptimizeConfig) (*StepResult, error) {
-	result := &StepResult{Name: "禁用Swap"}
+	result := &StepResult{Name: "Disable Swap"}
 	conn, _ := s.sshManager.Connect(hostConfig.Host)
 
 	conn.RunCommand("swapoff -a")
 	conn.RunCommand("sed -i '/swap/s/^/#/' /etc/fstab")
 
 	result.Success = true
-	result.Message = "Swap已禁用"
+	result.Message = "Swap disabled"
 	return result, nil
 }
 
 func (s *Service) optimizeLimits(hostConfig *HostOptimizeConfig) (*StepResult, error) {
-	result := &StepResult{Name: "优化系统限制"}
+	result := &StepResult{Name: "Optimize Limits"}
 	conn, _ := s.sshManager.Connect(hostConfig.Host)
 
 	script := `
@@ -176,11 +171,11 @@ EOF
 	conn.RunScript(script)
 
 	result.Success = true
-	result.Message = "系统限制已优化"
+	result.Message = "System limits optimized"
 	return result, nil
 }
 
-// NewDefaultOptimizeConfig 创建默认优化配置
+// NewDefaultOptimizeConfig creates default optimization configuration
 func NewDefaultOptimizeConfig() *OptimizeConfig {
 	return &OptimizeConfig{
 		Firewall: FirewallConfig{Disable: true},
@@ -191,23 +186,23 @@ func NewDefaultOptimizeConfig() *OptimizeConfig {
 	}
 }
 
-// PrintResults 打印优化结果
+// PrintResults prints optimization results
 func PrintResults(results []*OptimizeResult) {
-	logger.Log.Info("\n=== 系统优化结果 ===")
+	logger.Log.Info("\n=== System Optimization Results ===")
 
 	for _, result := range results {
-		logger.Log.Infof("\n主机: %s (%s)", result.HostName, result.HostIP)
+		logger.Log.Infof("\nHost: %s (%s)", result.HostName, result.HostIP)
 		if result.Success {
-			logger.Log.Info("  状态: ✓ 成功")
+			logger.Log.Info("  Status: ✓ Success")
 		} else {
-			logger.Log.Info("  状态: ✗ 失败")
+			logger.Log.Info("  Status: ✗ Failed")
 			if result.Error != "" {
-				logger.Log.Infof("  错误: %s", result.Error)
+				logger.Log.Infof("  Error: %s", result.Error)
 			}
 		}
 
 		if len(result.Steps) > 0 {
-			logger.Log.Info("  步骤:")
+			logger.Log.Info("  Steps:")
 			for _, step := range result.Steps {
 				status := "✓"
 				if !step.Success {
@@ -220,5 +215,5 @@ func PrintResults(results []*OptimizeResult) {
 		}
 	}
 
-	logger.Log.Info("\n==================")
+	logger.Log.Info("\n===================================")
 }

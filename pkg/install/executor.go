@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/rainbond/rainbond-offline-installer/internal/optimize"
 	"github.com/rainbond/rainbond-offline-installer/internal/storage/nfs"
 	"github.com/rainbond/rainbond-offline-installer/pkg/config/v1alpha1"
 	"github.com/rainbond/rainbond-offline-installer/pkg/logger"
@@ -263,25 +264,12 @@ func (e *Executor) phaseOptimize() error {
 
 	logger.Log.Info("Performing system optimization...")
 
-	for _, host := range e.clusterScope.Cluster.Hosts {
-		logger.Log.Step("Optimizing %s...", host.Name)
+	// Create optimize service
+	optimizeService := optimize.NewService(e.clusterScope.Cluster, e.clusterScope.SSHManager)
 
-		// Create machine scope
-		machineScope, err := scope.NewMachineScope(e.clusterScope, &host)
-		if err != nil {
-			logger.Log.Failure("Failed to create machine scope for %s", host.Name)
-			return fmt.Errorf("failed to create machine scope: %w", err)
-		}
-
-		// Connect to host
-		conn, err := e.clusterScope.SSHManager.Connect(&host)
-		if err != nil {
-			logger.Log.Failure("Failed to connect to %s", host.Name)
-			return fmt.Errorf("failed to connect to %s: %w", host.Name, err)
-		}
-		machineScope.Connection = conn
-
-		logger.Log.SubStep("Connected to %s successfully", host.Name)
+	// Run optimization on all hosts
+	if err := optimizeService.OptimizeAll(); err != nil {
+		return fmt.Errorf("system optimization failed: %w", err)
 	}
 
 	return nil

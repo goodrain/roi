@@ -81,12 +81,18 @@ func (s *Service) InstallServer(conn scope.SSHConnection) error {
 	osID, _, _ := conn.RunCommand("cat /etc/os-release | grep '^ID=' | cut -d'=' -f2 | tr -d '\"'")
 
 	var isRHEL bool
-	// Check if it's RHEL-based or Debian-based
-	if osID == "centos\n" || osID == "rhel\n" || osID == "rocky\n" || osID == "almalinux\n" || osID == "fedora\n" {
-		// RHEL/CentOS/Rocky/AlmaLinux/Fedora - use nfs-utils
+	var isSUSE bool
+	// Check OS type
+	if osID == "centos\n" || osID == "rhel\n" || osID == "rocky\n" || osID == "almalinux\n" || osID == "anolis\n" || osID == "fedora\n" {
+		// RHEL/CentOS/Rocky/AlmaLinux/Anolis/Fedora - use nfs-utils
 		isRHEL = true
 		packages = []string{"nfs-utils", "rpcbind"}
 		logger.Log.Info("Detected RHEL-based system, using nfs-utils package")
+	} else if osID == "suse\n" || osID == "opensuse\n" || osID == "opensuse-leap\n" || osID == "opensuse-tumbleweed\n" || osID == "sles\n" {
+		// SUSE/openSUSE - use nfs-kernel-server
+		isSUSE = true
+		packages = []string{"nfs-kernel-server", "rpcbind"}
+		logger.Log.Info("Detected SUSE-based system, using nfs-kernel-server package")
 	} else {
 		// Debian/Ubuntu - use nfs-kernel-server and nfs-common
 		isRHEL = false
@@ -98,9 +104,11 @@ func (s *Service) InstallServer(conn scope.SSHConnection) error {
 	var packagesToInstall []string
 	for _, pkg := range packages {
 		var checkCmd string
-		if isRHEL {
+		if isRHEL || isSUSE {
+			// RPM-based systems (RHEL/SUSE)
 			checkCmd = fmt.Sprintf("rpm -q %s >/dev/null 2>&1 && echo 'installed' || echo 'not_installed'", pkg)
 		} else {
+			// Debian-based systems
 			checkCmd = fmt.Sprintf("dpkg -l %s 2>/dev/null | grep -q '^ii' && echo 'installed' || echo 'not_installed'", pkg)
 		}
 
@@ -320,11 +328,17 @@ func (s *Service) InstallClient(conn scope.SSHConnection) error {
 
 	var packages []string
 	var isRHEL bool
-	if osID == "centos\n" || osID == "rhel\n" || osID == "rocky\n" || osID == "almalinux\n" || osID == "fedora\n" {
-		// RHEL/CentOS/Rocky/AlmaLinux/Fedora - use nfs-utils
+	var isSUSE bool
+	if osID == "centos\n" || osID == "rhel\n" || osID == "rocky\n" || osID == "almalinux\n" || osID == "anolis\n" || osID == "fedora\n" {
+		// RHEL/CentOS/Rocky/AlmaLinux/Anolis/Fedora - use nfs-utils
 		isRHEL = true
 		packages = []string{"nfs-utils"}
 		logger.Log.Info("Detected RHEL-based system, using nfs-utils package")
+	} else if osID == "suse\n" || osID == "opensuse\n" || osID == "opensuse-leap\n" || osID == "opensuse-tumbleweed\n" || osID == "sles\n" {
+		// SUSE/openSUSE - use nfs-client
+		isSUSE = true
+		packages = []string{"nfs-client"}
+		logger.Log.Info("Detected SUSE-based system, using nfs-client package")
 	} else {
 		// Debian/Ubuntu - use nfs-common
 		isRHEL = false
@@ -336,9 +350,11 @@ func (s *Service) InstallClient(conn scope.SSHConnection) error {
 	var packagesToInstall []string
 	for _, pkg := range packages {
 		var checkCmd string
-		if isRHEL {
+		if isRHEL || isSUSE {
+			// RPM-based systems (RHEL/SUSE)
 			checkCmd = fmt.Sprintf("rpm -q %s >/dev/null 2>&1 && echo 'installed' || echo 'not_installed'", pkg)
 		} else {
+			// Debian-based systems
 			checkCmd = fmt.Sprintf("dpkg -l %s 2>/dev/null | grep -q '^ii' && echo 'installed' || echo 'not_installed'", pkg)
 		}
 
