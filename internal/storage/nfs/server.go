@@ -83,8 +83,8 @@ func (s *Service) InstallServer(conn scope.SSHConnection) error {
 	var isRHEL bool
 	var isSUSE bool
 	// Check OS type
-	if osID == "centos\n" || osID == "rhel\n" || osID == "rocky\n" || osID == "almalinux\n" || osID == "anolis\n" || osID == "fedora\n" {
-		// RHEL/CentOS/Rocky/AlmaLinux/Anolis/Fedora - use nfs-utils
+	if osID == "centos\n" || osID == "rhel\n" || osID == "rocky\n" || osID == "almalinux\n" || osID == "anolis\n" || osID == "alinux\n" || osID == "alios\n" || osID == "fedora\n" {
+		// RHEL/CentOS/Rocky/AlmaLinux/Anolis/Alinux/Fedora - use nfs-utils
 		isRHEL = true
 		packages = []string{"nfs-utils", "rpcbind"}
 		logger.Log.Info("Detected RHEL-based system, using nfs-utils package")
@@ -329,8 +329,8 @@ func (s *Service) InstallClient(conn scope.SSHConnection) error {
 	var packages []string
 	var isRHEL bool
 	var isSUSE bool
-	if osID == "centos\n" || osID == "rhel\n" || osID == "rocky\n" || osID == "almalinux\n" || osID == "anolis\n" || osID == "fedora\n" {
-		// RHEL/CentOS/Rocky/AlmaLinux/Anolis/Fedora - use nfs-utils
+	if osID == "centos\n" || osID == "rhel\n" || osID == "rocky\n" || osID == "almalinux\n" || osID == "anolis\n" || osID == "alinux\n" || osID == "alios\n" || osID == "fedora\n" {
+		// RHEL/CentOS/Rocky/AlmaLinux/Anolis/Alinux/Fedora - use nfs-utils
 		isRHEL = true
 		packages = []string{"nfs-utils"}
 		logger.Log.Info("Detected RHEL-based system, using nfs-utils package")

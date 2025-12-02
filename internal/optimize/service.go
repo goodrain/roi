@@ -188,10 +188,10 @@ func NewDefaultOptimizeConfig() *OptimizeConfig {
 
 // PrintResults prints optimization results
 func PrintResults(results []*OptimizeResult) {
-	logger.Log.Info("\n=== System Optimization Results ===")
+	logger.Log.Info("=== System Optimization Results ===")
 
 	for _, result := range results {
-		logger.Log.Infof("\nHost: %s (%s)", result.HostName, result.HostIP)
+		logger.Log.Infof("Host: %s (%s)", result.HostName, result.HostIP)
 		if result.Success {
 			logger.Log.Info("  Status: ✓ Success")
 		} else {
@@ -215,5 +215,5 @@ func PrintResults(results []*OptimizeResult) {
 		}
 	}
 
-	logger.Log.Info("\n===================================")
+	logger.Log.Info("===================================")
 }

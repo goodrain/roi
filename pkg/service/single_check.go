@@ -95,7 +95,7 @@ func (s *SingleNodeCheckServiceImpl) RunBasicChecks() error {
 	// Display results
 	s.displayResults(result)
 
-	// Check if passed
+	// Check if there are any errors or warnings
 	if !result.Pass {
 		logger.Log.Error("")
 		logger.Log.Error("=" + strings.Repeat("=", 60))
@@ -110,13 +110,26 @@ func (s *SingleNodeCheckServiceImpl) RunBasicChecks() error {
 		logger.Log.Warn("")
 		logger.Log.Warn("⚠️  Continuing installation despite failed checks...")
 		logger.Log.Warn("")
-	}
+	} else if len(result.Warnings) > 0 {
+		// Passed but has warnings - ask for confirmation
+		logger.Log.Info("")
 
-	logger.Log.Info("")
-	logger.Log.Info("=" + strings.Repeat("=", 60))
-	logger.Log.Info("   ✓ All basic checks PASSED")
-	logger.Log.Info("=" + strings.Repeat("=", 60))
-	logger.Log.Info("")
+		// Ask user for confirmation to continue
+		if err := s.confirmContinueWithWarnings(result); err != nil {
+			return err
+		}
+
+		logger.Log.Info("")
+		logger.Log.Info("⚠️  Continuing installation with warnings...")
+		logger.Log.Info("")
+	} else {
+		// All checks passed without warnings
+		logger.Log.Info("")
+		logger.Log.Info("=" + strings.Repeat("=", 60))
+		logger.Log.Info("   ✓ All basic checks PASSED")
+		logger.Log.Info("=" + strings.Repeat("=", 60))
+		logger.Log.Info("")
+	}
 
 	return nil
 }
@@ -258,6 +271,27 @@ func (s *SingleNodeCheckServiceImpl) confirmContinue(result *single.BasicCheckRe
 		logger.Log.Info("")
 		logger.Log.Info("Installation cancelled by user")
 		return fmt.Errorf("installation cancelled: environment requirements not met")
+	}
+
+	return nil
+}
+
+// confirmContinueWithWarnings asks user for confirmation when there are warnings
+func (s *SingleNodeCheckServiceImpl) confirmContinueWithWarnings(result *single.BasicCheckResult) error {
+	logger.Log.Warn("⚠️  Environment has warnings that may affect performance or stability.")
+	logger.Log.Info("")
+
+	fmt.Print("Continue with installation? [y/N]: ")
+
+	var response string
+	fmt.Scanln(&response)
+
+	response = strings.ToLower(strings.TrimSpace(response))
+
+	if response != "y" && response != "yes" {
+		logger.Log.Info("")
+		logger.Log.Info("Installation cancelled by user")
+		return fmt.Errorf("installation cancelled: user chose not to continue with warnings")
 	}
 
 	return nil
