@@ -20,14 +20,7 @@ func StopRKE2Service(conn scope.SSHConnection) error {
 func UninstallRKE2(conn scope.SSHConnection, nodeType string) error {
 	logger.Log.Info("Uninstalling RKE2...")
 
-	var script string
-	if nodeType == "server" {
-		script = "/usr/local/bin/rke2-uninstall.sh"
-	} else {
-		script = "/usr/local/bin/rke2-agent-uninstall.sh"
-	}
-
-	stdout, stderr, err := conn.RunCommand(script)
+	stdout, stderr, err := conn.RunCommand("/usr/local/bin/rke2-uninstall.sh")
 	if err != nil {
 		logger.Log.Warnf("Uninstall script failed (continuing anyway): %s", stderr)
 		logger.Log.Debugf("Uninstall stdout: %s", stdout)
