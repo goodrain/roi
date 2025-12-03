@@ -44,13 +44,10 @@ Examples:
   roi download
 
   # Download with specific versions
-  roi download --rke2-version v1.30.4+rke2r1 --rbd-version v6.4.0-release
+  roi download --rbd-version v6.4.0-release
 
   # Download for specific architecture (default: auto-detect current machine)
-  roi download --arch amd64
-
-  # Auto-confirm without prompting
-  roi download -y`,
+  roi download --arch amd64`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return runDownload(outputDir, components, concurrent, dryRun, autoConfirm, rke2Version, rbdVersion, arch)
 		},
@@ -64,6 +61,13 @@ Examples:
 	cmd.Flags().StringVar(&rke2Version, "rke2-version", "", "RKE2 version to download (default: from cluster defaults)")
 	cmd.Flags().StringVar(&rbdVersion, "rbd-version", "", "Rainbond version to download (default: from cluster defaults)")
 	cmd.Flags().StringVar(&arch, "arch", "", "Architecture (amd64 or arm64, default: auto-detect)")
+
+	cmd.Flags().MarkHidden("concurrent")
+	cmd.Flags().MarkHidden("dry-run")
+	cmd.Flags().MarkHidden("rke2-version")
+	cmd.Flags().MarkHidden("yes")
+	cmd.Flags().MarkHidden("output-dir")
+	cmd.Flags().MarkHidden("components")
 
 	return cmd
 }

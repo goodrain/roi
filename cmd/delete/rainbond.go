@@ -16,7 +16,7 @@ func newDeleteRainbondCmd() *cobra.Command {
 
 	cmd := &cobra.Command{
 		Use:   "rainbond",
-		Short: "Uninstall Rainbond application from the cluster",
+		Short: "Uninstall Rainbond from the cluster",
 		Long: `Uninstall Rainbond application from the Kubernetes cluster.
 
 This will:

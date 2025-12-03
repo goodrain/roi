@@ -6,11 +6,8 @@ import "github.com/spf13/cobra"
 func NewAddCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "add",
-		Short: "Add resources to the cluster",
-		Long: `Add resources to an existing cluster.
-
-Available subcommands:
-  node - Add nodes to the cluster`,
+		Short: "Add node to the cluster",
+		Long:  "Add node resources to an existing cluster.",
 	}
 
 	cmd.AddCommand(newAddNodeCmd())

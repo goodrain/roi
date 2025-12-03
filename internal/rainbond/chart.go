@@ -159,20 +159,16 @@ func (d *ChartDownloader) downloadFile(url, destPath string) error {
 
 // GetChartPath 获取Chart文件路径（从本地离线包）
 func GetChartPath(config *InstallConfig) (string, error) {
-	// 如果配置了Chart路径且文件存在，直接使用
-	if config.ChartPath != "" {
-		if _, err := os.Stat(config.ChartPath); err == nil {
-			logger.Log.Infof("Using configured chart: %s", config.ChartPath)
-			return config.ChartPath, nil
-		}
-		logger.Log.Warnf("Configured chart path not found: %s", config.ChartPath)
+	// 使用配置的Chart路径
+	chartPath := config.ChartPath
+	if chartPath == "" {
+		chartPath = DefaultChartPath
 	}
 
-	// 检查 offline-packages 目录（固定文件名）
-	offlineChartPath := "./offline-packages/rainbond.tgz"
-	if _, err := os.Stat(offlineChartPath); err == nil {
-		logger.Log.Infof("Using chart from offline packages: %s", offlineChartPath)
-		return offlineChartPath, nil
+	// 检查文件是否存在
+	if _, err := os.Stat(chartPath); err == nil {
+		logger.Log.Infof("Using Rainbond chart: %s", chartPath)
+		return chartPath, nil
 	}
 
 	// Chart 文件未找到，提示用户下载
@@ -180,11 +176,11 @@ func GetChartPath(config *InstallConfig) (string, error) {
 	logger.Log.Error("Rainbond Chart file not found")
 	logger.Log.Error("")
 	logger.Log.Error("Expected location:")
-	logger.Log.Errorf("  %s", offlineChartPath)
+	logger.Log.Errorf("  %s", chartPath)
 	logger.Log.Error("")
 	logger.Log.Error("Please download offline packages first by running:")
 	logger.Log.Error("  roi download")
 	logger.Log.Error("")
 
-	return "", fmt.Errorf("chart file not found, please run 'roi download' first")
+	return "", fmt.Errorf("chart file not found at %s, please run 'roi download' first", chartPath)
 }

@@ -29,7 +29,7 @@ Quick Start:
 
 For more information:
   roi <command> --help
-  https://www.rainbond.com/docs`,
+  https://www.rainbond.com/docs/installation/offline/roi/quickstart`,
 		Version: "v1.0.0",
 		PersistentPreRunE: func(cmd *cobra.Command, args []string) error {
 			// Initialize logger before any command runs
