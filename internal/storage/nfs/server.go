@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/rainbond/rainbond-offline-installer/pkg/logger"
+	"github.com/rainbond/rainbond-offline-installer/pkg/packages"
 	"github.com/rainbond/rainbond-offline-installer/pkg/scope"
 )
 
@@ -57,36 +58,39 @@ func (s *Service) InstallServer(conn scope.SSHConnection) error {
 		logger.Log.Info("NFS server is running but share path not configured, updating configuration...")
 	}
 
-	// Step 1: Install NFS server packages using repository manager
-	logger.Log.Info("Setting up repository and installing NFS packages...")
+	// Step 1: Check if NFS packages are installed (skip automatic installation)
+	logger.Log.Info("Checking NFS packages...")
+
+	// TODO: Automatic package installation is disabled
+	// Users need to manually install: nfs-utils/nfs-kernel-server, rpcbind
+	// Uncomment the code below when automatic installation is ready
 
 	// Detect OS type
-	osID, _, _ := conn.RunCommand("cat /etc/os-release | grep '^ID=' | cut -d'=' -f2 | tr -d '\"'")
-	osID = strings.TrimSpace(osID)
+	// osID, _, _ := conn.RunCommand("cat /etc/os-release | grep '^ID=' | cut -d'=' -f2 | tr -d '\"'")
+	// osID = strings.TrimSpace(osID)
+	// var isRHEL bool
+	// var packageFile string
+	// var packageDir string
+	// if osID == "centos" || osID == "rhel" || osID == "rocky" || osID == "almalinux" || osID == "anolis" || osID == "alinux" || osID == "alios" || osID == "fedora" {
+	// 	isRHEL = true
+	// 	packageFile = "centos-nfs-lvm-packages.tar.gz"
+	// 	packageDir = "centos-nfs-lvm-packages"
+	// 	logger.Log.Info("Detected RHEL-based system")
+	// } else {
+	// 	isRHEL = false
+	// 	packageFile = "ubuntu-nfs-lvm-packages.tar.gz"
+	// 	packageDir = "ubuntu-nfs-lvm-packages"
+	// 	logger.Log.Info("Detected Ubuntu system")
+	// }
+	// logger.Log.Info("Installing NFS server packages...")
+	// if err := installNFSPackages(conn, isRHEL, packageFile, packageDir); err != nil {
+	// 	return fmt.Errorf("failed to install NFS packages: %w", err)
+	// }
+	// logger.Log.Info("✓ NFS server packages installed")
 
-	var isRHEL bool
-	var packageFile string
-	var packageDir string
-
-	// Determine OS type and package info
-	if osID == "centos" || osID == "rhel" || osID == "rocky" || osID == "almalinux" || osID == "anolis" || osID == "alinux" || osID == "alios" || osID == "fedora" {
-		isRHEL = true
-		packageFile = "centos-nfs-lvm-packages.tar.gz"
-		packageDir = "centos-nfs-lvm-packages"
-		logger.Log.Info("Detected RHEL-based system")
-	} else {
-		isRHEL = false
-		packageFile = "ubuntu-nfs-lvm-packages.tar.gz"
-		packageDir = "ubuntu-nfs-lvm-packages"
-		logger.Log.Info("Detected Ubuntu system")
-	}
-
-	// Install NFS packages
-	logger.Log.Info("Installing NFS server packages...")
-	if err := installNFSPackages(conn, isRHEL, packageFile, packageDir); err != nil {
-		return fmt.Errorf("failed to install NFS packages: %w", err)
-	}
-	logger.Log.Info("✓ NFS server packages installed")
+	logger.Log.Warn("⚠️ Please ensure NFS packages are manually installed:")
+	logger.Log.Warn("    - CentOS/RHEL: yum install -y nfs-utils")
+	logger.Log.Warn("    - Ubuntu: apt install -y nfs-kernel-server nfs-common rpcbind")
 
 	// Step 2: Start and enable rpcbind
 	logger.Log.Info("Starting rpcbind service...")
@@ -320,9 +324,77 @@ func (s *Service) GetServerStatus(conn scope.SSHConnection) (*ServerStatus, erro
 	return status, nil
 }
 
+// detectOSInfo 检测目标服务器的操作系统信息
+// 返回：osType ("ubuntu" 或 "centos"), osVersion ("22.04", "24.04", "stream-8", "stream-9"), arch ("amd64" 或 "arm64")
+func detectOSInfo(conn scope.SSHConnection) (osType, osVersion, arch string, err error) {
+	// 检测架构
+	archOutput, _, err := conn.RunCommand("uname -m")
+	if err != nil {
+		return "", "", "", fmt.Errorf("failed to detect architecture: %w", err)
+	}
+	archOutput = strings.TrimSpace(archOutput)
+
+	// 标准化架构名称
+	switch archOutput {
+	case "x86_64", "amd64":
+		arch = "amd64"
+	case "aarch64", "arm64":
+		arch = "arm64"
+	default:
+		return "", "", "", fmt.Errorf("unsupported architecture: %s (only amd64 and arm64 are supported)", archOutput)
+	}
+
+	// 检测操作系统
+	osIDOutput, _, _ := conn.RunCommand("cat /etc/os-release | grep '^ID=' | cut -d'=' -f2 | tr -d '\"'")
+	osID := strings.TrimSpace(osIDOutput)
+
+	versionIDOutput, _, _ := conn.RunCommand("cat /etc/os-release | grep '^VERSION_ID=' | cut -d'=' -f2 | tr -d '\"'")
+	versionID := strings.TrimSpace(versionIDOutput)
+
+	// 判断操作系统类型和版本
+	if osID == "ubuntu" {
+		osType = "ubuntu"
+		osVersion = versionID // "22.04" or "24.04"
+	} else if osID == "centos" {
+		osType = "centos"
+		// 对于 CentOS Stream，需要特殊处理
+		// CentOS Stream 8: VERSION_ID="8"
+		// CentOS Stream 9: VERSION_ID="9"
+		if versionID == "8" || versionID == "9" {
+			osVersion = fmt.Sprintf("stream-%s", versionID)
+		} else {
+			return "", "", "", fmt.Errorf("unsupported CentOS version: %s (only CentOS Stream 8 and 9 are supported)", versionID)
+		}
+	} else {
+		return "", "", "", fmt.Errorf("unsupported OS: %s (only Ubuntu and CentOS are supported)", osID)
+	}
+
+	return osType, osVersion, arch, nil
+}
+
 // installNFSPackages uploads and installs NFS packages from local tar.gz archive
 func installNFSPackages(conn scope.SSHConnection, isRHEL bool, packageFile, packageDir string) error {
-	// Check if packages are already installed
+	// 1. 检测目标服务器的操作系统信息
+	osType, osVersion, arch, err := detectOSInfo(conn)
+	if err != nil {
+		return fmt.Errorf("failed to detect OS info: %w", err)
+	}
+
+	logger.Log.Infof("Detected OS: %s %s (%s)", osType, osVersion, arch)
+
+	// 2. 检查操作系统版本是否支持
+	if !packages.IsOSVersionSupported(osType, osVersion) {
+		return fmt.Errorf("❌ Unsupported OS version: %s %s\n\n"+
+			"Supported versions:\n"+
+			"  - Ubuntu: 22.04, 24.04\n"+
+			"  - CentOS Stream: 8, 9\n\n"+
+			"NFS/LVM packages are OS-version specific and must match exactly.\n"+
+			"Please manually install nfs-utils, rpcbind, lvm2, and xfsprogs on this system,\n"+
+			"or use a supported OS version.\n",
+			osType, osVersion)
+	}
+
+	// 3. Check if packages are already installed
 	if isRHEL {
 		// Check for nfs-utils on RHEL-based systems
 		stdout, _, _ := conn.RunCommand("rpm -q nfs-utils 2>/dev/null")
@@ -339,58 +411,94 @@ func installNFSPackages(conn scope.SSHConnection, isRHEL bool, packageFile, pack
 		}
 	}
 
-	// Local package path (from offline-packages directory)
-	localPackagePath := fmt.Sprintf("./offline-packages/%s", packageFile)
+	// 4. 获取对应的包 URL 和本地路径
+	downloadURL, localPath := packages.GetNFSLVMPackageURL(osType, osVersion, arch)
+	localPackagePath := fmt.Sprintf("./offline-packages/%s", localPath)
 
-	// Remote package path in /tmp
-	remotePackagePath := fmt.Sprintf("/tmp/%s", packageFile)
+	logger.Log.Infof("Using package: %s", localPath)
 
-	// Upload package file to remote host
-	logger.Log.Infof("Uploading package %s to remote host...", packageFile)
+	// 5. 检查本地包是否存在
+	// 这里简单检查文件是否存在，实际上在 Upload 时如果文件不存在会报错
+	// 可以考虑先检查文件，给出更友好的提示
+
+	// 确定远程包文件名（从 localPath 中提取文件名）
+	parts := strings.Split(localPath, "/")
+	remoteFileName := parts[len(parts)-1]
+	remotePackagePath := fmt.Sprintf("/tmp/%s", remoteFileName)
+
+	// 确定解压后的目录名（去掉 .tar.gz 后缀）
+	remoteDirName := strings.TrimSuffix(remoteFileName, ".tar.gz")
+
+	// 6. Upload package file to remote host
+	logger.Log.Infof("Uploading package %s to remote host...", remoteFileName)
 	if err := conn.Upload(localPackagePath, remotePackagePath); err != nil {
-		return fmt.Errorf("failed to upload package: %w", err)
+		// 提供更详细的错误信息，包括如何手动下载
+		return fmt.Errorf("failed to upload package: %w\n\n"+
+			"Package not found locally. Please download it first:\n"+
+			"  wget %s -O %s\n", err, downloadURL, localPackagePath)
 	}
 	logger.Log.Info("✓ Package uploaded")
 
-	// Extract package in /tmp
+	// 7. Extract package in /tmp
 	logger.Log.Info("Extracting packages...")
-	extractCmd := fmt.Sprintf("cd /tmp && tar -xzf %s", packageFile)
+	extractCmd := fmt.Sprintf("cd /tmp && tar -xzf %s", remoteFileName)
 	_, stderr, err := conn.RunCommand(extractCmd)
 	if err != nil {
 		return fmt.Errorf("failed to extract package: %s", stderr)
 	}
 	logger.Log.Info("✓ Packages extracted")
 
-	// Install packages
+	// 8. Install packages
 	logger.Log.Info("Installing packages...")
 	var installCmd string
 	if isRHEL {
-		// For CentOS/RHEL: use rpm to install all .rpm files
-		installCmd = fmt.Sprintf("cd /tmp/%s && rpm -Uvh --replacepkgs *.rpm 2>&1 || true", packageDir)
+		// For CentOS/RHEL: use yum localinstall to handle dependencies
+		// First try yum localinstall (better dependency handling)
+		installCmd = fmt.Sprintf("cd /tmp/%s && yum localinstall -y *.rpm 2>&1", remoteDirName)
 	} else {
 		// For Ubuntu: use dpkg to install all .deb files
-		installCmd = fmt.Sprintf("cd /tmp/%s && dpkg -i *.deb 2>&1 || true", packageDir)
+		installCmd = fmt.Sprintf("cd /tmp/%s && dpkg -i *.deb 2>&1", remoteDirName)
 	}
 
 	stdout, stderr, err := conn.RunCommand(installCmd)
-	if err != nil {
-		logger.Log.Warnf("Package installation had warnings: %s", stderr)
-		// Don't fail - some packages might already be installed
+	logger.Log.Infof("Install output:\n%s", stdout)
+	if err != nil && stderr != "" {
+		logger.Log.Warnf("Package installation stderr: %s", stderr)
+
+		// If yum failed, try rpm with nodeps as fallback
+		if isRHEL {
+			logger.Log.Info("Retrying with rpm --nodeps...")
+			installCmd = fmt.Sprintf("cd /tmp/%s && rpm -Uvh --replacepkgs --nodeps *.rpm 2>&1", remoteDirName)
+			stdout, _, _ = conn.RunCommand(installCmd)
+			logger.Log.Infof("Retry output:\n%s", stdout)
+		}
 	}
 
-	if stdout != "" {
-		logger.Log.Debugf("Install output: %s", stdout)
-	}
-
-	// Fix any missing dependencies (best effort)
+	// 9. Fix any missing dependencies (best effort)
 	if !isRHEL {
 		logger.Log.Debug("Fixing any missing dependencies...")
 		conn.RunCommand("apt-get install -f -y 2>&1 || true")
 	}
 
-	// Clean up extracted directory and tar file
-	conn.RunCommand(fmt.Sprintf("rm -rf /tmp/%s %s", packageDir, remotePackagePath))
+	// 10. Verify installation
+	logger.Log.Info("Verifying installation...")
+	if isRHEL {
+		verifyCmd := "command -v mount.nfs && rpm -q nfs-utils"
+		stdout, _, err := conn.RunCommand(verifyCmd)
+		if err != nil || stdout == "" {
+			return fmt.Errorf("NFS client installation verification failed: mount.nfs command not found")
+		}
+	} else {
+		verifyCmd := "command -v mount.nfs && dpkg -l nfs-common | grep '^ii'"
+		stdout, _, err := conn.RunCommand(verifyCmd)
+		if err != nil || stdout == "" {
+			return fmt.Errorf("NFS client installation verification failed: mount.nfs command not found")
+		}
+	}
 
-	logger.Log.Info("✓ Packages installed")
+	// 11. Clean up extracted directory and tar file
+	conn.RunCommand(fmt.Sprintf("rm -rf /tmp/%s %s", remoteDirName, remotePackagePath))
+
+	logger.Log.Info("✓ Packages installed and verified")
 	return nil
 }

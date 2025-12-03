@@ -46,23 +46,24 @@ func (a *Analyzer) Analyze() (*PackageManifest, error) {
 	// }
 
 	// 3. 存储包
-	// NFS Server（使用 ISO 本地源，不需要下载包）
-	if a.cluster.Storage.NFS.Enabled {
-		nfsPkgs := GetNFSPackages()
-		manifest.AddPackages(nfsPkgs)
+	// TODO: NFS/LVM 包安装已禁用，用户需要手动安装
+	// NFS Server packages (commented out - manual installation required)
+	// if a.cluster.Storage.NFS.Enabled {
+	// 	nfsPkgs := GetNFSPackages()
+	// 	manifest.AddPackages(nfsPkgs)
+	// }
 
-		// NFS Client Provisioner Chart（需要下载）
-		if a.cluster.Storage.NFS.StorageClass.Enabled {
-			nfsClientPkgs := GetNFSClientPackages("")
-			manifest.AddPackages(nfsClientPkgs)
-		}
+	// NFS Client Provisioner Chart（需要下载）
+	if a.cluster.Storage.NFS.Enabled && a.cluster.Storage.NFS.StorageClass.Enabled {
+		nfsClientPkgs := GetNFSClientPackages("")
+		manifest.AddPackages(nfsClientPkgs)
 	}
 
-	// LVM（使用 ISO 本地源，不需要下载包）
-	if a.cluster.Storage.LVM.Enabled {
-		lvmPkgs := GetLVMPackages()
-		manifest.AddPackages(lvmPkgs)
-	}
+	// LVM packages (commented out - manual installation required)
+	// if a.cluster.Storage.LVM.Enabled {
+	// 	lvmPkgs := GetLVMPackages()
+	// 	manifest.AddPackages(lvmPkgs)
+	// }
 
 	// 4. MySQL 包（如果启用）
 	if a.cluster.Database.MySQL.Enabled {
@@ -101,20 +102,24 @@ func (a *Analyzer) AnalyzeComponents(components []string) (*PackageManifest, err
 
 	// Storage
 	if componentMap["storage"] {
-		if a.cluster.Storage.NFS.Enabled {
-			nfsPkgs := GetNFSPackages()
-			manifest.AddPackages(nfsPkgs)
+		// TODO: NFS/LVM 包安装已禁用，用户需要手动安装
+		// NFS Server packages (commented out - manual installation required)
+		// if a.cluster.Storage.NFS.Enabled {
+		// 	nfsPkgs := GetNFSPackages()
+		// 	manifest.AddPackages(nfsPkgs)
+		// }
 
-			// NFS Client Provisioner Chart（需要下载）
-			if a.cluster.Storage.NFS.StorageClass.Enabled {
-				nfsClientPkgs := GetNFSClientPackages("")
-				manifest.AddPackages(nfsClientPkgs)
-			}
+		// NFS Client Provisioner Chart（需要下载）
+		if a.cluster.Storage.NFS.Enabled && a.cluster.Storage.NFS.StorageClass.Enabled {
+			nfsClientPkgs := GetNFSClientPackages("")
+			manifest.AddPackages(nfsClientPkgs)
 		}
-		if a.cluster.Storage.LVM.Enabled {
-			lvmPkgs := GetLVMPackages()
-			manifest.AddPackages(lvmPkgs)
-		}
+
+		// LVM packages (commented out - manual installation required)
+		// if a.cluster.Storage.LVM.Enabled {
+		// 	lvmPkgs := GetLVMPackages()
+		// 	manifest.AddPackages(lvmPkgs)
+		// }
 	}
 
 	// MySQL

@@ -11,15 +11,24 @@ import (
 
 // PrepareSystemDependencies prepares system dependencies for new nodes
 func PrepareSystemDependencies(clusterScope *scope.ClusterScope, nodes []*v1alpha1.HostConfig) error {
-	cluster := clusterScope.Cluster
+	// cluster := clusterScope.Cluster
+
+	// TODO: NFS/LVM automatic installation is disabled for now
+	// Users need to manually install nfs-utils, rpcbind, lvm2, xfsprogs
+	// Uncomment below when automatic installation is ready
 
 	// Check if cluster uses NFS storage
-	if cluster.Storage.NFS.Enabled {
-		logger.Log.Info("Installing NFS client on new nodes...")
-		if err := installNFSClient(clusterScope, nodes); err != nil {
-			logger.Log.Warnf("Failed to install NFS client: %v (continuing anyway)", err)
-		}
-	}
+	// if cluster.Storage.NFS.Enabled {
+	// 	logger.Log.Info("Installing NFS client on new nodes...")
+	// 	if err := installNFSClient(clusterScope, nodes); err != nil {
+	// 		logger.Log.Warnf("Failed to install NFS client: %v (continuing anyway)", err)
+	// 	}
+	// }
+
+	logger.Log.Info("System dependency preparation skipped (NFS/LVM auto-install disabled)")
+	logger.Log.Info("Please ensure the following packages are manually installed if needed:")
+	logger.Log.Info("  - For NFS: nfs-utils (CentOS) or nfs-common (Ubuntu), rpcbind")
+	logger.Log.Info("  - For LVM: lvm2, xfsprogs")
 
 	// Add more dependencies here if needed
 	// - Container runtime prerequisites

@@ -90,23 +90,25 @@ func (s *StorageServiceImpl) PostCheck() error {
 func (s *StorageServiceImpl) ConfigureLVM() error {
 	cluster := s.machineScope.ClusterScope.Cluster
 	conn := s.machineScope.Connection
-
 	logger.Log.Infof("Configuring LVM on host: %s", s.machineScope.Host.Name)
 
-	// Create auto executor
+	// Note: Package installation is disabled in lvm.AutoExecutor.checkPrerequisites()
+	// Users need to manually install lvm2, xfsprogs
+	// But the LVM configuration (VG/LV creation, formatting, mounting) will proceed
 	autoExecutor := lvm.NewAutoExecutor(conn, cluster)
-
-	// Execute automatic configuration
 	if err := autoExecutor.AutoExecute(); err != nil {
 		return fmt.Errorf("failed to configure LVM: %w", err)
 	}
-
 	logger.Log.Infof("✓ LVM configured successfully on %s", s.machineScope.Host.Name)
+
 	return nil
 }
 
 // SetupNFSServer sets up NFS server
 func (s *StorageServiceImpl) SetupNFSServer() error {
+	// Note: Package installation is disabled in nfs.InstallServer()
+	// Users need to manually install nfs-utils/nfs-kernel-server, rpcbind
+	// But the service configuration (starting services, creating directories, configuring exports) will proceed
 	nfsService := nfs.NewService(s.machineScope.ClusterScope.Cluster, s.machineScope.ClusterScope.SSHManager)
 	return nfsService.InstallServer(s.machineScope.Connection)
 }
