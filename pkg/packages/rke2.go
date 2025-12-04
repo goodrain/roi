@@ -45,7 +45,7 @@ func GetRKE2Packages(version, arch string) []Package {
 				fmt.Sprintf("https://pkg.rainbond.com/rke2/releases/download/%s/rke2.linux-%s.tar.gz", version, rke2Arch),
 			},
 			LocalPath: fmt.Sprintf("rke2.linux-%s.tar.gz", rke2Arch),
-			Size:      520 * 1024 * 1024, // 约 520MB
+			Size:      50 * 1024 * 1024, // 约 520MB
 			Required:  true,
 		},
 
@@ -59,7 +59,7 @@ func GetRKE2Packages(version, arch string) []Package {
 				fmt.Sprintf("https://pkg.rainbond.com/rke2/releases/download/%s/rke2-images.linux-%s.tar.zst", version, rke2Arch),
 			},
 			LocalPath: fmt.Sprintf("rke2-images.linux-%s.tar.zst", rke2Arch),
-			Size:      1200 * 1024 * 1024, // 约 1.2GB
+			Size:      900 * 1024 * 1024,
 			Required:  true,
 		},
 
