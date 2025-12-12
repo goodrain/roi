@@ -99,7 +99,27 @@ func (s *ProductionCheckServiceImpl) RunProductionChecks() error {
 			fmt.Println("\n    ✗ Production checks FAILED - environment does not meet requirements")
 			fmt.Println(errorSummary)
 
-			// Ask user for confirmation
+			// Check if any node has disk space issues - this is a critical error that cannot be bypassed
+			hasDiskSpaceError := false
+			for _, result := range report.HardwareResults {
+				for _, err := range result.Errors {
+					if strings.Contains(err, "Insufficient disk space") {
+						hasDiskSpaceError = true
+						break
+					}
+				}
+				if hasDiskSpaceError {
+					break
+				}
+			}
+
+			if hasDiskSpaceError {
+				logger.Log.Error("❌ Installation cannot continue: One or more nodes have insufficient disk space")
+				logger.Log.Error("   Please free up disk space or use systems with adequate storage")
+				return fmt.Errorf("installation cancelled: insufficient disk space on one or more nodes")
+			}
+
+			// Ask user for confirmation for other errors
 			if err := s.confirmContinue(); err != nil {
 				return err
 			}

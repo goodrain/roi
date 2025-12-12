@@ -140,6 +140,22 @@ func (d *Downloader) downloadWithRetry(url, dest string) error {
 
 // download 执行实际下载
 func (d *Downloader) download(url, dest string) error {
+	// 先尝试使用 HTTP/2（默认行为）
+	err := d.downloadWithHTTPVersion(url, dest, false)
+	if err != nil {
+		// 如果是 stream error，尝试降级到 HTTP/1.1
+		errStr := err.Error()
+		if strings.Contains(errStr, "stream error") || strings.Contains(errStr, "INTERNAL_ERROR") {
+			logger.Log.Warnf("HTTP/2 stream error detected, falling back to HTTP/1.1")
+			return d.downloadWithHTTPVersion(url, dest, true)
+		}
+		return err
+	}
+	return nil
+}
+
+// downloadWithHTTPVersion 使用指定 HTTP 版本执行下载
+func (d *Downloader) downloadWithHTTPVersion(url, dest string, forceHTTP1 bool) error {
 	// 创建临时文件
 	tmpFile := dest + ".tmp"
 	defer os.Remove(tmpFile)
@@ -147,6 +163,14 @@ func (d *Downloader) download(url, dest string) error {
 	// 创建 HTTP 客户端
 	client := &http.Client{
 		Timeout: d.timeout,
+	}
+
+	// 如果需要强制使用 HTTP/1.1，禁用 HTTP/2
+	if forceHTTP1 {
+		client.Transport = &http.Transport{
+			ForceAttemptHTTP2: false,
+			DisableKeepAlives: false,
+		}
 	}
 
 	// 发起请求

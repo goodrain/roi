@@ -102,7 +102,23 @@ func (s *SingleNodeCheckServiceImpl) RunBasicChecks() error {
 		logger.Log.Error("   Basic checks FAILED - Please fix the errors above")
 		logger.Log.Error("=" + strings.Repeat("=", 60))
 
-		// Ask user for confirmation to continue
+		// Check if disk space is insufficient - this is a critical error that cannot be bypassed
+		hasDiskSpaceError := false
+		for _, err := range result.Errors {
+			if strings.Contains(err, "Insufficient disk space") {
+				hasDiskSpaceError = true
+				break
+			}
+		}
+
+		if hasDiskSpaceError {
+			logger.Log.Error("")
+			logger.Log.Error("❌ Installation cannot continue: Insufficient disk space")
+			logger.Log.Error("   Please free up disk space or use a system with adequate storage")
+			return fmt.Errorf("installation cancelled: insufficient disk space")
+		}
+
+		// Ask user for confirmation to continue for other errors
 		if err := s.confirmContinue(result); err != nil {
 			return err
 		}
