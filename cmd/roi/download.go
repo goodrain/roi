@@ -44,7 +44,7 @@ Examples:
   roi download
 
   # Download with specific versions
-  roi download --rbd-version v6.4.0-release
+  roi download --rbd-version v6.4.1-release
 
   # Download for specific architecture (default: auto-detect current machine)
   roi download --arch amd64`,
