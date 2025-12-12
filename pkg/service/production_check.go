@@ -114,8 +114,8 @@ func (s *ProductionCheckServiceImpl) RunProductionChecks() error {
 			}
 
 			if hasDiskSpaceError {
-				logger.Log.Error("❌ Installation cannot continue: One or more nodes have insufficient disk space")
-				logger.Log.Error("   Please free up disk space or use systems with adequate storage")
+				logger.Error("❌ Installation cannot continue: One or more nodes have insufficient disk space")
+				logger.Error("   Please free up disk space or use systems with adequate storage")
 				return fmt.Errorf("installation cancelled: insufficient disk space on one or more nodes")
 			}
 
