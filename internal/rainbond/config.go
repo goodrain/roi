@@ -13,7 +13,7 @@ func ConvertClusterToInstallConfig(cluster *v1alpha1.Cluster) *InstallConfig {
 	config := &InstallConfig{
 		Version:        cluster.Rainbond.Version,
 		Namespace:      "rbd-system", // Hardcoded namespace
-		ChartPath:      "",            // Empty, will be resolved by GetChartPath
+		ChartPath:      "",           // Empty, will be resolved by GetChartPath
 		ImageRegistry:  DefaultImageRegistry,
 		ImageNamespace: DefaultImageNamespace,
 		Values:         cluster.Rainbond.Values,
@@ -151,46 +151,55 @@ func GenerateHelmValuesFromChart(chartObj *chart.Chart, config *InstallConfig, c
 		values["Cluster"] = clusterConfig
 	}
 
-	// Operator 环境变量配置（如果启用 NFS，需要指定 StorageClass）
+	// Operator 环境变量配置
+	// 获取或创建 operator 配置
+	operatorConfig, ok := values["operator"].(map[string]interface{})
+	if !ok {
+		operatorConfig = make(map[string]interface{})
+		values["operator"] = operatorConfig
+	}
+
+	// 添加固定环境变量
+	envVars := []map[string]interface{}{
+		{
+			"name":  "DEPLOY_VERSION",
+			"value": "roi",
+		},
+	}
+
+	// 如果启用 NFS，添加 StorageClass 环境变量
 	if cluster.Storage.NFS.Enabled {
-		// 获取或创建 operator 配置
-		operatorConfig, ok := values["operator"].(map[string]interface{})
-		if !ok {
-			operatorConfig = make(map[string]interface{})
-			values["operator"] = operatorConfig
-		}
+		envVars = append(envVars, map[string]interface{}{
+			"name":  "STORAGE_CLASS_NAME",
+			"value": "nfs-storage", // NFS StorageClass 名称
+		})
+	}
 
-		// 添加环境变量
-		envVars := []map[string]interface{}{
-			{
-				"name":  "STORAGE_CLASS_NAME",
-				"value": "nfs-storage", // NFS StorageClass 名称
-			},
+	// 如果已有 env 配置，合并
+	if existingEnv, ok := operatorConfig["env"].([]interface{}); ok {
+		// 检查已存在的环境变量
+		existingVars := make(map[string]bool)
+		for _, e := range existingEnv {
+			if envMap, ok := e.(map[string]interface{}); ok {
+				if name, ok := envMap["name"].(string); ok {
+					existingVars[name] = true
+				}
+			}
 		}
-
-		// 如果已有 env 配置，合并
-		if existingEnv, ok := operatorConfig["env"].([]interface{}); ok {
-			// 检查是否已存在 STORAGE_CLASS_NAME
-			hasStorageClass := false
-			for _, e := range existingEnv {
-				if envMap, ok := e.(map[string]interface{}); ok {
-					if envMap["name"] == "STORAGE_CLASS_NAME" {
-						hasStorageClass = true
-						break
+		// 只添加不存在的环境变量
+		for _, env := range envVars {
+			if envMap, ok := env.(map[string]interface{}); ok {
+				if name, ok := envMap["name"].(string); ok {
+					if !existingVars[name] {
+						existingEnv = append(existingEnv, env)
 					}
 				}
 			}
-			// 如果不存在，添加
-			if !hasStorageClass {
-				for _, env := range envVars {
-					existingEnv = append(existingEnv, env)
-				}
-				operatorConfig["env"] = existingEnv
-			}
-		} else {
-			// 没有现有 env，直接设置
-			operatorConfig["env"] = envVars
 		}
+		operatorConfig["env"] = existingEnv
+	} else {
+		// 没有现有 env，直接设置
+		operatorConfig["env"] = envVars
 	}
 
 	return values
