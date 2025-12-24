@@ -188,11 +188,9 @@ func GenerateHelmValuesFromChart(chartObj *chart.Chart, config *InstallConfig, c
 		}
 		// 只添加不存在的环境变量
 		for _, env := range envVars {
-			if envMap, ok := env.(map[string]interface{}); ok {
-				if name, ok := envMap["name"].(string); ok {
-					if !existingVars[name] {
-						existingEnv = append(existingEnv, env)
-					}
+			if name, ok := env["name"].(string); ok {
+				if !existingVars[name] {
+					existingEnv = append(existingEnv, env)
 				}
 			}
 		}
