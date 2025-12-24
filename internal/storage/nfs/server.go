@@ -49,13 +49,23 @@ func (s *Service) InstallServer(conn scope.SSHConnection) error {
 		logger.Log.Info("NFS server is already running, checking configuration...")
 
 		// Check if export already exists
-		stdout, _, _ := conn.RunCommand(fmt.Sprintf("exportfs | grep -q '%s' && echo 'exists' || echo 'not found'", sharePath))
-		if stdout == "exists\n" {
+		exportExists, _, _ := conn.RunCommand(fmt.Sprintf("exportfs | grep -q '%s' && echo 'exists' || echo 'not found'", sharePath))
+
+		// Check if share directory exists (using [ -d ] syntax for better compatibility)
+		dirExists, _, _ := conn.RunCommand(fmt.Sprintf("[ -d %s ] && echo 'exists' || echo 'not found'", sharePath))
+
+		if exportExists == "exists\n" && dirExists == "exists\n" {
 			logger.Log.Infof("✓ NFS server already configured with share path: %s", sharePath)
 			return nil
 		}
 
-		logger.Log.Info("NFS server is running but share path not configured, updating configuration...")
+		if exportExists == "exists\n" && dirExists != "exists\n" {
+			logger.Log.Warnf("NFS export configured but directory %s does not exist, will recreate", sharePath)
+		} else if exportExists != "exists\n" && dirExists == "exists\n" {
+			logger.Log.Warnf("Directory %s exists but NFS export not configured, will update exports", sharePath)
+		}
+
+		logger.Log.Info("NFS server is running but share path not fully configured, updating configuration...")
 	}
 
 	// Step 1: Check if NFS packages are installed (skip automatic installation)
@@ -243,7 +253,7 @@ func (s *Service) PostCheckServer(conn scope.SSHConnection) error {
 	}
 
 	// Check if share directory exists
-	stdout, _, err = conn.RunCommand(fmt.Sprintf("test -d %s && echo 'exists' || echo 'not found'", sharePath))
+	stdout, _, err = conn.RunCommand(fmt.Sprintf("[ -d %s ] && echo 'exists' || echo 'not found'", sharePath))
 	if err != nil || stdout != "exists\n" {
 		return fmt.Errorf("share directory %s does not exist", sharePath)
 	}

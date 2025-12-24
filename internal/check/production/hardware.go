@@ -282,14 +282,23 @@ func (h *HardwareCheckerImpl) checkFirewall(result *HardwareResult) error {
 
 func (h *HardwareCheckerImpl) checkTimeSync(result *HardwareResult) error {
 	// Check if time is synchronized via timedatectl
+	// Try multiple formats as output varies across systemd versions and locales
+
+	// First try: "System clock synchronized" (older systemd versions)
 	output, err := h.executor.ExecuteCommand("timedatectl status 2>/dev/null | grep 'System clock synchronized' | awk '{print $4}'")
-	if err != nil {
-		result.TimeSync = false
-		result.Warnings = append(result.Warnings, "Unable to verify time synchronization")
-		return nil
+	synced := strings.TrimSpace(output)
+
+	// Second try: "NTP synchronized" (newer systemd versions)
+	if synced == "" || err != nil {
+		output, err = h.executor.ExecuteCommand("timedatectl status 2>/dev/null | grep 'NTP synchronized' | awk '{print $3}'")
+		if err != nil {
+			result.TimeSync = false
+			result.Warnings = append(result.Warnings, "Unable to verify time synchronization")
+			return nil
+		}
+		synced = strings.TrimSpace(output)
 	}
 
-	synced := strings.TrimSpace(output)
 	result.TimeSync = (synced == "yes")
 
 	if !result.TimeSync {

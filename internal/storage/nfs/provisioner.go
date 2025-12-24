@@ -107,7 +107,10 @@ func (s *Service) InstallProvisioner(conn scope.SSHConnection) error {
 	}
 
 	// Install or upgrade the chart
-	timeout := 10 * time.Minute
+	// Increased timeout to 20 minutes to allow for slow image pulls
+	timeout := 20 * time.Minute
+	logger.Log.Infof("Installing with timeout: %v (this may take a while if pulling images)...", timeout)
+
 	rel, err := helmClient.InstallOrUpgrade(
 		DefaultReleaseName,
 		chartPath,
@@ -116,7 +119,17 @@ func (s *Service) InstallProvisioner(conn scope.SSHConnection) error {
 		timeout,
 	)
 	if err != nil {
-		return fmt.Errorf("failed to install NFS provisioner: %w", err)
+		// Provide helpful error message with debugging commands
+		return fmt.Errorf("failed to install NFS provisioner: %w\n\n"+
+			"This usually happens due to:\n"+
+			"  1. Slow image pulling (check: kubectl get pods -n %s)\n"+
+			"  2. Network issues (check: kubectl describe pod -n %s)\n"+
+			"  3. Insufficient resources (check: kubectl get nodes)\n\n"+
+			"To debug further, run:\n"+
+			"  kubectl get pods -n %s -o wide\n"+
+			"  kubectl describe pod -l app=nfs-subdir-external-provisioner -n %s\n"+
+			"  kubectl logs -l app=nfs-subdir-external-provisioner -n %s\n",
+			err, namespace, namespace, namespace, namespace, namespace)
 	}
 
 	logger.Log.Infof("✓ NFS provisioner installed (Release: %s, Status: %s)", rel.Name, rel.Info.Status.String())

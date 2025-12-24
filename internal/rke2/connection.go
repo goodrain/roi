@@ -92,7 +92,7 @@ func FileExists(conn Connection, path string) bool {
 
 // DirExists checks if a directory exists on remote host
 func DirExists(conn Connection, path string) bool {
-	cmd := fmt.Sprintf("test -d %s", path)
+	cmd := fmt.Sprintf("[ -d %s ]", path)
 	_, _, err := conn.RunCommand(cmd)
 	return err == nil
 }

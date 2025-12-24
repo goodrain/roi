@@ -378,21 +378,29 @@ func (e *Executor) phaseNFS() error {
 	// Install NFS provisioner in Kubernetes
 	// Connect to first master to install NFS provisioner
 	firstMaster := cluster.GetFirstMaster()
-	if firstMaster != nil {
-		masterScope, err := scope.NewMachineScope(e.clusterScope, firstMaster)
-		if err == nil {
-			masterConn, err := e.clusterScope.SSHManager.Connect(firstMaster)
-			if err == nil {
-				masterScope.Connection = masterConn
-				masterStorageService := service.NewStorageService(masterScope)
-
-				if err := masterStorageService.InstallNFSProvisioner(); err != nil {
-					logger.Log.Warnf("Failed to install NFS provisioner: %v", err)
-					// Don't fail the entire installation if provisioner fails
-				}
-			}
-		}
+	if firstMaster == nil {
+		return fmt.Errorf("no master node found for NFS provisioner installation")
 	}
+
+	logger.Log.Step("Installing NFS provisioner on %s...", firstMaster.Name)
+
+	masterScope, err := scope.NewMachineScope(e.clusterScope, firstMaster)
+	if err != nil {
+		return fmt.Errorf("failed to create machine scope for master: %w", err)
+	}
+
+	masterConn, err := e.clusterScope.SSHManager.Connect(firstMaster)
+	if err != nil {
+		return fmt.Errorf("failed to connect to master %s: %w", firstMaster.Name, err)
+	}
+	masterScope.Connection = masterConn
+
+	masterStorageService := service.NewStorageService(masterScope)
+	if err := masterStorageService.InstallNFSProvisioner(); err != nil {
+		return fmt.Errorf("failed to install NFS provisioner: %w", err)
+	}
+
+	logger.Log.Success("NFS provisioner installed successfully")
 
 	return nil
 }
