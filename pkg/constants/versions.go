@@ -6,7 +6,7 @@ const (
 	DefaultRKE2Version = "v1.30.4+rke2r1"
 
 	// DefaultRainbondVersion is the default Rainbond version
-	DefaultRainbondVersion = "v6.4.1-release"
+	DefaultRainbondVersion = "v6.5.0-release"
 
 	// DefaultHarborVersion is the default Harbor version
 	DefaultHarborVersion = "v2.11.0"
