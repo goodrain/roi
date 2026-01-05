@@ -89,7 +89,7 @@ Storage Operations:
 
 Requirements:
   - Must run as root user
-  - Ubuntu 20.04+, CentOS 7+, minimum 4C8G`,
+  - Any Linux distribution, minimum 4C8G`,
 		RunE: runUp,
 	}
 

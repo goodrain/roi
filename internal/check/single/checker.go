@@ -177,20 +177,8 @@ func (c *BasicCheckerImpl) checkOS(result *BasicCheckResult) error {
 
 	result.OSVersion = strings.TrimSpace(output)
 
-	// Check if OS is supported
-	supportedOS := []string{"Ubuntu", "CentOS", "Red Hat", "Rocky", "AlmaLinux", "Anolis", "Alibaba Cloud Linux", "Alinux"}
-	supported := false
-	for _, os := range supportedOS {
-		if strings.Contains(result.OSVersion, os) {
-			supported = true
-			break
-		}
-	}
-
-	if !supported {
-		result.Warnings = append(result.Warnings,
-			fmt.Sprintf("Unsupported OS detected: %s (supported: Ubuntu, CentOS/RHEL/Rocky/AlmaLinux/Anolis/Alinux series)", result.OSVersion))
-	}
+	// Just check if it's Linux - any Linux distribution is acceptable
+	// No specific distribution check required
 
 	c.logger.Info("OS: %s", result.OSVersion)
 	return nil
