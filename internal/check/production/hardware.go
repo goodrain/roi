@@ -108,8 +108,8 @@ func (h *HardwareCheckerImpl) checkCPU(result *HardwareResult) error {
 	}
 	result.CPUCores = cores
 
-	// Get CPU model
-	output, err = h.executor.ExecuteCommand("lscpu | grep 'Model name' | cut -d ':' -f2 | xargs")
+	// Get CPU model (use LANG=C to ensure consistent output regardless of system locale)
+	output, err = h.executor.ExecuteCommand("LANG=C lscpu | grep 'Model name' | cut -d ':' -f2 | xargs")
 	if err == nil {
 		result.CPUModel = strings.TrimSpace(output)
 	}
@@ -127,8 +127,8 @@ func (h *HardwareCheckerImpl) checkCPU(result *HardwareResult) error {
 }
 
 func (h *HardwareCheckerImpl) checkMemory(result *HardwareResult) error {
-	// Get memory in GB
-	output, err := h.executor.ExecuteCommand("free -g | grep Mem | awk '{print $2}'")
+	// Get memory in GB using /proc/meminfo (works regardless of locale/language settings)
+	output, err := h.executor.ExecuteCommand("awk '/MemTotal/ {print int($2/1024/1024)}' /proc/meminfo")
 	if err != nil {
 		return err
 	}
@@ -270,15 +270,13 @@ func (h *HardwareCheckerImpl) checkFirewall(result *HardwareResult) error {
 
 func (h *HardwareCheckerImpl) checkTimeSync(result *HardwareResult) error {
 	// Check if time is synchronized via timedatectl
-	// Try multiple formats as output varies across systemd versions and locales
-
-	// First try: "System clock synchronized" (older systemd versions)
-	output, err := h.executor.ExecuteCommand("timedatectl status 2>/dev/null | grep 'System clock synchronized' | awk '{print $4}'")
+	// Use timedatectl show for machine-readable output (not affected by locale)
+	output, err := h.executor.ExecuteCommand("timedatectl show --property=NTPSynchronized --value 2>/dev/null")
 	synced := strings.TrimSpace(output)
 
-	// Second try: "NTP synchronized" (newer systemd versions)
+	// Fallback: use LANG=C with timedatectl status for older systemd versions
 	if synced == "" || err != nil {
-		output, err = h.executor.ExecuteCommand("timedatectl status 2>/dev/null | grep 'NTP synchronized' | awk '{print $3}'")
+		output, err = h.executor.ExecuteCommand("LANG=C timedatectl status 2>/dev/null | grep -E '(System clock synchronized|NTP synchronized)' | awk '{print $NF}'")
 		if err != nil {
 			result.TimeSync = false
 			result.Warnings = append(result.Warnings, "Unable to verify time synchronization")

@@ -120,7 +120,8 @@ func (c *BasicCheckerImpl) checkCPU(result *BasicCheckResult) error {
 }
 
 func (c *BasicCheckerImpl) checkMemory(result *BasicCheckResult) error {
-	output, err := c.executor.ExecuteCommand("free -g | grep Mem | awk '{print $2}'")
+	// Use /proc/meminfo instead of free command to avoid locale/language issues
+	output, err := c.executor.ExecuteCommand("awk '/MemTotal/ {print int($2/1024/1024)}' /proc/meminfo")
 	if err != nil {
 		return err
 	}
