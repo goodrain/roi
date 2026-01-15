@@ -105,9 +105,9 @@ func generateThreeNodesTemplate() *Cluster {
 		Storage: StorageConfig{
 			LVM: LVMConfig{
 				Enabled:            true,
-				Devices:            []string{}, // Empty for auto-scan
-				RKE2Percentage:     70,         // 70% for RKE2
-				RainbondPercentage: 30,         // 30% for Rainbond
+				NodeDevices:        nil, // nil for auto-scan, or specify per-node devices
+				RKE2Percentage:     70,  // 70% for RKE2
+				RainbondPercentage: 30,  // 30% for Rainbond
 			},
 			NFS: NFSConfig{
 				Enabled:   true,
@@ -226,9 +226,9 @@ func generateProductionTemplate() *Cluster {
 		Storage: StorageConfig{
 			LVM: LVMConfig{
 				Enabled:            true,
-				Devices:            []string{}, // Empty for auto-scan all available disks
-				RKE2Percentage:     70,         // 70% for RKE2
-				RainbondPercentage: 30,         // 30% for Rainbond
+				NodeDevices:        nil, // nil for auto-scan, or specify per-node devices
+				RKE2Percentage:     70,  // 70% for RKE2
+				RainbondPercentage: 30,  // 30% for Rainbond
 				// Or use fixed sizes:
 				// RKE2Size:     "200G",
 				// RainbondSize: "100G",

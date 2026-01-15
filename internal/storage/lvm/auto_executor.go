@@ -12,23 +12,25 @@ import (
 
 // AutoExecutor executes automatic LVM configuration
 type AutoExecutor struct {
-	conn    scope.SSHConnection
-	config  *v1alpha1.LVMConfig
-	cluster *v1alpha1.Cluster
+	conn     scope.SSHConnection
+	config   *v1alpha1.LVMConfig
+	cluster  *v1alpha1.Cluster
+	hostName string // Current host name for per-node device configuration
 }
 
 // NewAutoExecutor creates a new auto executor
-func NewAutoExecutor(conn scope.SSHConnection, cluster *v1alpha1.Cluster) *AutoExecutor {
+func NewAutoExecutor(conn scope.SSHConnection, cluster *v1alpha1.Cluster, hostName string) *AutoExecutor {
 	return &AutoExecutor{
-		conn:    conn,
-		config:  &cluster.Storage.LVM,
-		cluster: cluster,
+		conn:     conn,
+		config:   &cluster.Storage.LVM,
+		cluster:  cluster,
+		hostName: hostName,
 	}
 }
 
 // AutoExecute executes the complete auto-configuration process
 func (e *AutoExecutor) AutoExecute() error {
-	logger.Log.Info("=== Starting LVM Auto-Configuration ===")
+	logger.Log.Infof("[%s] === Starting LVM Auto-Configuration ===", e.hostName)
 
 	// Step 1: Check prerequisites
 	if err := e.checkPrerequisites(); err != nil {
@@ -37,27 +39,25 @@ func (e *AutoExecutor) AutoExecute() error {
 
 	// Step 2: Scan disks
 	scanner := NewScanner(e.conn)
-	allDisks, err := scanner.ScanAvailableDisks()
-	if err != nil {
-		return fmt.Errorf("disk scanning failed: %w", err)
+
+	// Filter available disks based on configuration
+	// Priority: nodeDevices[hostName] > devices (global) > auto-scan
+	// Check for per-node device configuration (required)
+	if len(e.config.NodeDevices) == 0 {
+		return fmt.Errorf("nodeDevices is required when LVM is enabled")
 	}
 
-	PrintDiskInfo(allDisks)
+	devices, ok := e.config.NodeDevices[e.hostName]
+	if !ok || len(devices) == 0 {
+		// Node not in nodeDevices, skip LVM configuration for this node
+		logger.Log.Infof("[%s] No devices configured for this node, skipping LVM configuration", e.hostName)
+		return nil
+	}
 
-	// Filter available disks
-	var availableDisks []*DiskInfo
-	if len(e.config.Devices) > 0 {
-		// Use specified devices
-		availableDisks, err = e.filterSpecifiedDevices(allDisks)
-		if err != nil {
-			return err
-		}
-	} else {
-		// Use all available disks
-		availableDisks = FilterAvailableDisks(allDisks)
-		if len(availableDisks) == 0 {
-			return fmt.Errorf("no available disks found for LVM configuration")
-		}
+	logger.Log.Infof("[%s] Using nodeDevices configuration: %v", e.hostName, devices)
+	availableDisks, err := e.getSpecifiedDevices(scanner, devices)
+	if err != nil {
+		return err
 	}
 
 	// Step 3: Create plan
@@ -72,35 +72,47 @@ func (e *AutoExecutor) AutoExecute() error {
 		return fmt.Errorf("plan validation failed: %w", err)
 	}
 
-	PrintPlan(plan)
+	// Step 4: Check existing mounts and filter out occupied mount points
+	plan, err = e.checkAndFilterExistingMounts(plan)
+	if err != nil {
+		return fmt.Errorf("mount point check failed: %w", err)
+	}
 
-	// Step 4: User confirmation
-	confirmed, err := PromptConfirmation(plan)
+	// If all LVs were filtered out, skip LVM configuration
+	if len(plan.LVs) == 0 {
+		logger.Log.Infof("[%s] All mount points are already in use with data, skipping LVM configuration", e.hostName)
+		return nil
+	}
+
+	PrintPlanWithHost(plan, e.hostName)
+
+	// Step 5: User confirmation
+	confirmed, err := PromptConfirmationWithHost(plan, e.hostName)
 	if err != nil {
 		return err
 	}
 	if !confirmed {
-		logger.Log.Info("LVM configuration cancelled by user")
+		logger.Log.Infof("[%s] LVM configuration cancelled by user", e.hostName)
 		return nil
 	}
 
-	// Step 5: Execute plan
+	// Step 6: Execute plan
 	if err := e.executePlan(plan); err != nil {
 		return fmt.Errorf("execution failed: %w", err)
 	}
 
-	// Step 6: Verify
+	// Step 7: Verify
 	if err := e.verify(plan); err != nil {
 		return fmt.Errorf("verification failed: %w", err)
 	}
 
-	logger.Log.Info("=== LVM Auto-Configuration Completed Successfully ===")
+	logger.Log.Infof("[%s] === LVM Auto-Configuration Completed Successfully ===", e.hostName)
 	return nil
 }
 
 // checkPrerequisites checks if LVM tools are installed
 func (e *AutoExecutor) checkPrerequisites() error {
-	logger.Log.Info("Checking LVM prerequisites...")
+	logger.Log.Infof("[%s] Checking LVM prerequisites...", e.hostName)
 
 	// TODO: Automatic package installation is disabled for now
 	// Users need to manually install lvm2, xfsprogs
@@ -133,82 +145,200 @@ func (e *AutoExecutor) checkPrerequisites() error {
 	// 	return fmt.Errorf("failed to install LVM packages: %w", err)
 	// }
 
-	logger.Log.Info("⚠️  Automatic LVM package installation is disabled")
-	logger.Log.Info("Please ensure LVM packages are manually installed:")
-	logger.Log.Info("  - CentOS/RHEL: yum install -y lvm2 xfsprogs")
-	logger.Log.Info("  - Ubuntu: apt install -y lvm2 xfsprogs")
+	logger.Log.Warnf("[%s] ⚠️  Automatic LVM package installation is disabled", e.hostName)
+	logger.Log.Infof("[%s] Please ensure LVM packages are manually installed:", e.hostName)
+	logger.Log.Infof("[%s]   - CentOS/RHEL: yum install -y lvm2 xfsprogs", e.hostName)
+	logger.Log.Infof("[%s]   - Ubuntu: apt install -y lvm2 xfsprogs", e.hostName)
 
-	logger.Log.Info("✓ LVM prerequisites check completed (package installation skipped)")
+	logger.Log.Infof("[%s] ✓ LVM prerequisites check completed (package installation skipped)", e.hostName)
 	return nil
 }
 
-// filterSpecifiedDevices filters disks based on user-specified devices
-func (e *AutoExecutor) filterSpecifiedDevices(allDisks []*DiskInfo) ([]*DiskInfo, error) {
-	var filtered []*DiskInfo
-	for _, devicePath := range e.config.Devices {
-		found := false
-		for _, disk := range allDisks {
-			if disk.Path == devicePath {
-				if !disk.IsAvailable {
-					return nil, fmt.Errorf("specified device %s is not available: %s",
-						devicePath, disk.Reason)
-				}
-				filtered = append(filtered, disk)
-				found = true
-				break
-			}
+// getSpecifiedDevices gets disk info for user-specified devices (trusts user input)
+func (e *AutoExecutor) getSpecifiedDevices(scanner *Scanner, devicePaths []string) ([]*DiskInfo, error) {
+	var disks []*DiskInfo
+	for _, devicePath := range devicePaths {
+		disk, err := scanner.GetDiskInfo(devicePath)
+		if err != nil {
+			return nil, fmt.Errorf("specified device %s: %w", devicePath, err)
 		}
-		if !found {
-			return nil, fmt.Errorf("specified device %s not found", devicePath)
+		disks = append(disks, disk)
+		logger.Log.Infof("[%s] Device %s: %s (will be wiped and used for LVM)", e.hostName, devicePath, disk.SizeHuman)
+	}
+	return disks, nil
+}
+
+// checkAndFilterExistingMounts checks if mount points are already in use and filters them out
+func (e *AutoExecutor) checkAndFilterExistingMounts(plan *LVMPlan) (*LVMPlan, error) {
+	logger.Log.Infof("[%s] Checking existing mount points...", e.hostName)
+
+	var filteredLVs []LVPlan
+	var skippedMounts []string
+
+	for _, lv := range plan.LVs {
+		// First check if directory exists
+		checkDirCmd := fmt.Sprintf("test -d %s && echo 'exists'", lv.MountPath)
+		dirExists, _, _ := e.conn.RunCommand(checkDirCmd)
+		dirExists = strings.TrimSpace(dirExists)
+
+		// Check if mount point is already mounted
+		checkMountCmd := fmt.Sprintf("mountpoint -q %s 2>/dev/null", lv.MountPath)
+		_, _, mountErr := e.conn.RunCommand(checkMountCmd)
+		isMounted := mountErr == nil
+
+		// If directory doesn't exist, can proceed
+		if dirExists != "exists" {
+			filteredLVs = append(filteredLVs, lv)
+			continue
+		}
+
+		// Directory exists, check if it has data
+		checkDataCmd := fmt.Sprintf("ls -A %s 2>/dev/null | head -5 | wc -l", lv.MountPath)
+		stdout, _, _ := e.conn.RunCommand(checkDataCmd)
+		fileCount := strings.TrimSpace(stdout)
+		hasData := fileCount != "0" && fileCount != ""
+
+		if hasData {
+			// Has data, skip this mount point regardless of mount status
+			if isMounted {
+				logger.Log.Warnf("[%s] ⚠️  %s is mounted and contains data, skipping", e.hostName, lv.MountPath)
+				// Get mount source for user information
+				sourceCmd := fmt.Sprintf("findmnt -n -o SOURCE %s 2>/dev/null", lv.MountPath)
+				source, _, _ := e.conn.RunCommand(sourceCmd)
+				source = strings.TrimSpace(source)
+				if source != "" {
+					logger.Log.Infof("[%s]    Currently mounted from: %s", e.hostName, source)
+				}
+			} else {
+				logger.Log.Warnf("[%s] ⚠️  %s exists on system disk and contains data, skipping", e.hostName, lv.MountPath)
+				logger.Log.Infof("[%s]    (Mounting LVM here would hide existing data)", e.hostName)
+			}
+
+			// Show some files for reference
+			listCmd := fmt.Sprintf("ls -la %s 2>/dev/null | head -5", lv.MountPath)
+			listing, _, _ := e.conn.RunCommand(listCmd)
+			if listing != "" {
+				logger.Log.Debugf("[%s]    Contents preview: %s", e.hostName, listing)
+			}
+
+			skippedMounts = append(skippedMounts, lv.MountPath)
+		} else {
+			// No data
+			if isMounted {
+				// Mounted but empty, can proceed (will unmount first)
+				logger.Log.Infof("[%s] %s is mounted but empty, will be reconfigured", e.hostName, lv.MountPath)
+			} else {
+				// Directory exists but empty and not mounted, can proceed
+				logger.Log.Infof("[%s] %s exists but is empty, will be used for LVM mount", e.hostName, lv.MountPath)
+			}
+			filteredLVs = append(filteredLVs, lv)
 		}
 	}
-	return filtered, nil
+
+	// Summary of skipped mounts
+	if len(skippedMounts) > 0 {
+		logger.Log.Warnf("[%s] ⚠️  The following mount points were skipped (already in use with data):", e.hostName)
+		for _, mp := range skippedMounts {
+			logger.Log.Warnf("[%s]    - %s", e.hostName, mp)
+		}
+		logger.Log.Infof("[%s]    To use LVM for these paths, please backup and unmount them first.", e.hostName)
+	}
+
+	// Update plan with filtered LVs
+	filteredPlan := &LVMPlan{
+		Devices: plan.Devices,
+		VGName:  plan.VGName,
+		LVs:     filteredLVs,
+	}
+
+	// Recalculate total size for filtered LVs
+	var totalSize uint64
+	for _, lv := range filteredLVs {
+		totalSize += lv.Size
+	}
+	filteredPlan.TotalSize = totalSize
+
+	return filteredPlan, nil
 }
 
 // executePlan executes the LVM configuration plan
 func (e *AutoExecutor) executePlan(plan *LVMPlan) error {
-	logger.Log.Info("\nExecuting LVM configuration...")
+	logger.Log.Infof("[%s] Executing LVM configuration...", e.hostName)
 
-	// Step 1: Create physical volumes
-	logger.Log.Info("Step 1/5: Creating physical volumes...")
+	// Step 1: Wipe signatures and create physical volumes
+	logger.Log.Infof("[%s] Step 1/5: Creating physical volumes...", e.hostName)
 	for _, device := range plan.Devices {
-		logger.Log.Infof("Creating PV on %s...", device)
-		_, stderr, err := e.conn.RunCommand(fmt.Sprintf("pvcreate -y %s", device))
+		// Clean up existing LVM structures if any
+		logger.Log.Infof("[%s] Cleaning up existing LVM on %s...", e.hostName, device)
+
+		// Check if device is already a PV and get its VG
+		stdout, _, _ := e.conn.RunCommand(fmt.Sprintf("pvs --noheadings -o vg_name %s 2>/dev/null", device))
+		vgName := strings.TrimSpace(stdout)
+
+		if vgName != "" {
+			// Device is in a VG, need to remove LVs, VG, then PV
+			logger.Log.Infof("[%s] Device %s is in VG %s, removing...", e.hostName, device, vgName)
+
+			// Get all LVs in this VG and remove them
+			lvOutput, _, _ := e.conn.RunCommand(fmt.Sprintf("lvs --noheadings -o lv_name %s 2>/dev/null", vgName))
+			for _, lvName := range strings.Fields(lvOutput) {
+				lvPath := fmt.Sprintf("/dev/%s/%s", vgName, lvName)
+				// Unmount if mounted
+				e.conn.RunCommand(fmt.Sprintf("umount %s 2>/dev/null", lvPath))
+				// Remove LV
+				e.conn.RunCommand(fmt.Sprintf("lvremove -y %s 2>/dev/null", lvPath))
+			}
+
+			// Remove VG
+			e.conn.RunCommand(fmt.Sprintf("vgremove -y %s 2>/dev/null", vgName))
+		}
+
+		// Remove PV if exists
+		e.conn.RunCommand(fmt.Sprintf("pvremove -y -ff %s 2>/dev/null", device))
+
+		// Wipe any remaining signatures
+		logger.Log.Infof("[%s] Wiping signatures on %s...", e.hostName, device)
+		_, _, _ = e.conn.RunCommand(fmt.Sprintf("wipefs -a -f %s 2>/dev/null", device))
+
+		// Create PV
+		logger.Log.Infof("[%s] Creating PV on %s...", e.hostName, device)
+		_, stderr, err := e.conn.RunCommand(fmt.Sprintf("pvcreate -y -ff %s", device))
 		if err != nil {
 			return fmt.Errorf("failed to create PV on %s (stderr: %s): %w", device, stderr, err)
 		}
-		logger.Log.Infof("✓ Created PV: %s", device)
+		logger.Log.Infof("[%s] ✓ Created PV: %s", e.hostName, device)
 	}
 
 	// Step 2: Create volume group
-	logger.Log.Info("Step 2/5: Creating volume group...")
+	logger.Log.Infof("[%s] Step 2/5: Creating volume group...", e.hostName)
 	vgcreateCmd := fmt.Sprintf("vgcreate %s %s", plan.VGName, strings.Join(plan.Devices, " "))
 	_, stderr, err := e.conn.RunCommand(vgcreateCmd)
 	if err != nil {
 		return fmt.Errorf("failed to create VG (stderr: %s): %w", stderr, err)
 	}
-	logger.Log.Infof("✓ Created VG: %s", plan.VGName)
+	logger.Log.Infof("[%s] ✓ Created VG: %s", e.hostName, plan.VGName)
 
 	// Step 3: Create logical volumes
-	logger.Log.Info("Step 3/5: Creating logical volumes...")
+	logger.Log.Infof("[%s] Step 3/5: Creating logical volumes...", e.hostName)
 	for _, lv := range plan.LVs {
-		logger.Log.Infof("Creating LV: %s (%s)...", lv.Name, lv.SizeStr)
-		lvcreateCmd := fmt.Sprintf("lvcreate -L %dB -n %s %s",
+		logger.Log.Infof("[%s] Creating LV: %s (%s)...", e.hostName, lv.Name, lv.SizeStr)
+		// Use -y to auto-confirm wiping existing signatures, -W y to wipe signatures
+		lvcreateCmd := fmt.Sprintf("lvcreate -y -W y -L %dB -n %s %s",
 			lv.Size, lv.Name, plan.VGName)
 		_, stderr, err := e.conn.RunCommand(lvcreateCmd)
 		if err != nil {
 			return fmt.Errorf("failed to create LV %s (stderr: %s): %w", lv.Name, stderr, err)
 		}
-		logger.Log.Infof("✓ Created LV: %s (%s)", lv.Name, lv.SizeStr)
+		logger.Log.Infof("[%s] ✓ Created LV: %s (%s)", e.hostName, lv.Name, lv.SizeStr)
 	}
 
 	// Step 4: Format and mount
-	logger.Log.Info("Step 4/5: Formatting and mounting filesystems...")
+	logger.Log.Infof("[%s] Step 4/5: Formatting and mounting filesystems...", e.hostName)
 	for _, lv := range plan.LVs {
 		lvPath := fmt.Sprintf("/dev/%s/%s", plan.VGName, lv.Name)
 
 		// Format
-		logger.Log.Infof("Formatting %s as %s...", lvPath, lv.FSType)
+		logger.Log.Infof("[%s] Formatting %s as %s...", e.hostName, lvPath, lv.FSType)
 		mkfsCmd := fmt.Sprintf("mkfs.%s -f %s", lv.FSType, lvPath)
 		_, stderr, err := e.conn.RunCommand(mkfsCmd)
 		if err != nil {
@@ -223,7 +353,7 @@ func (e *AutoExecutor) executePlan(plan *LVMPlan) error {
 		uuid := strings.TrimSpace(stdout)
 
 		// Create mount point
-		logger.Log.Infof("Creating mount point %s...", lv.MountPath)
+		logger.Log.Infof("[%s] Creating mount point %s...", e.hostName, lv.MountPath)
 		_, stderr, err = e.conn.RunCommand(fmt.Sprintf("mkdir -p %s", lv.MountPath))
 		if err != nil {
 			return fmt.Errorf("failed to create mount point %s (stderr: %s): %w", lv.MountPath, stderr, err)
@@ -234,12 +364,12 @@ func (e *AutoExecutor) executePlan(plan *LVMPlan) error {
 		_, _, err = e.conn.RunCommand(checkMountCmd)
 		if err == nil {
 			// Already mounted, unmount first
-			logger.Log.Warnf("Mount point %s already mounted, unmounting first...", lv.MountPath)
+			logger.Log.Warnf("[%s] Mount point %s already mounted, unmounting first...", e.hostName, lv.MountPath)
 			_, _, _ = e.conn.RunCommand(fmt.Sprintf("umount %s", lv.MountPath))
 		}
 
 		// Mount
-		logger.Log.Infof("Mounting %s to %s...", lvPath, lv.MountPath)
+		logger.Log.Infof("[%s] Mounting %s to %s...", e.hostName, lvPath, lv.MountPath)
 		mountCmd := fmt.Sprintf("mount %s %s", lvPath, lv.MountPath)
 		_, stderr, err = e.conn.RunCommand(mountCmd)
 		if err != nil {
@@ -256,7 +386,7 @@ func (e *AutoExecutor) executePlan(plan *LVMPlan) error {
 			return fmt.Errorf("mount verification failed for %s immediately after mount", lv.MountPath)
 		}
 
-		logger.Log.Infof("✓ Mounted %s to %s", lvPath, lv.MountPath)
+		logger.Log.Infof("[%s] ✓ Mounted %s to %s", e.hostName, lvPath, lv.MountPath)
 
 		// Update fstab
 		fstabEntry := fmt.Sprintf("UUID=%s %s %s defaults 0 0", uuid, lv.MountPath, lv.FSType)
@@ -271,27 +401,27 @@ fi
 `, lv.MountPath, fstabEntry)
 		_, stderr, err = e.conn.RunScript(script)
 		if err != nil {
-			logger.Log.Warnf("Failed to update fstab (stderr: %s): %v", stderr, err)
+			logger.Log.Warnf("[%s] Failed to update fstab (stderr: %s): %v", e.hostName, stderr, err)
 		} else {
-			logger.Log.Infof("✓ Updated /etc/fstab for %s", lv.MountPath)
+			logger.Log.Infof("[%s] ✓ Updated /etc/fstab for %s", e.hostName, lv.MountPath)
 		}
 	}
 
-	logger.Log.Info("Step 5/5: Configuration completed")
+	logger.Log.Infof("[%s] Step 5/5: Configuration completed", e.hostName)
 
 	return nil
 }
 
 // verify verifies the LVM configuration
 func (e *AutoExecutor) verify(plan *LVMPlan) error {
-	logger.Log.Info("\nVerifying LVM configuration...")
+	logger.Log.Infof("[%s] Verifying LVM configuration...", e.hostName)
 
 	// Check VG
 	stdout, _, err := e.conn.RunCommand(fmt.Sprintf("vgs --noheadings -o vg_name | grep -w %s", plan.VGName))
 	if err != nil || strings.TrimSpace(stdout) != plan.VGName {
 		return fmt.Errorf("volume group %s not found", plan.VGName)
 	}
-	logger.Log.Infof("✓ Volume group %s exists", plan.VGName)
+	logger.Log.Infof("[%s] ✓ Volume group %s exists", e.hostName, plan.VGName)
 
 	// Check each LV and mount
 	for _, lv := range plan.LVs {
@@ -343,10 +473,10 @@ func (e *AutoExecutor) verify(plan *LVMPlan) error {
 		}
 		availableSpace := strings.TrimSpace(stdout)
 
-		logger.Log.Infof("✓ %s: mounted at %s (size: %s)", lv.Name, lv.MountPath, availableSpace)
+		logger.Log.Infof("[%s] ✓ %s: mounted at %s (size: %s)", e.hostName, lv.Name, lv.MountPath, availableSpace)
 	}
 
-	logger.Log.Info("✓ LVM configuration verified successfully")
+	logger.Log.Infof("[%s] ✓ LVM configuration verified successfully", e.hostName)
 	return nil
 }
 

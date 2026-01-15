@@ -217,6 +217,29 @@ func (c *Cluster) validateStorage() error {
 
 	// Validate LVM config (simplified auto-config)
 	if c.Storage.LVM.Enabled {
+		// nodeDevices is required when LVM is enabled
+		if len(c.Storage.LVM.NodeDevices) == 0 {
+			errs = append(errs, "spec.storage.lvm.nodeDevices is required when LVM is enabled")
+		} else {
+			// Build a set of valid host names
+			validHosts := make(map[string]bool)
+			for _, host := range c.Hosts {
+				validHosts[host.Name] = true
+			}
+
+			// Validate each node in nodeDevices
+			for nodeName, devices := range c.Storage.LVM.NodeDevices {
+				// Check if node exists in hosts
+				if !validHosts[nodeName] {
+					errs = append(errs, fmt.Sprintf("spec.storage.lvm.nodeDevices: node '%s' not found in hosts", nodeName))
+				}
+				// Check if devices list is not empty
+				if len(devices) == 0 {
+					errs = append(errs, fmt.Sprintf("spec.storage.lvm.nodeDevices.%s: devices list cannot be empty", nodeName))
+				}
+			}
+		}
+
 		// Check if using percentage-based allocation
 		if c.Storage.LVM.RKE2Size == "" && c.Storage.LVM.RainbondSize == "" {
 			// Using percentages
@@ -236,7 +259,6 @@ func (c *Cluster) validateStorage() error {
 				}
 			}
 		}
-		// Fixed sizes don't need validation here (will be validated during execution)
 	}
 
 	// Validate NFS config
@@ -337,6 +359,11 @@ func contains(slice []string, str string) bool {
 func (c *Cluster) validateDatabase() error {
 	var errs []string
 
+	// Validate mutual exclusivity: mysql and custom cannot both be enabled
+	if c.Database.MySQL.Enabled && c.Database.Custom.Enabled {
+		errs = append(errs, "spec.database: mysql.enabled and custom.enabled cannot both be true, please choose one")
+	}
+
 	// Validate MySQL config
 	if c.Database.MySQL.Enabled {
 		if c.Database.MySQL.MasterPassword == "" {
@@ -351,6 +378,37 @@ func (c *Cluster) validateDatabase() error {
 		// 只有当用户显式启用persistence时才检查NFS
 		if !c.IsSingleNodeMode() && c.Database.MySQL.Persistence.Enabled != nil && *c.Database.MySQL.Persistence.Enabled && !c.Storage.NFS.Enabled {
 			errs = append(errs, "spec.database.mysql: NFS storage must be enabled for MySQL persistence in multi-node mode")
+		}
+	}
+
+	// Validate custom database config
+	if c.Database.Custom.Enabled {
+		// Validate console database
+		if c.Database.Custom.Console.Host == "" {
+			errs = append(errs, "spec.database.custom.console.host is required when custom database is enabled")
+		}
+		if c.Database.Custom.Console.Database == "" {
+			errs = append(errs, "spec.database.custom.console.database is required when custom database is enabled")
+		}
+		if c.Database.Custom.Console.Username == "" {
+			errs = append(errs, "spec.database.custom.console.username is required when custom database is enabled")
+		}
+		if c.Database.Custom.Console.Password == "" {
+			errs = append(errs, "spec.database.custom.console.password is required when custom database is enabled")
+		}
+
+		// Validate region database
+		if c.Database.Custom.Region.Host == "" {
+			errs = append(errs, "spec.database.custom.region.host is required when custom database is enabled")
+		}
+		if c.Database.Custom.Region.Database == "" {
+			errs = append(errs, "spec.database.custom.region.database is required when custom database is enabled")
+		}
+		if c.Database.Custom.Region.Username == "" {
+			errs = append(errs, "spec.database.custom.region.username is required when custom database is enabled")
+		}
+		if c.Database.Custom.Region.Password == "" {
+			errs = append(errs, "spec.database.custom.region.password is required when custom database is enabled")
 		}
 	}
 

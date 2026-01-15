@@ -83,12 +83,12 @@ func (c *StorageOfflineConfig) IsOfflineMode() bool {
 
 // LVMConfig defines LVM storage configuration (simplified auto-config)
 type LVMConfig struct {
-	Enabled         bool     `yaml:"enabled"`
-	Devices         []string `yaml:"devices,omitempty"`         // Physical devices (empty for auto-scan)
-	RKE2Percentage  int      `yaml:"rke2Percentage,omitempty"`  // Percentage for RKE2 (default: 70)
-	RainbondPercentage int   `yaml:"rainbondPercentage,omitempty"` // Percentage for Rainbond (default: 30)
-	RKE2Size        string   `yaml:"rke2Size,omitempty"`        // Fixed size for RKE2 (e.g., "100G", overrides percentage)
-	RainbondSize    string   `yaml:"rainbondSize,omitempty"`    // Fixed size for Rainbond (e.g., "200G", overrides percentage)
+	Enabled            bool                `yaml:"enabled"`
+	NodeDevices        map[string][]string `yaml:"nodeDevices,omitempty"`        // Per-node device configuration (node name -> devices), empty for auto-scan
+	RKE2Percentage     int                 `yaml:"rke2Percentage,omitempty"`     // Percentage for RKE2 (default: 70)
+	RainbondPercentage int                 `yaml:"rainbondPercentage,omitempty"` // Percentage for Rainbond (default: 30)
+	RKE2Size           string              `yaml:"rke2Size,omitempty"`           // Fixed size for RKE2 (e.g., "100G", overrides percentage)
+	RainbondSize       string              `yaml:"rainbondSize,omitempty"`       // Fixed size for Rainbond (e.g., "200G", overrides percentage)
 }
 
 // NFSConfig defines NFS storage configuration
@@ -140,7 +140,24 @@ type HarborHelmConfig struct {
 
 // DatabaseConfig defines database configuration
 type DatabaseConfig struct {
-	MySQL MySQLConfig `yaml:"mysql,omitempty"`
+	MySQL  MySQLConfig        `yaml:"mysql,omitempty"`
+	Custom CustomDatabaseConfig `yaml:"custom,omitempty"` // Custom external database configuration
+}
+
+// CustomDatabaseConfig defines custom external database configuration
+type CustomDatabaseConfig struct {
+	Enabled bool             `yaml:"enabled"`           // Enable custom external database
+	Console DBConnectionConfig `yaml:"console,omitempty"` // Console database (UI)
+	Region  DBConnectionConfig `yaml:"region,omitempty"`  // Region database
+}
+
+// DBConnectionConfig defines database connection configuration
+type DBConnectionConfig struct {
+	Host     string `yaml:"host"`
+	Port     int    `yaml:"port,omitempty"` // Default: 3306
+	Database string `yaml:"database"`
+	Username string `yaml:"username"`
+	Password string `yaml:"password"`
 }
 
 // MySQLConfig defines MySQL cluster configuration

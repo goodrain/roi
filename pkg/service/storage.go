@@ -90,16 +90,17 @@ func (s *StorageServiceImpl) PostCheck() error {
 func (s *StorageServiceImpl) ConfigureLVM() error {
 	cluster := s.machineScope.ClusterScope.Cluster
 	conn := s.machineScope.Connection
-	logger.Log.Infof("Configuring LVM on host: %s", s.machineScope.Host.Name)
+	hostName := s.machineScope.Host.Name
+	logger.Log.Infof("Configuring LVM on host: %s", hostName)
 
 	// Note: Package installation is disabled in lvm.AutoExecutor.checkPrerequisites()
 	// Users need to manually install lvm2, xfsprogs
 	// But the LVM configuration (VG/LV creation, formatting, mounting) will proceed
-	autoExecutor := lvm.NewAutoExecutor(conn, cluster)
+	autoExecutor := lvm.NewAutoExecutor(conn, cluster, hostName)
 	if err := autoExecutor.AutoExecute(); err != nil {
 		return fmt.Errorf("failed to configure LVM: %w", err)
 	}
-	logger.Log.Infof("✓ LVM configured successfully on %s", s.machineScope.Host.Name)
+	logger.Log.Infof("✓ LVM configured successfully on %s", hostName)
 
 	return nil
 }

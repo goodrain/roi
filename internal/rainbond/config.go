@@ -279,8 +279,33 @@ func generateClusterConfig(cluster *v1alpha1.Cluster) map[string]interface{} {
 	totalNodes := len(cluster.RoleGroups.Master) + len(cluster.RoleGroups.Worker)
 	isSingleNode := totalNodes == 1
 
-	if cluster.Database.MySQL.Enabled && !isSingleNode {
-		// 多节点集群且启用MySQL时，配置外部数据库
+	// 优先检查自定义数据库配置
+	if cluster.Database.Custom.Enabled {
+		// 使用用户自定义的外部数据库
+		consoleDB := cluster.Database.Custom.Console
+		regionDB := cluster.Database.Custom.Region
+
+		// Region数据库配置
+		config["regionDatabase"] = map[string]interface{}{
+			"enable":   true,
+			"host":     regionDB.Host,
+			"port":     regionDB.Port,
+			"username": regionDB.Username,
+			"password": regionDB.Password,
+			"name":     regionDB.Database,
+		}
+
+		// UI数据库配置 (console库)
+		config["uiDatabase"] = map[string]interface{}{
+			"enable":   true,
+			"host":     consoleDB.Host,
+			"port":     consoleDB.Port,
+			"username": consoleDB.Username,
+			"password": consoleDB.Password,
+			"name":     consoleDB.Database,
+		}
+	} else if cluster.Database.MySQL.Enabled && !isSingleNode {
+		// 多节点集群且启用MySQL时，配置自动安装的MySQL
 		mysqlHost := "mysql-primary.rbd-system.svc.cluster.local"
 		mysqlPort := 3306
 		mysqlUser := "root"
@@ -306,7 +331,7 @@ func generateClusterConfig(cluster *v1alpha1.Cluster) map[string]interface{} {
 			"name":     "console",
 		}
 	} else {
-		// 单节点或未启用MySQL时，使用rbd-db内置数据库
+		// 单节点或未启用任何外部数据库时，使用rbd-db内置数据库
 		// 不设置regionDatabase和uiDatabase，使用chart默认值（enable: false）
 	}
 

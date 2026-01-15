@@ -66,28 +66,44 @@ func (p *Planner) AutoPlan(availableDisks []*DiskInfo) (*LVMPlan, error) {
 		return nil, err
 	}
 
-	// Create plan
+	// Create plan with only non-zero LVs
 	plan := &LVMPlan{
 		Devices:      devices,
 		VGName:       "vg-rainbond",
 		TotalSize:    totalCapacity,
 		TotalSizeStr: formatSize(totalCapacity),
-		LVs: []LVPlan{
-			{
-				Name:      "lv-rke2",
-				Size:      rke2Size,
-				SizeStr:   formatSize(rke2Size),
-				MountPath: "/var/lib/rancher/rke2",
-				FSType:    "xfs",
-			},
-			{
-				Name:      "lv-rainbond",
-				Size:      rainbondSize,
-				SizeStr:   formatSize(rainbondSize),
-				MountPath: "/opt/rainbond",
-				FSType:    "xfs",
-			},
-		},
+		LVs:          []LVPlan{},
+	}
+
+	// Add RKE2 LV if size > 0
+	if rke2Size > 0 {
+		plan.LVs = append(plan.LVs, LVPlan{
+			Name:      "lv-rke2",
+			Size:      rke2Size,
+			SizeStr:   formatSize(rke2Size),
+			MountPath: "/var/lib/rancher/rke2",
+			FSType:    "xfs",
+		})
+	} else {
+		logger.Log.Info("Skipping lv-rke2 (rke2Percentage is 0)")
+	}
+
+	// Add Rainbond LV if size > 0
+	if rainbondSize > 0 {
+		plan.LVs = append(plan.LVs, LVPlan{
+			Name:      "lv-rainbond",
+			Size:      rainbondSize,
+			SizeStr:   formatSize(rainbondSize),
+			MountPath: "/opt/rainbond",
+			FSType:    "xfs",
+		})
+	} else {
+		logger.Log.Info("Skipping lv-rainbond (rainbondPercentage is 0)")
+	}
+
+	// Validate at least one LV is created
+	if len(plan.LVs) == 0 {
+		return nil, fmt.Errorf("no logical volumes to create (both percentages are 0)")
 	}
 
 	return plan, nil
@@ -195,37 +211,57 @@ func (p *Planner) ValidatePlan(plan *LVMPlan) error {
 
 // PrintPlan prints the LVM plan in a formatted way
 func PrintPlan(plan *LVMPlan) {
-	logger.Log.Info("=== LVM Configuration Plan ===")
-	logger.Log.Infof("Volume Group: %s", plan.VGName)
-	logger.Log.Infof("Total Capacity: %s", plan.TotalSizeStr)
-	logger.Log.Info("\nPhysical Volumes:")
+	PrintPlanWithHost(plan, "")
+}
+
+// PrintPlanWithHost prints plan with host name prefix
+func PrintPlanWithHost(plan *LVMPlan, hostName string) {
+	hostPrefix := ""
+	if hostName != "" {
+		hostPrefix = fmt.Sprintf("[%s] ", hostName)
+	}
+
+	logger.Log.Infof("%s=== LVM Configuration Plan ===", hostPrefix)
+	logger.Log.Infof("%sVolume Group: %s", hostPrefix, plan.VGName)
+	logger.Log.Infof("%sTotal Capacity: %s", hostPrefix, plan.TotalSizeStr)
+	logger.Log.Infof("%sPhysical Volumes:", hostPrefix)
 	for _, dev := range plan.Devices {
-		logger.Log.Infof("  - %s", dev)
+		logger.Log.Infof("%s  - %s", hostPrefix, dev)
 	}
-	logger.Log.Info("\nLogical Volumes:")
+	logger.Log.Infof("%sLogical Volumes:", hostPrefix)
 	for _, lv := range plan.LVs {
-		logger.Log.Infof("  - %-15s: %8s -> %s (filesystem: %s)",
-			lv.Name, lv.SizeStr, lv.MountPath, lv.FSType)
+		logger.Log.Infof("%s  - %-15s: %8s -> %s (filesystem: %s)",
+			hostPrefix, lv.Name, lv.SizeStr, lv.MountPath, lv.FSType)
 	}
-	logger.Log.Info("==============================")
+	logger.Log.Infof("%s==============================", hostPrefix)
 }
 
 // PromptConfirmation prompts user to confirm the plan
 func PromptConfirmation(plan *LVMPlan) (bool, error) {
-	logger.Log.Info("\n⚠️  WARNING: This operation will:")
-	logger.Log.Info("   1. Use the following disks for LVM configuration:")
-	for _, dev := range plan.Devices {
-		logger.Log.Infof("      - %s", dev)
-	}
-	logger.Log.Info("   2. Create volume group and logical volumes")
-	logger.Log.Info("   3. Format and mount filesystems")
-	logger.Log.Info("\n   All data on these disks will be LOST!")
+	return PromptConfirmationWithHost(plan, "")
+}
 
-	fmt.Print("\nDo you want to continue? Type 'yes' to proceed: ")
+// PromptConfirmationWithHost prompts user to confirm the plan with host name
+func PromptConfirmationWithHost(plan *LVMPlan, hostName string) (bool, error) {
+	hostPrefix := ""
+	if hostName != "" {
+		hostPrefix = fmt.Sprintf("[%s] ", hostName)
+	}
+
+	logger.Log.Warnf("%s⚠️  WARNING: This operation will:", hostPrefix)
+	logger.Log.Infof("%s   1. Use the following disks for LVM configuration:", hostPrefix)
+	for _, dev := range plan.Devices {
+		logger.Log.Infof("%s      - %s", hostPrefix, dev)
+	}
+	logger.Log.Infof("%s   2. Create volume group and logical volumes", hostPrefix)
+	logger.Log.Infof("%s   3. Format and mount filesystems", hostPrefix)
+	logger.Log.Warnf("%s   All data on these disks will be LOST!", hostPrefix)
+
+	fmt.Printf("\n[%s] Do you want to continue? [y/N]: ", hostName)
 	var response string
 	fmt.Scanln(&response)
 
-	if response != "yes" {
+	if response != "y" && response != "Y" {
 		return false, nil
 	}
 

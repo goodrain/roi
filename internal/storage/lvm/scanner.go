@@ -3,11 +3,37 @@ package lvm
 import (
 	"encoding/json"
 	"fmt"
+	"strconv"
 	"strings"
 
 	"github.com/rainbond/rainbond-offline-installer/pkg/logger"
 	"github.com/rainbond/rainbond-offline-installer/pkg/scope"
 )
+
+// FlexibleUint64 can unmarshal from both string and number JSON values
+type FlexibleUint64 uint64
+
+func (f *FlexibleUint64) UnmarshalJSON(data []byte) error {
+	// Try to unmarshal as number first
+	var num uint64
+	if err := json.Unmarshal(data, &num); err == nil {
+		*f = FlexibleUint64(num)
+		return nil
+	}
+
+	// Try to unmarshal as string
+	var str string
+	if err := json.Unmarshal(data, &str); err == nil {
+		num, err := strconv.ParseUint(str, 10, 64)
+		if err != nil {
+			return fmt.Errorf("cannot parse size string %q: %w", str, err)
+		}
+		*f = FlexibleUint64(num)
+		return nil
+	}
+
+	return fmt.Errorf("cannot unmarshal %s into FlexibleUint64", string(data))
+}
 
 // DiskInfo represents information about a disk
 type DiskInfo struct {
@@ -44,14 +70,15 @@ func (s *Scanner) ScanAvailableDisks() ([]*DiskInfo, error) {
 	}
 
 	// Parse lsblk JSON output
-	// Note: size is uint64 because we use -b flag (bytes as number)
+	// Note: Size uses FlexibleUint64 to handle both string and number formats
+	// (different lsblk versions output size differently even with -b flag)
 	var lsblkOutput struct {
 		BlockDevices []struct {
-			Name       string `json:"name"`
-			Size       uint64 `json:"size"`
-			Type       string `json:"type"`
-			Mountpoint string `json:"mountpoint"`
-			FSType     string `json:"fstype"`
+			Name       string         `json:"name"`
+			Size       FlexibleUint64 `json:"size"`
+			Type       string         `json:"type"`
+			Mountpoint string         `json:"mountpoint"`
+			FSType     string         `json:"fstype"`
 			Children   []struct {
 				Name       string `json:"name"`
 				Type       string `json:"type"`
@@ -79,8 +106,8 @@ func (s *Scanner) ScanAvailableDisks() ([]*DiskInfo, error) {
 			Type:       dev.Type,
 			Mountpoint: dev.Mountpoint,
 			FSType:     dev.FSType,
-			Size:       dev.Size,
-			SizeHuman:  formatSize(dev.Size),
+			Size:       uint64(dev.Size),
+			SizeHuman:  formatSize(uint64(dev.Size)),
 		}
 
 		// Check if disk is available
@@ -92,7 +119,7 @@ func (s *Scanner) ScanAvailableDisks() ([]*DiskInfo, error) {
 	return disks, nil
 }
 
-// checkDiskAvailability checks if a disk is available for LVM
+// checkDiskAvailability checks if a disk is available for LVM (used in auto-scan mode)
 func (s *Scanner) checkDiskAvailability(disk *DiskInfo, children []struct {
 	Name       string `json:"name"`
 	Type       string `json:"type"`
@@ -101,7 +128,7 @@ func (s *Scanner) checkDiskAvailability(disk *DiskInfo, children []struct {
 	// Minimum size check (100GB)
 	const minSize = 100 * 1024 * 1024 * 1024 // 100GB in bytes
 	if disk.Size < minSize {
-		return false, fmt.Sprintf("too small (minimum 100GB required)")
+		return false, "too small (minimum 100GB required)"
 	}
 
 	// Check if disk has mountpoint
@@ -136,6 +163,49 @@ func (s *Scanner) checkDiskAvailability(disk *DiskInfo, children []struct {
 	}
 
 	return true, ""
+}
+
+// GetDiskInfo returns disk info for a specific device path (used when user specifies devices)
+// This skips availability check - user specified devices are trusted
+func (s *Scanner) GetDiskInfo(devicePath string) (*DiskInfo, error) {
+	// Get disk info using lsblk
+	stdout, stderr, err := s.conn.RunCommand(fmt.Sprintf("lsblk -J -b -o NAME,SIZE,TYPE,MOUNTPOINT,FSTYPE %s", devicePath))
+	if err != nil {
+		return nil, fmt.Errorf("device %s not found: %s", devicePath, stderr)
+	}
+
+	var result struct {
+		BlockDevices []struct {
+			Name       string         `json:"name"`
+			Size       FlexibleUint64 `json:"size"`
+			Type       string         `json:"type"`
+			Mountpoint string         `json:"mountpoint"`
+			FSType     string         `json:"fstype"`
+		} `json:"blockdevices"`
+	}
+
+	if err := json.Unmarshal([]byte(stdout), &result); err != nil {
+		return nil, fmt.Errorf("failed to parse device info: %w", err)
+	}
+
+	if len(result.BlockDevices) == 0 {
+		return nil, fmt.Errorf("device %s not found", devicePath)
+	}
+
+	bd := result.BlockDevices[0]
+	disk := &DiskInfo{
+		Name:        bd.Name,
+		Path:        devicePath,
+		Size:        uint64(bd.Size),
+		SizeHuman:   formatSize(uint64(bd.Size)),
+		Type:        bd.Type,
+		Mountpoint:  bd.Mountpoint,
+		FSType:      bd.FSType,
+		IsAvailable: true, // User specified, trust it
+		Reason:      "",
+	}
+
+	return disk, nil
 }
 
 // isSystemDisk checks if the disk is a system disk
@@ -181,40 +251,50 @@ func FilterAvailableDisks(disks []*DiskInfo) []*DiskInfo {
 
 // PrintDiskInfo prints disk information in a formatted way
 func PrintDiskInfo(disks []*DiskInfo) {
-	logger.Log.Info("=== Disk Scan Results ===")
+	PrintDiskInfoWithHost(disks, "")
+}
+
+// PrintDiskInfoWithHost prints disk information with host name prefix
+func PrintDiskInfoWithHost(disks []*DiskInfo, hostName string) {
+	hostPrefix := ""
+	if hostName != "" {
+		hostPrefix = fmt.Sprintf("[%s] ", hostName)
+	}
+
+	logger.Log.Infof("%s=== Disk Scan Results ===", hostPrefix)
 
 	available := FilterAvailableDisks(disks)
 
 	if len(available) == 0 {
-		logger.Log.Warn("No available disks found for LVM configuration")
-		logger.Log.Info("\nAll disks:")
+		logger.Log.Warnf("%sNo available disks found for LVM configuration", hostPrefix)
+		logger.Log.Infof("%sAll disks:", hostPrefix)
 		for _, disk := range disks {
-			logger.Log.Infof("  %s (%s) - %s: %s",
-				disk.Path, disk.SizeHuman, "✗ Not Available", disk.Reason)
+			logger.Log.Infof("%s  %s (%s) - ✗ Not Available: %s",
+				hostPrefix, disk.Path, disk.SizeHuman, disk.Reason)
 		}
 		return
 	}
 
-	logger.Log.Infof("Found %d available disk(s):", len(available))
+	logger.Log.Infof("%sFound %d available disk(s):", hostPrefix, len(available))
 	for _, disk := range available {
-		logger.Log.Infof("  ✓ %s (%s)", disk.Path, disk.SizeHuman)
+		logger.Log.Infof("%s  ✓ %s (%s)", hostPrefix, disk.Path, disk.SizeHuman)
 	}
 
 	scanner := &Scanner{}
 	totalCapacity := scanner.GetTotalCapacity(disks)
-	logger.Log.Infof("\nTotal capacity: %s", formatSize(totalCapacity))
+	logger.Log.Infof("%sTotal capacity: %s", hostPrefix, formatSize(totalCapacity))
 
 	if len(disks) > len(available) {
-		logger.Log.Info("\nUnavailable disks:")
+		logger.Log.Infof("%sUnavailable disks:", hostPrefix)
 		for _, disk := range disks {
 			if !disk.IsAvailable {
-				logger.Log.Infof("  ✗ %s (%s) - %s",
-					disk.Path, disk.SizeHuman, disk.Reason)
+				logger.Log.Infof("%s  ✗ %s (%s) - %s",
+					hostPrefix, disk.Path, disk.SizeHuman, disk.Reason)
 			}
 		}
 	}
 
-	logger.Log.Info("=========================")
+	logger.Log.Infof("%s=========================", hostPrefix)
 }
 
 // formatSize formats size in bytes to human readable format

@@ -191,13 +191,18 @@ func (p *ProductionCheckerImpl) runDiskIOChecks(report *ProductionCheckReport) e
 	// Determine what to test
 	var devicesToTest map[string][]string // map[nodeName][]devices
 
-	if p.cluster.Storage.LVM.Enabled && len(p.cluster.Storage.LVM.Devices) > 0 {
-		// LVM enabled with specified devices - test those devices
+	if p.cluster.Storage.LVM.Enabled && len(p.cluster.Storage.LVM.NodeDevices) > 0 {
+		// LVM enabled with specified nodeDevices - test those devices
 		devicesToTest = make(map[string][]string)
 		for _, host := range p.cluster.Hosts {
-			devicesToTest[host.Name] = p.cluster.Storage.LVM.Devices
+			if devices, ok := p.cluster.Storage.LVM.NodeDevices[host.Name]; ok && len(devices) > 0 {
+				devicesToTest[host.Name] = devices
+				p.logger.Info("Testing LVM devices for %s: %v", host.Name, devices)
+			} else {
+				// No devices specified for this node - test root partition
+				devicesToTest[host.Name] = []string{"/"}
+			}
 		}
-		p.logger.Info("Testing LVM devices: %v", p.cluster.Storage.LVM.Devices)
 	} else {
 		// No LVM or auto-scan mode - test root partition
 		devicesToTest = make(map[string][]string)
