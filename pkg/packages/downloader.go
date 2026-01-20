@@ -14,10 +14,9 @@ import (
 
 // Downloader 包下载器
 type Downloader struct {
-	outputDir  string // 输出目录
-	concurrent int    // 并发数
-	retries    int    // 重试次数
-	timeout    time.Duration
+	outputDir string // 输出目录
+	retries   int    // 重试次数
+	timeout   time.Duration
 }
 
 // DownloadResult 下载结果
@@ -29,16 +28,10 @@ type DownloadResult struct {
 // NewDownloader 创建下载器
 func NewDownloader(outputDir string) *Downloader {
 	return &Downloader{
-		outputDir:  outputDir,
-		concurrent: 3,              // 默认3个并发
-		retries:    3,              // 默认重试3次
-		timeout:    30 * time.Minute, // 默认超时30分钟
+		outputDir: outputDir,
+		retries:   3,                 // 默认重试3次
+		timeout:   30 * time.Minute,  // 默认超时30分钟
 	}
-}
-
-// SetConcurrent 设置并发数
-func (d *Downloader) SetConcurrent(n int) {
-	d.concurrent = n
 }
 
 // SetRetries 设置重试次数

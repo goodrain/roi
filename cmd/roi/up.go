@@ -176,6 +176,15 @@ func runUp(cmd *cobra.Command, args []string) error {
 		return nil
 	}
 
+	// Check and download offline packages if needed (online mode)
+	packageMode := install.DetectPackageMode(cluster)
+	if packageMode == install.PackageModeOnline {
+		fmt.Println("\n📦 Online mode detected, checking offline packages...")
+		if err := ensureOfflinePackages(cluster); err != nil {
+			return fmt.Errorf("failed to ensure offline packages: %w", err)
+		}
+	}
+
 	// Execute installation
 	fmt.Println("\n🔧 Starting installation...")
 	if len(cluster.Hosts) == 1 {
@@ -545,4 +554,13 @@ func detectPrimaryIP() string {
 	}
 
 	return ""
+}
+
+// ensureOfflinePackages checks and downloads offline packages if needed
+func ensureOfflinePackages(cluster *v1alpha1.Cluster) error {
+	outputDir := cluster.InstallMode.OfflinePkgDir
+	if outputDir == "" {
+		outputDir = "./offline-packages"
+	}
+	return runDownload(outputDir, nil, false, true, cluster.Kubernetes.Version, cluster.Rainbond.Version, "", false)
 }

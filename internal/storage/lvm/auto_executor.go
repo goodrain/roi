@@ -112,45 +112,33 @@ func (e *AutoExecutor) AutoExecute() error {
 
 // checkPrerequisites checks if LVM tools are installed
 func (e *AutoExecutor) checkPrerequisites() error {
-	logger.Log.Infof("[%s] Checking LVM prerequisites...", e.hostName)
+	logger.Log.Infof("[%s] Installing LVM packages...", e.hostName)
 
-	// TODO: Automatic package installation is disabled for now
-	// Users need to manually install lvm2, xfsprogs
-	// Uncomment below when automatic installation is ready
+	// Try yum first, then apt
+	installScript := `
+# Try yum (RHEL/CentOS)
+if command -v yum &>/dev/null; then
+    yum install -y lvm2 xfsprogs
+# Try apt (Ubuntu/Debian)
+elif command -v apt-get &>/dev/null; then
+    apt-get update -qq
+    apt-get install -y lvm2 xfsprogs
+fi
+`
+	_, _, installErr := e.conn.RunScript(installScript)
+	if installErr != nil {
+		logger.Log.Warnf("[%s] Auto-install failed, please ensure LVM packages are manually installed:", e.hostName)
+		logger.Log.Infof("[%s]   - CentOS/RHEL: yum install -y lvm2 xfsprogs", e.hostName)
+		logger.Log.Infof("[%s]   - Ubuntu: apt install -y lvm2 xfsprogs", e.hostName)
+	}
 
-	// // Detect OS type
-	// osID, _, _ := e.conn.RunCommand("cat /etc/os-release | grep '^ID=' | cut -d'=' -f2 | tr -d '\"'")
-	// osID = strings.TrimSpace(osID)
+	// Verify LVM tools are available
+	_, _, err := e.conn.RunCommand("command -v lvm && command -v mkfs.xfs")
+	if err != nil {
+		return fmt.Errorf("LVM tools not available, please install lvm2 and xfsprogs manually")
+	}
 
-	// var isRHEL bool
-	// var packageFile string
-	// var packageDir string
-
-	// // Determine OS type and package info (same package as NFS - includes LVM tools)
-	// if osID == "centos" || osID == "rhel" || osID == "rocky" || osID == "almalinux" || osID == "anolis" || osID == "alinux" || osID == "alios" || osID == "fedora" {
-	// 	isRHEL = true
-	// 	packageFile = "centos-nfs-lvm-packages.tar.gz"
-	// 	packageDir = "centos-nfs-lvm-packages"
-	// 	logger.Log.Debug("Detected RHEL-based system")
-	// } else {
-	// 	isRHEL = false
-	// 	packageFile = "ubuntu-nfs-lvm-packages.tar.gz"
-	// 	packageDir = "ubuntu-nfs-lvm-packages"
-	// 	logger.Log.Debug("Detected Ubuntu system")
-	// }
-
-	// // Install LVM packages (lvm2, xfsprogs are in the same package as NFS)
-	// logger.Log.Info("Installing LVM tools...")
-	// if err := installStoragePackages(e.conn, isRHEL, packageFile, packageDir); err != nil {
-	// 	return fmt.Errorf("failed to install LVM packages: %w", err)
-	// }
-
-	logger.Log.Warnf("[%s] ⚠️  Automatic LVM package installation is disabled", e.hostName)
-	logger.Log.Infof("[%s] Please ensure LVM packages are manually installed:", e.hostName)
-	logger.Log.Infof("[%s]   - CentOS/RHEL: yum install -y lvm2 xfsprogs", e.hostName)
-	logger.Log.Infof("[%s]   - Ubuntu: apt install -y lvm2 xfsprogs", e.hostName)
-
-	logger.Log.Infof("[%s] ✓ LVM prerequisites check completed (package installation skipped)", e.hostName)
+	logger.Log.Infof("[%s] ✓ LVM prerequisites ready", e.hostName)
 	return nil
 }
 

@@ -68,39 +68,24 @@ func (s *Service) InstallServer(conn scope.SSHConnection) error {
 		logger.Log.Info("NFS server is running but share path not fully configured, updating configuration...")
 	}
 
-	// Step 1: Check if NFS packages are installed (skip automatic installation)
-	logger.Log.Info("Checking NFS packages...")
-
-	// TODO: Automatic package installation is disabled
-	// Users need to manually install: nfs-utils/nfs-kernel-server, rpcbind
-	// Uncomment the code below when automatic installation is ready
-
-	// Detect OS type
-	// osID, _, _ := conn.RunCommand("cat /etc/os-release | grep '^ID=' | cut -d'=' -f2 | tr -d '\"'")
-	// osID = strings.TrimSpace(osID)
-	// var isRHEL bool
-	// var packageFile string
-	// var packageDir string
-	// if osID == "centos" || osID == "rhel" || osID == "rocky" || osID == "almalinux" || osID == "anolis" || osID == "alinux" || osID == "alios" || osID == "fedora" {
-	// 	isRHEL = true
-	// 	packageFile = "centos-nfs-lvm-packages.tar.gz"
-	// 	packageDir = "centos-nfs-lvm-packages"
-	// 	logger.Log.Info("Detected RHEL-based system")
-	// } else {
-	// 	isRHEL = false
-	// 	packageFile = "ubuntu-nfs-lvm-packages.tar.gz"
-	// 	packageDir = "ubuntu-nfs-lvm-packages"
-	// 	logger.Log.Info("Detected Ubuntu system")
-	// }
-	// logger.Log.Info("Installing NFS server packages...")
-	// if err := installNFSPackages(conn, isRHEL, packageFile, packageDir); err != nil {
-	// 	return fmt.Errorf("failed to install NFS packages: %w", err)
-	// }
-	// logger.Log.Info("✓ NFS server packages installed")
-
-	logger.Log.Warn("⚠️ Please ensure NFS packages are manually installed:")
-	logger.Log.Warn("    - CentOS/RHEL: yum install -y nfs-utils")
-	logger.Log.Warn("    - Ubuntu: apt install -y nfs-kernel-server nfs-common rpcbind")
+	// Step 1: Try to install NFS packages automatically
+	logger.Log.Info("Installing NFS packages...")
+	installScript := `
+# Try yum (RHEL/CentOS)
+if command -v yum &>/dev/null; then
+    yum install -y nfs-utils rpcbind
+# Try apt (Ubuntu/Debian)
+elif command -v apt-get &>/dev/null; then
+    apt-get update -qq
+    apt-get install -y nfs-kernel-server nfs-common rpcbind
+fi
+`
+	_, _, installErr := conn.RunScript(installScript)
+	if installErr != nil {
+		logger.Log.Warn("Auto-install failed, please ensure NFS packages are manually installed:")
+		logger.Log.Warn("    - CentOS/RHEL: yum install -y nfs-utils rpcbind")
+		logger.Log.Warn("    - Ubuntu: apt install -y nfs-kernel-server nfs-common rpcbind")
+	}
 
 	// Step 2: Start and enable rpcbind
 	logger.Log.Info("Starting rpcbind service...")
@@ -168,29 +153,7 @@ fi
 	}
 	logger.Log.Info("✓ NFS server service started")
 
-	// Step 4: Configure firewall (if firewalld is running)
-	logger.Log.Info("Configuring firewall rules...")
-	stdout, _, err = conn.RunCommand("systemctl is-active firewalld 2>/dev/null || echo 'inactive'")
-	if stdout == "active\n" {
-		logger.Log.Info("Firewalld is active, adding NFS rules...")
-		script = `
-set -e
-firewall-cmd --permanent --add-service=nfs
-firewall-cmd --permanent --add-service=rpc-bind
-firewall-cmd --permanent --add-service=mountd
-firewall-cmd --reload
-`
-		_, stderr, err = conn.RunScript(script)
-		if err != nil {
-			logger.Log.Warnf("Failed to configure firewall rules (stderr: %s), continuing anyway", stderr)
-		} else {
-			logger.Log.Info("✓ Firewall rules configured")
-		}
-	} else {
-		logger.Log.Info("Firewalld is not active, skipping firewall configuration")
-	}
-
-	// Step 5: Create share directory
+	// Step 4: Create share directory
 	logger.Log.Infof("Creating NFS share directory: %s", sharePath)
 	_, stderr, err = conn.RunCommand(fmt.Sprintf("mkdir -p %s && chmod 777 %s", sharePath, sharePath))
 	if err != nil {
@@ -199,7 +162,7 @@ firewall-cmd --reload
 	}
 	logger.Log.Info("✓ Share directory created")
 
-	// Step 6: Configure NFS exports
+	// Step 5: Configure NFS exports
 	logger.Log.Infof("Configuring NFS exports for %s", sharePath)
 	exportEntry := fmt.Sprintf("%s *(rw,sync,no_root_squash,no_subtree_check)", sharePath)
 	script = fmt.Sprintf(`

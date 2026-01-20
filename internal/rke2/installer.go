@@ -803,11 +803,29 @@ func (i *Installer) uploadRainbondConfig(conn Connection) error {
 
 // waitServerReady waits for RKE2 server to be ready
 func (i *Installer) waitServerReady(conn Connection) error {
-	logger.Log.Infof("[%s] Waiting for RKE2 server to be ready...", conn.GetHost())
-
+	host := conn.GetHost()
 	timeout := RKE2ReadyTimeout
 	interval := 10 * time.Second
 	deadline := time.Now().Add(timeout)
+
+	// Spinner 动画
+	spinner := []string{"⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"}
+	spinIdx := 0
+	done := make(chan bool)
+
+	// 启动 spinner goroutine
+	go func() {
+		for {
+			select {
+			case <-done:
+				return
+			default:
+				fmt.Printf("\r[%s] Waiting for RKE2 server to be ready... %s", host, spinner[spinIdx])
+				spinIdx = (spinIdx + 1) % len(spinner)
+				time.Sleep(100 * time.Millisecond)
+			}
+		}
+	}()
 
 	for time.Now().Before(deadline) {
 		// Check if service is active
@@ -817,15 +835,19 @@ func (i *Installer) waitServerReady(conn Connection) error {
 			// Check if kubectl works
 			kubectlCmd := fmt.Sprintf("%s/kubectl --kubeconfig %s get nodes", RKE2BinDir, RKE2KubeconfigFile)
 			if _, _, err := conn.RunCommand(kubectlCmd); err == nil {
-				logger.Log.Infof("[%s] RKE2 server is ready", conn.GetHost())
+				done <- true
+				fmt.Print("\r\033[K") // 清除 spinner 行
+				logger.Log.Infof("[%s] ✓ RKE2 server is ready", host)
 				return nil
 			}
 		}
 
-		logger.Log.Debugf("[%s] Server not ready yet, waiting...", conn.GetHost())
+		logger.Log.Debugf("[%s] Server not ready yet, waiting...", host)
 		time.Sleep(interval)
 	}
 
+	done <- true
+	fmt.Print("\r\033[K") // 清除 spinner 行
 	return fmt.Errorf("timeout waiting for server to be ready")
 }
 

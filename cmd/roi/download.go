@@ -15,12 +15,12 @@ func NewDownloadCommand() *cobra.Command {
 	var (
 		outputDir   string
 		components  []string
-		concurrent  int
 		dryRun      bool
 		autoConfirm bool
 		rke2Version string
 		rbdVersion  string
 		arch        string
+		details     bool
 	)
 
 	cmd := &cobra.Command{
@@ -47,22 +47,24 @@ Examples:
   roi download --rbd-version v6.4.1-release
 
   # Download for specific architecture (default: auto-detect current machine)
-  roi download --arch amd64`,
+  roi download --arch amd64
+
+  # Show download URLs
+  roi download --details`,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return runDownload(outputDir, components, concurrent, dryRun, autoConfirm, rke2Version, rbdVersion, arch)
+			return runDownload(outputDir, components, dryRun, autoConfirm, rke2Version, rbdVersion, arch, details)
 		},
 	}
 
 	cmd.Flags().StringVarP(&outputDir, "output-dir", "o", "./offline-packages", "Output directory for downloaded packages")
 	cmd.Flags().StringSliceVar(&components, "components", nil, "Download specific components only (comma-separated: rke2,storage,rainbond)")
-	cmd.Flags().IntVar(&concurrent, "concurrent", 3, "Number of concurrent downloads")
 	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "Show what would be downloaded without actually downloading")
 	cmd.Flags().BoolVarP(&autoConfirm, "yes", "y", false, "Auto-confirm download without prompting")
 	cmd.Flags().StringVar(&rke2Version, "rke2-version", "", "RKE2 version to download (default: from cluster defaults)")
 	cmd.Flags().StringVar(&rbdVersion, "rbd-version", "", "Rainbond version to download (default: from cluster defaults)")
 	cmd.Flags().StringVar(&arch, "arch", "", "Architecture (amd64 or arm64, default: auto-detect)")
+	cmd.Flags().BoolVar(&details, "details", false, "Show download URLs for each package")
 
-	cmd.Flags().MarkHidden("concurrent")
 	cmd.Flags().MarkHidden("dry-run")
 	cmd.Flags().MarkHidden("rke2-version")
 	cmd.Flags().MarkHidden("yes")
@@ -72,7 +74,7 @@ Examples:
 	return cmd
 }
 
-func runDownload(outputDir string, components []string, concurrent int, dryRun, autoConfirm bool, rke2Version, rbdVersion, arch string) error {
+func runDownload(outputDir string, components []string, dryRun, autoConfirm bool, rke2Version, rbdVersion, arch string, details bool) error {
 	logger.Log.Info("🚀 Rainbond Offline Package Downloader")
 	logger.Log.Info("=" + strings.Repeat("=", 50))
 	fmt.Println()
@@ -149,6 +151,17 @@ func runDownload(outputDir string, components []string, concurrent int, dryRun, 
 		}
 
 		fmt.Printf("%-15s %-45s %10s%s\n", pkg.Component, pkg.Name, sizeStr, status)
+
+		// Show download URLs if details flag is set
+		if details && len(pkg.URLs) > 0 {
+			for i, url := range pkg.URLs {
+				if i == 0 {
+					fmt.Printf("  └─ URL: %s\n", url)
+				} else {
+					fmt.Printf("  └─ Mirror: %s\n", url)
+				}
+			}
+		}
 	}
 
 	logger.Log.Info("─" + strings.Repeat("─", 80))
@@ -180,8 +193,6 @@ func runDownload(outputDir string, components []string, concurrent int, dryRun, 
 	logger.Log.Info("─" + strings.Repeat("─", 50))
 
 	downloader := packages.NewDownloader(outputDir)
-	downloader.SetConcurrent(concurrent)
-
 	if err := downloader.DownloadAll(manifest); err != nil {
 		return fmt.Errorf("download failed: %w", err)
 	}
