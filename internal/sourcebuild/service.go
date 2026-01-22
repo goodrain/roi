@@ -1,0 +1,632 @@
+package sourcebuild
+
+import (
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/rainbond/rainbond-offline-installer/pkg/config/v1alpha1"
+	"github.com/rainbond/rainbond-offline-installer/pkg/logger"
+	"github.com/rainbond/rainbond-offline-installer/pkg/packages"
+	"github.com/rainbond/rainbond-offline-installer/pkg/scope"
+)
+
+// Config holds the configuration for source build setup
+type Config struct {
+	// Cluster configuration
+	Cluster *v1alpha1.Cluster
+
+	// Architecture (amd64 or arm64)
+	Arch string
+
+	// Skip download if package already exists
+	SkipDownload bool
+
+	// Custom package path
+	PackagePath string
+
+	// Kubeconfig path
+	KubeconfigPath string
+}
+
+// Service handles the source build setup
+type Service struct {
+	config     *Config
+	sshManager scope.SSHManager
+	checker    *Checker
+	deployer   *Deployer
+}
+
+// NewService creates a new source build service
+func NewService(config *Config) *Service {
+	kubeconfigPath := config.KubeconfigPath
+	if kubeconfigPath == "" {
+		kubeconfigPath = "/etc/rancher/rke2/rke2.yaml"
+	}
+
+	return &Service{
+		config:     config,
+		sshManager: scope.NewSSHManager(),
+		checker:    NewChecker(kubeconfigPath),
+		deployer:   NewDeployer(kubeconfigPath),
+	}
+}
+
+// Setup performs the complete source build setup
+func (s *Service) Setup() error {
+	logger.Log.Info("🔧 Rainbond Source Build Setup")
+	logger.Log.Info(strings.Repeat("=", 50))
+	fmt.Println()
+
+	// Step 1: Check cluster status
+	logger.Log.Info("[1/7] Checking cluster status...")
+	chaosNodes, err := s.checkCluster()
+	if err != nil {
+		return fmt.Errorf("cluster check failed: %w", err)
+	}
+	fmt.Println()
+
+	// Step 2: Download package (if needed)
+	logger.Log.Info("[2/7] Checking sourcebuild package...")
+	packagePath, err := s.ensurePackage()
+	if err != nil {
+		return fmt.Errorf("failed to ensure package: %w", err)
+	}
+	fmt.Println()
+
+	// Step 3: Distribute package to chaos nodes
+	logger.Log.Info("[3/7] Distributing package to chaos nodes...")
+	if err := s.distributePackage(packagePath, chaosNodes); err != nil {
+		return fmt.Errorf("failed to distribute package: %w", err)
+	}
+	fmt.Println()
+
+	// Step 4: Load images on chaos nodes
+	logger.Log.Info("[4/7] Loading images on chaos nodes...")
+	if err := s.loadImages(chaosNodes); err != nil {
+		return fmt.Errorf("failed to load images: %w", err)
+	}
+	fmt.Println()
+
+	// Step 5: Push images to goodrain.me
+	logger.Log.Info("[5/7] Pushing images to goodrain.me...")
+	if err := s.pushImages(chaosNodes); err != nil {
+		return fmt.Errorf("failed to push images: %w", err)
+	}
+	fmt.Println()
+
+	// Step 6: Deploy rbd-resource-proxy
+	logger.Log.Info("[6/7] Deploying rbd-resource-proxy...")
+	// Get chaos node names for node affinity
+	chaosNodeNames := make([]string, len(chaosNodes))
+	for i, node := range chaosNodes {
+		chaosNodeNames[i] = node.Name
+	}
+	if err := s.deployer.DeployResourceProxy(chaosNodeNames); err != nil {
+		return fmt.Errorf("failed to deploy rbd-resource-proxy: %w", err)
+	}
+	fmt.Println()
+
+	// Step 7: Configure APISIX routes
+	logger.Log.Info("[7/7] Configuring APISIX routes...")
+	if err := s.deployer.ConfigureAPISIX(); err != nil {
+		return fmt.Errorf("failed to configure APISIX: %w", err)
+	}
+	fmt.Println()
+
+	// Success summary
+	logger.Log.Info(strings.Repeat("=", 50))
+	logger.Log.Info("✅ Source build service installed successfully!")
+	fmt.Println()
+	logger.Log.Info("You can now use source code build in Rainbond.")
+	fmt.Println()
+
+	return nil
+}
+
+// checkCluster checks if the cluster is ready and returns chaos nodes
+func (s *Service) checkCluster() ([]*v1alpha1.HostConfig, error) {
+	// Check Kubernetes cluster
+	if err := s.checker.CheckKubernetes(); err != nil {
+		return nil, fmt.Errorf("kubernetes check failed: %w", err)
+	}
+	logger.Log.Info("  ✓ Kubernetes cluster is ready")
+
+	// Check Rainbond deployment
+	podCount, err := s.checker.CheckRainbond()
+	if err != nil {
+		return nil, fmt.Errorf("rainbond check failed: %w", err)
+	}
+	logger.Log.Infof("  ✓ Rainbond is running (%d pods ready)", podCount)
+
+	// Get chaos nodes
+	chaosNodes := s.getChaosNodes()
+	if len(chaosNodes) == 0 {
+		return nil, fmt.Errorf("no chaos nodes found in cluster configuration")
+	}
+
+	nodeNames := make([]string, len(chaosNodes))
+	for i, node := range chaosNodes {
+		nodeNames[i] = node.Name
+	}
+	logger.Log.Infof("  ✓ Found %d chaos node(s): %v", len(chaosNodes), nodeNames)
+
+	// Check architecture support
+	if s.config.Arch == "arm64" {
+		logger.Log.Warn("  ⚠ rbd-resource-proxy only supports amd64, arm64 may have limited functionality")
+	}
+
+	return chaosNodes, nil
+}
+
+// getChaosNodes returns the chaos nodes from cluster configuration
+func (s *Service) getChaosNodes() []*v1alpha1.HostConfig {
+	// First try to get nodes with chaos role
+	chaosNodes := s.config.Cluster.GetHostsByRole("chaos")
+	if len(chaosNodes) > 0 {
+		return chaosNodes
+	}
+
+	// Fall back to master nodes (default chaos nodes in single-node setup)
+	return s.config.Cluster.GetHostsByRole("master")
+}
+
+// ensurePackage ensures the sourcebuild package is available
+func (s *Service) ensurePackage() (string, error) {
+	// Determine package path
+	packagePath := s.config.PackagePath
+	if packagePath == "" {
+		packagePath = filepath.Join("./offline-packages",
+			fmt.Sprintf("rainbond-images-sourcebuild-%s.tar.zst", s.config.Arch))
+	}
+
+	// Check if package exists
+	pkg := packages.Package{
+		Name:      fmt.Sprintf("rainbond-images-sourcebuild-%s.tar.zst", s.config.Arch),
+		LocalPath: packagePath,
+	}
+
+	if pkg.Exists() {
+		logger.Log.Infof("  ✓ Package found: %s", packagePath)
+		return packagePath, nil
+	}
+
+	// Download if not skipping
+	if s.config.SkipDownload {
+		return "", fmt.Errorf("package not found at %s and --skip-download is set", packagePath)
+	}
+
+	logger.Log.Info("  Downloading sourcebuild package...")
+	if err := s.downloadPackage(packagePath); err != nil {
+		return "", err
+	}
+
+	logger.Log.Infof("  ✓ Package downloaded: %s", packagePath)
+	return packagePath, nil
+}
+
+// downloadPackage downloads the sourcebuild package
+func (s *Service) downloadPackage(outputPath string) error {
+	// Get package definition
+	pkgs := packages.GetSourceBuildPackages(s.config.Arch)
+	if len(pkgs) == 0 {
+		return fmt.Errorf("no sourcebuild package defined for arch %s", s.config.Arch)
+	}
+
+	// Create downloader
+	outputDir := filepath.Dir(outputPath)
+	downloader := packages.NewDownloader(filepath.Dir(outputDir))
+
+	// Download
+	for i := range pkgs {
+		if err := downloader.DownloadPackage(&pkgs[i]); err != nil {
+			return fmt.Errorf("download failed: %w", err)
+		}
+	}
+
+	return nil
+}
+
+// distributePackage distributes the package to chaos nodes with progress display
+func (s *Service) distributePackage(packagePath string, chaosNodes []*v1alpha1.HostConfig) error {
+	remotePath := "/tmp/rainbond-sourcebuild.tar.zst"
+
+	// Get local file size for progress display and verification
+	fileInfo, err := os.Stat(packagePath)
+	if err != nil {
+		return fmt.Errorf("failed to stat package file: %w", err)
+	}
+	localFileSize := fileInfo.Size()
+
+	for _, node := range chaosNodes {
+		conn, err := s.sshManager.Connect(node)
+		if err != nil {
+			return fmt.Errorf("failed to connect to %s: %w", node.Name, err)
+		}
+
+		// Check if file already exists on remote node with same size
+		sizeCmd := fmt.Sprintf("stat -c %%s %s 2>/dev/null || echo 0", remotePath)
+		sizeOut, _, _ := conn.RunCommand(sizeCmd)
+		remoteFileSize := strings.TrimSpace(sizeOut)
+
+		if remoteFileSize == fmt.Sprintf("%d", localFileSize) {
+			logger.Log.Infof("  ✓ %s: package already exists (skipped)", node.Name)
+			continue
+		}
+
+		// Transfer file with progress
+		logger.Log.Infof("  Transferring to %s (%s)...", node.Name, humanizeBytes(localFileSize))
+
+		if err := s.uploadWithProgress(node, packagePath, remotePath, localFileSize); err != nil {
+			return fmt.Errorf("failed to upload to %s: %w", node.Name, err)
+		}
+
+		logger.Log.Infof("  ✓ %s: transferred", node.Name)
+	}
+
+	return nil
+}
+
+// uploadWithProgress uploads a file to remote host with progress display
+func (s *Service) uploadWithProgress(host *v1alpha1.HostConfig, localPath, remotePath string, fileSize int64) error {
+	// Open local file
+	localFile, err := os.Open(localPath)
+	if err != nil {
+		return fmt.Errorf("failed to open local file: %w", err)
+	}
+	defer localFile.Close()
+
+	// Connect to host
+	conn, err := s.sshManager.Connect(host)
+	if err != nil {
+		return fmt.Errorf("failed to connect: %w", err)
+	}
+
+	// For local connections, just copy the file
+	sshConn, ok := conn.(*scope.SSHConnectionImpl)
+	if !ok {
+		// Fallback to simple upload
+		return conn.Upload(localPath, remotePath)
+	}
+
+	// Check if this is a local connection
+	if sshConn.IsLocal() {
+		// Local copy with progress
+		return s.localCopyWithProgress(localPath, remotePath, fileSize)
+	}
+
+	// Remote upload using sftp-like streaming
+	return s.remoteUploadWithProgress(sshConn, localFile, remotePath, fileSize)
+}
+
+// localCopyWithProgress copies a file locally with progress display
+func (s *Service) localCopyWithProgress(src, dst string, totalSize int64) error {
+	srcFile, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	defer srcFile.Close()
+
+	// Ensure destination directory exists
+	if err := os.MkdirAll(filepath.Dir(dst), 0755); err != nil {
+		return err
+	}
+
+	dstFile, err := os.Create(dst)
+	if err != nil {
+		return err
+	}
+	defer dstFile.Close()
+
+	// Create progress writer
+	progress := &progressWriter{
+		total:     totalSize,
+		startTime: time.Now(),
+	}
+
+	// Copy with progress
+	_, err = io.Copy(io.MultiWriter(dstFile, progress), srcFile)
+	fmt.Print("\r" + strings.Repeat(" ", 80) + "\r") // Clear progress line
+	return err
+}
+
+// remoteUploadWithProgress uploads to remote host with progress display
+func (s *Service) remoteUploadWithProgress(conn *scope.SSHConnectionImpl, localFile *os.File, remotePath string, totalSize int64) error {
+	// Get SSH client
+	client := conn.GetClient()
+	if client == nil {
+		return fmt.Errorf("no SSH client available")
+	}
+
+	// Create SFTP-like upload using SSH session with cat
+	session, err := client.NewSession()
+	if err != nil {
+		return fmt.Errorf("failed to create session: %w", err)
+	}
+	defer session.Close()
+
+	// Use cat to write file on remote
+	cmd := fmt.Sprintf("cat > %s", remotePath)
+	stdin, err := session.StdinPipe()
+	if err != nil {
+		return fmt.Errorf("failed to get stdin pipe: %w", err)
+	}
+
+	if err := session.Start(cmd); err != nil {
+		return fmt.Errorf("failed to start command: %w", err)
+	}
+
+	// Create progress writer
+	progress := &progressWriter{
+		total:     totalSize,
+		startTime: time.Now(),
+	}
+
+	// Copy with progress
+	_, err = io.Copy(io.MultiWriter(stdin, progress), localFile)
+	stdin.Close()
+	fmt.Print("\r" + strings.Repeat(" ", 80) + "\r") // Clear progress line
+
+	if err != nil {
+		return fmt.Errorf("failed to upload: %w", err)
+	}
+
+	if err := session.Wait(); err != nil {
+		return fmt.Errorf("upload command failed: %w", err)
+	}
+
+	return nil
+}
+
+// progressWriter implements io.Writer with progress display
+type progressWriter struct {
+	total     int64
+	written   int64
+	startTime time.Time
+	lastPrint time.Time
+}
+
+func (pw *progressWriter) Write(p []byte) (int, error) {
+	n := len(p)
+	pw.written += int64(n)
+
+	// Update progress every 100ms
+	now := time.Now()
+	if now.Sub(pw.lastPrint) < 100*time.Millisecond && pw.written < pw.total {
+		return n, nil
+	}
+	pw.lastPrint = now
+
+	// Calculate progress
+	percent := float64(pw.written) / float64(pw.total) * 100
+	if percent > 100 {
+		percent = 100
+	}
+
+	// Calculate speed
+	elapsed := now.Sub(pw.startTime).Seconds()
+	var speed float64
+	if elapsed > 0 {
+		speed = float64(pw.written) / elapsed
+	}
+
+	// Calculate ETA
+	var eta string
+	if speed > 0 {
+		remaining := float64(pw.total-pw.written) / speed
+		if remaining < 60 {
+			eta = fmt.Sprintf("%.0fs", remaining)
+		} else {
+			eta = fmt.Sprintf("%.1fm", remaining/60)
+		}
+	} else {
+		eta = "..."
+	}
+
+	// Build progress bar
+	barWidth := 30
+	filled := int(percent / 100 * float64(barWidth))
+	if filled > barWidth {
+		filled = barWidth
+	}
+	bar := strings.Repeat("=", filled) + strings.Repeat(" ", barWidth-filled)
+
+	// Print progress
+	fmt.Printf("\r    [%s] %.1f%% %s/%s %s/s ETA: %s",
+		bar,
+		percent,
+		humanizeBytes(pw.written),
+		humanizeBytes(pw.total),
+		humanizeBytes(int64(speed)),
+		eta)
+
+	return n, nil
+}
+
+// humanizeBytes converts bytes to human-readable format
+func humanizeBytes(bytes int64) string {
+	const unit = 1024
+	if bytes < unit {
+		return fmt.Sprintf("%d B", bytes)
+	}
+	div, exp := int64(unit), 0
+	for n := bytes / unit; n >= unit; n /= unit {
+		div *= unit
+		exp++
+	}
+	units := []string{"KB", "MB", "GB", "TB"}
+	return fmt.Sprintf("%.1f %s", float64(bytes)/float64(div), units[exp])
+}
+
+// loadImages loads images on chaos nodes using ctr (containerd CLI)
+func (s *Service) loadImages(chaosNodes []*v1alpha1.HostConfig) error {
+	remotePath := "/tmp/rainbond-sourcebuild.tar.zst"
+
+	// RKE2 ctr binary and containerd socket paths
+	const (
+		ctrBin         = "/var/lib/rancher/rke2/bin/ctr"
+		containerdSock = "/run/k3s/containerd/containerd.sock"
+	)
+
+	// Get expected images list
+	expectedImages := packages.GetSourceBuildImages(s.config.Arch)
+
+	for _, node := range chaosNodes {
+		conn, err := s.sshManager.Connect(node)
+		if err != nil {
+			return fmt.Errorf("failed to connect to %s: %w", node.Name, err)
+		}
+
+		// Check if all images already exist
+		allExist := true
+		var missingImages []string
+		for _, img := range expectedImages {
+			// Check if image exists and has content
+			checkCmd := fmt.Sprintf("%s -a %s -n k8s.io images ls -q name==%s 2>/dev/null | head -1",
+				ctrBin, containerdSock, img)
+			digest, _, _ := conn.RunCommand(checkCmd)
+			digest = strings.TrimSpace(digest)
+
+			if digest == "" {
+				allExist = false
+				missingImages = append(missingImages, img)
+			}
+		}
+
+		if allExist {
+			logger.Log.Infof("  ✓ %s: all %d images already exist (skipped)", node.Name, len(expectedImages))
+			continue
+		}
+
+		// Some images missing, need to import
+		spinnerMsg := fmt.Sprintf("  Importing images on %s (%d missing)...", node.Name, len(missingImages))
+		spinner := logger.NewSpinner(spinnerMsg)
+		spinner.Start()
+
+		// Import images using zstd pipe to ctr
+		importCmd := fmt.Sprintf("zstd -d -c %s | %s -a %s -n k8s.io images import - 2>&1",
+			remotePath, ctrBin, containerdSock)
+
+		stdout, stderr, err := conn.RunCommand(importCmd)
+		spinner.Stop()
+
+		if err != nil {
+			// Show error output for debugging
+			logger.Log.Errorf("  ✗ %s: failed to import images", node.Name)
+			if stderr != "" {
+				logger.Log.Errorf("    Error: %s", stderr)
+			}
+			if stdout != "" {
+				logger.Log.Errorf("    Output: %s", stdout)
+			}
+			return fmt.Errorf("failed to import images on %s: %w", node.Name, err)
+		}
+
+		logger.Log.Infof("  ✓ %s: images imported", node.Name)
+	}
+
+	return nil
+}
+
+// pushImages pushes images to goodrain.me registry using ctr
+func (s *Service) pushImages(chaosNodes []*v1alpha1.HostConfig) error {
+	if len(chaosNodes) == 0 {
+		return fmt.Errorf("no chaos nodes available")
+	}
+
+	// RKE2 ctr binary and containerd socket paths
+	const (
+		ctrBin         = "/var/lib/rancher/rke2/bin/ctr"
+		containerdSock = "/run/k3s/containerd/containerd.sock"
+		registryUser   = "admin"
+		registryPass   = "admin1234"
+	)
+
+	// Use the first chaos node to push images
+	node := chaosNodes[0]
+	conn, err := s.sshManager.Connect(node)
+	if err != nil {
+		return fmt.Errorf("failed to connect to %s: %w", node.Name, err)
+	}
+
+	mappings := packages.GetSourceBuildImageMappings(s.config.Arch)
+	total := len(mappings)
+
+	for i, mapping := range mappings {
+		progress := fmt.Sprintf("[%d/%d]", i+1, total)
+
+		// Get source image digest for verification
+		srcDigestCmd := fmt.Sprintf("%s -a %s -n k8s.io images ls name==%s -q 2>/dev/null | head -1",
+			ctrBin, containerdSock, mapping.SourceImage)
+		srcDigest, _, _ := conn.RunCommand(srcDigestCmd)
+		srcDigest = strings.TrimSpace(srcDigest)
+
+		if srcDigest == "" {
+			return fmt.Errorf("source image %s not found, please re-run to load images", mapping.SourceImage)
+		}
+
+		// Check if target image already exists and verify digest
+		targetDigestCmd := fmt.Sprintf("%s -a %s -n k8s.io images ls name==%s -q 2>/dev/null | head -1",
+			ctrBin, containerdSock, mapping.TargetImage)
+		targetDigest, _, _ := conn.RunCommand(targetDigestCmd)
+		targetDigest = strings.TrimSpace(targetDigest)
+
+		// If target exists with same digest, skip tag and push
+		if targetDigest != "" && targetDigest == srcDigest {
+			logger.Log.Infof("  %s ✓ %s already exists (verified)", progress, mapping.TargetImage)
+			continue
+		}
+
+		// If target exists with different digest, remove it first
+		if targetDigest != "" {
+			logger.Log.Infof("  %s Removing outdated %s...", progress, mapping.TargetImage)
+			rmCmd := fmt.Sprintf("%s -a %s -n k8s.io images rm %s 2>/dev/null",
+				ctrBin, containerdSock, mapping.TargetImage)
+			conn.RunCommand(rmCmd)
+		}
+
+		// Step 1: Tag image
+		logger.Log.Infof("  %s Tagging %s", progress, mapping.TargetImage)
+		tagCmd := fmt.Sprintf("%s -a %s -n k8s.io images tag %s %s",
+			ctrBin, containerdSock, mapping.SourceImage, mapping.TargetImage)
+		if _, stderr, err := conn.RunCommand(tagCmd); err != nil {
+			return fmt.Errorf("failed to tag %s: %s, %w", mapping.SourceImage, stderr, err)
+		}
+
+		// Step 2: Push image to goodrain.me
+		spinnerMsg := fmt.Sprintf("  %s Pushing %s...", progress, mapping.TargetImage)
+		spinner := logger.NewSpinner(spinnerMsg)
+		spinner.Start()
+
+		pushCmd := fmt.Sprintf("%s -a %s -n k8s.io images push --plain-http --user %s:%s %s 2>&1",
+			ctrBin, containerdSock, registryUser, registryPass, mapping.TargetImage)
+
+		stdout, stderr, err := conn.RunCommand(pushCmd)
+		spinner.Stop()
+
+		if err != nil {
+			// Show error output for debugging
+			logger.Log.Errorf("  %s ✗ %s failed to push", progress, mapping.TargetImage)
+			if stderr != "" {
+				logger.Log.Errorf("    Error: %s", stderr)
+			}
+			if stdout != "" {
+				logger.Log.Errorf("    Output: %s", stdout)
+			}
+			return fmt.Errorf("failed to push %s: %w", mapping.TargetImage, err)
+		}
+
+		logger.Log.Infof("  %s ✓ %s pushed", progress, mapping.TargetImage)
+	}
+
+	return nil
+}
+
+
+// Close closes all connections
+func (s *Service) Close() error {
+	return s.sshManager.Close()
+}

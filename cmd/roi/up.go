@@ -562,5 +562,6 @@ func ensureOfflinePackages(cluster *v1alpha1.Cluster) error {
 	if outputDir == "" {
 		outputDir = "./offline-packages"
 	}
-	return runDownload(outputDir, nil, false, true, cluster.Kubernetes.Version, cluster.Rainbond.Version, "", false)
+	// excludeSourceBuild=true: roi up 不下载源码构建包，需要单独使用 roi addon sourcebuild
+	return runDownload(outputDir, nil, false, true, cluster.Kubernetes.Version, cluster.Rainbond.Version, "", false, true)
 }

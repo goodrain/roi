@@ -8,8 +8,9 @@ import (
 
 // Analyzer 配置分析器
 type Analyzer struct {
-	cluster *v1alpha1.Cluster
-	arch    string // 系统架构
+	cluster            *v1alpha1.Cluster
+	arch               string // 系统架构
+	excludeSourceBuild bool   // 是否排除源码构建包
 }
 
 // NewAnalyzer 创建配置分析器
@@ -20,14 +21,20 @@ func NewAnalyzer(cluster *v1alpha1.Cluster) *Analyzer {
 	}
 
 	return &Analyzer{
-		cluster: cluster,
-		arch:    arch,
+		cluster:            cluster,
+		arch:               arch,
+		excludeSourceBuild: false, // 默认包含源码构建包
 	}
 }
 
 // SetArch 设置架构（用于交叉下载）
 func (a *Analyzer) SetArch(arch string) {
 	a.arch = arch
+}
+
+// SetExcludeSourceBuild 设置是否排除源码构建包
+func (a *Analyzer) SetExcludeSourceBuild(exclude bool) {
+	a.excludeSourceBuild = exclude
 }
 
 // Analyze 分析配置并生成包清单
@@ -74,6 +81,12 @@ func (a *Analyzer) Analyze() (*PackageManifest, error) {
 	// 5. Rainbond 包（必需）
 	rainbondPkgs := GetRainbondPackages(a.cluster.Rainbond.Version, a.arch)
 	manifest.AddPackages(rainbondPkgs)
+
+	// 6. SourceBuild 包（离线源码构建，可选）
+	if !a.excludeSourceBuild {
+		sourcebuildPkgs := GetSourceBuildPackages(a.arch)
+		manifest.AddPackages(sourcebuildPkgs)
+	}
 
 	return manifest, nil
 }
@@ -132,6 +145,12 @@ func (a *Analyzer) AnalyzeComponents(components []string) (*PackageManifest, err
 	if componentMap["rainbond"] {
 		rainbondPkgs := GetRainbondPackages(a.cluster.Rainbond.Version, a.arch)
 		manifest.AddPackages(rainbondPkgs)
+	}
+
+	// SourceBuild (离线源码构建)
+	if componentMap["sourcebuild"] {
+		sourcebuildPkgs := GetSourceBuildPackages(a.arch)
+		manifest.AddPackages(sourcebuildPkgs)
 	}
 
 	return manifest, nil

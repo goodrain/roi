@@ -1,6 +1,8 @@
 package scope
 
 import (
+	"io"
+
 	"github.com/rainbond/rainbond-offline-installer/pkg/config/v1alpha1"
 	"github.com/rainbond/rainbond-offline-installer/pkg/options"
 )
@@ -65,6 +67,9 @@ type SSHManager interface {
 type SSHConnection interface {
 	// RunCommand executes a command on the remote host
 	RunCommand(cmd string) (stdout, stderr string, err error)
+
+	// RunCommandStream executes a command and streams output in real-time
+	RunCommandStream(cmd string, stdout, stderr io.Writer) error
 
 	// RunScript executes a script on the remote host
 	RunScript(script string) (stdout, stderr string, err error)

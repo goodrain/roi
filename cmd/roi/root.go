@@ -4,6 +4,7 @@ import (
 	"fmt"
 
 	"github.com/rainbond/rainbond-offline-installer/cmd/add"
+	"github.com/rainbond/rainbond-offline-installer/cmd/addon"
 	"github.com/rainbond/rainbond-offline-installer/cmd/delete"
 	"github.com/rainbond/rainbond-offline-installer/pkg/logger"
 	"github.com/spf13/cobra"
@@ -46,6 +47,7 @@ For more information:
 	cmd.AddCommand(NewVersionCommand())
 	cmd.AddCommand(add.NewAddCmd())
 	cmd.AddCommand(delete.NewDeleteCmd())
+	cmd.AddCommand(addon.NewAddonCmd())
 
 	// Disable default completion command
 	cmd.CompletionOptions.DisableDefaultCmd = true

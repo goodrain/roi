@@ -52,7 +52,7 @@ Examples:
   # Show download URLs
   roi download --details`,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return runDownload(outputDir, components, dryRun, autoConfirm, rke2Version, rbdVersion, arch, details)
+			return runDownload(outputDir, components, dryRun, autoConfirm, rke2Version, rbdVersion, arch, details, false)
 		},
 	}
 
@@ -74,7 +74,7 @@ Examples:
 	return cmd
 }
 
-func runDownload(outputDir string, components []string, dryRun, autoConfirm bool, rke2Version, rbdVersion, arch string, details bool) error {
+func runDownload(outputDir string, components []string, dryRun, autoConfirm bool, rke2Version, rbdVersion, arch string, details bool, excludeSourceBuild bool) error {
 	logger.Log.Info("🚀 Rainbond Offline Package Downloader")
 	logger.Log.Info("=" + strings.Repeat("=", 50))
 	fmt.Println()
@@ -112,6 +112,7 @@ func runDownload(outputDir string, components []string, dryRun, autoConfirm bool
 	if arch != "" {
 		analyzer.SetArch(arch)
 	}
+	analyzer.SetExcludeSourceBuild(excludeSourceBuild)
 
 	var manifest *packages.PackageManifest
 	var err error

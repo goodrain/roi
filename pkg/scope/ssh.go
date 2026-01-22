@@ -200,6 +200,36 @@ func (c *SSHConnectionImpl) runLocalCommand(cmd string) (stdout, stderr string, 
 	return stdoutBuf.String(), stderrBuf.String(), err
 }
 
+// RunCommandStream executes a command and streams output in real-time
+func (c *SSHConnectionImpl) RunCommandStream(cmd string, stdout, stderr io.Writer) error {
+	// Local execution (localhost)
+	if c.client == nil {
+		return c.runLocalCommandStream(cmd, stdout, stderr)
+	}
+
+	// Remote execution via SSH
+	session, err := c.client.NewSession()
+	if err != nil {
+		return fmt.Errorf("failed to create session: %w", err)
+	}
+	defer session.Close()
+
+	// Set up streaming output
+	session.Stdout = stdout
+	session.Stderr = stderr
+
+	// Run command
+	return session.Run(cmd)
+}
+
+// runLocalCommandStream executes a command locally with streaming output
+func (c *SSHConnectionImpl) runLocalCommandStream(cmd string, stdout, stderr io.Writer) error {
+	execCmd := exec.Command("bash", "-c", cmd)
+	execCmd.Stdout = stdout
+	execCmd.Stderr = stderr
+	return execCmd.Run()
+}
+
 // RunScript executes a script on the remote host
 func (c *SSHConnectionImpl) RunScript(script string) (stdout, stderr string, err error) {
 	// Upload script to temporary file
@@ -333,5 +363,15 @@ func (c *SSHConnectionImpl) IsAlive() bool {
 	// Remote connection, test with echo
 	_, _, err := c.RunCommand("echo test")
 	return err == nil
+}
+
+// IsLocal returns true if this is a local connection (no SSH client)
+func (c *SSHConnectionImpl) IsLocal() bool {
+	return c.client == nil
+}
+
+// GetClient returns the underlying SSH client (nil for local connections)
+func (c *SSHConnectionImpl) GetClient() *ssh.Client {
+	return c.client
 }
 
