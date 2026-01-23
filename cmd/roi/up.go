@@ -30,6 +30,9 @@ var (
 	// Installation options
 	upSkipProdCheck bool
 	upSkipOptimize  bool
+
+	// Single-node mode flag
+	upSingleMode bool
 )
 
 // NewUpCommand creates the 'roi up' command for cluster installation
@@ -40,15 +43,15 @@ func NewUpCommand() *cobra.Command {
 		Long: `Install Rainbond cluster from configuration file.
 
 Configuration File:
-  If cluster.yaml does not exist, it will be automatically generated with
-  single-node configuration (using current host). You can then edit it and
-  re-run the command.
+  A cluster.yaml configuration file is required for installation.
+  Use --single flag for quick single-node installation with auto-generated config.
 
   Default configuration file: ./cluster.yaml
 
   Examples:
-    roi up                    # Use/generate default cluster.yaml
+    roi up                    # Install using cluster.yaml (required)
     roi up -f production.yaml # Use custom config file
+    roi up --single           # Single-node installation (auto-generate config)
 
 Production Environment Checks:
   By default, production environment checks (hardware, disk I/O, network) are
@@ -113,6 +116,9 @@ Requirements:
 	cmd.Flags().BoolVar(&upSkipProdCheck, "skip-production-check", false, "Skip production environment checks")
 	cmd.Flags().BoolVar(&upSkipOptimize, "skip-optimize", false, "Skip system optimization")
 
+	// Single-node mode
+	cmd.Flags().BoolVar(&upSingleMode, "single", false, "Single-node installation mode (auto-generate configuration)")
+
 	return cmd
 }
 
@@ -125,10 +131,10 @@ func runUp(cmd *cobra.Command, args []string) error {
 	var mode install.InstallMode
 	var err error
 
-	// Check if configuration file exists
-	if _, err := os.Stat(upConfig); os.IsNotExist(err) {
-		// Configuration file does not exist, generate it
-		fmt.Printf("⚠️  Configuration file '%s' not found\n", upConfig)
+	// Handle single-node mode
+	if upSingleMode {
+		// Single-node mode: generate configuration automatically
+		fmt.Println("📝 Single-node installation mode")
 		fmt.Println("📝 Generating single-node configuration...")
 		fmt.Println()
 
@@ -151,6 +157,19 @@ func runUp(cmd *cobra.Command, args []string) error {
 		}
 		fmt.Println()
 	} else {
+		// Normal mode: configuration file is required
+		if _, err := os.Stat(upConfig); os.IsNotExist(err) {
+			fmt.Printf("❌ Configuration file '%s' not found\n\n", upConfig)
+			fmt.Println("Please create a cluster.yaml configuration file or use --single for single-node installation.")
+			fmt.Println()
+			fmt.Println("Usage:")
+			fmt.Println("  roi up                    # Install using cluster.yaml")
+			fmt.Println("  roi up -f config.yaml     # Install using custom config file")
+			fmt.Println()
+			fmt.Println("Example cluster.yaml can be found at: examples/cluster.yaml")
+			return fmt.Errorf("configuration file required")
+		}
+
 		// Load existing configuration file
 		cluster, mode, err = loadClusterConfig()
 		if err != nil {

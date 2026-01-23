@@ -147,11 +147,15 @@ func (d *Downloader) download(url, dest string) error {
 	return nil
 }
 
-// downloadWithHTTPVersion 使用指定 HTTP 版本执行下载
+// downloadWithHTTPVersion 使用指定 HTTP 版本执行下载（支持断点续传）
 func (d *Downloader) downloadWithHTTPVersion(url, dest string, forceHTTP1 bool) error {
-	// 创建临时文件
 	tmpFile := dest + ".tmp"
-	defer os.Remove(tmpFile)
+
+	// 检查是否有未完成的下载，获取已下载的字节数
+	var resumeOffset int64 = 0
+	if info, err := os.Stat(tmpFile); err == nil {
+		resumeOffset = info.Size()
+	}
 
 	// 创建 HTTP 客户端
 	client := &http.Client{
@@ -175,27 +179,63 @@ func (d *Downloader) downloadWithHTTPVersion(url, dest string, forceHTTP1 bool) 
 	// 设置 User-Agent 避免被反爬虫机制拦截
 	req.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36")
 
+	// 如果有已下载的部分，设置 Range 头进行断点续传
+	if resumeOffset > 0 {
+		req.Header.Set("Range", fmt.Sprintf("bytes=%d-", resumeOffset))
+		logger.Log.Infof("  Resuming download from %s...", humanizeBytes(resumeOffset))
+	}
+
 	resp, err := client.Do(req)
 	if err != nil {
 		return fmt.Errorf("failed to download: %w", err)
 	}
 	defer resp.Body.Close()
 
-	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("bad status: %s", resp.Status)
-	}
+	var out *os.File
+	var totalSize int64
 
-	// 创建输出文件
-	out, err := os.Create(tmpFile)
-	if err != nil {
-		return fmt.Errorf("failed to create file: %w", err)
+	switch resp.StatusCode {
+	case http.StatusOK:
+		// 服务器返回完整文件（不支持断点续传或文件已变更）
+		// 需要从头开始下载
+		if resumeOffset > 0 {
+			logger.Log.Warnf("  Server does not support resume, restarting download...")
+		}
+		resumeOffset = 0
+		totalSize = resp.ContentLength
+		out, err = os.Create(tmpFile)
+		if err != nil {
+			return fmt.Errorf("failed to create file: %w", err)
+		}
+	case http.StatusPartialContent:
+		// 服务器支持断点续传，返回部分内容
+		// 从 Content-Range 头解析真实的文件总大小
+		// 格式: bytes start-end/total (例如: bytes 1000-5000/10000)
+		contentRange := resp.Header.Get("Content-Range")
+		if contentRange != "" {
+			var start, end, total int64
+			if _, err := fmt.Sscanf(contentRange, "bytes %d-%d/%d", &start, &end, &total); err == nil {
+				totalSize = total
+			} else {
+				// 解析失败，使用计算值
+				totalSize = resumeOffset + resp.ContentLength
+			}
+		} else {
+			totalSize = resumeOffset + resp.ContentLength
+		}
+		out, err = os.OpenFile(tmpFile, os.O_APPEND|os.O_WRONLY, 0644)
+		if err != nil {
+			return fmt.Errorf("failed to open file for append: %w", err)
+		}
+	default:
+		return fmt.Errorf("bad status: %s", resp.Status)
 	}
 	defer out.Close()
 
 	// 使用进度条复制数据
-	totalSize := resp.ContentLength
 	progress := &progressWriter{
 		total:     totalSize,
+		written:   resumeOffset, // 从已下载的位置开始计算
 		startTime: time.Now(),
 		filename:  filepath.Base(dest),
 	}
@@ -207,10 +247,11 @@ func (d *Downloader) downloadWithHTTPVersion(url, dest string, forceHTTP1 bool) 
 	fmt.Print("\r" + strings.Repeat(" ", 100) + "\r")
 
 	if err != nil {
+		// 下载失败，保留临时文件以便下次续传
 		return fmt.Errorf("failed to write file: %w", err)
 	}
 
-	// 重命名临时文件
+	// 下载成功，重命名临时文件
 	if err := os.Rename(tmpFile, dest); err != nil {
 		return fmt.Errorf("failed to rename file: %w", err)
 	}
@@ -294,6 +335,52 @@ func humanizeBytes(bytes int64) string {
 
 	units := []string{"KB", "MB", "GB", "TB"}
 	return fmt.Sprintf("%.1f %s", float64(bytes)/float64(div), units[exp])
+}
+
+// GetRemoteFileSize 获取远程文件大小（通过 HEAD 请求）
+func (d *Downloader) GetRemoteFileSize(url string) (int64, error) {
+	client := &http.Client{
+		Timeout: 10 * time.Second,
+	}
+
+	req, err := http.NewRequest("HEAD", url, nil)
+	if err != nil {
+		return 0, err
+	}
+
+	req.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36")
+
+	resp, err := client.Do(req)
+	if err != nil {
+		return 0, err
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		return 0, fmt.Errorf("bad status: %s", resp.Status)
+	}
+
+	return resp.ContentLength, nil
+}
+
+// FetchPackageSizes 批量获取包的真实大小
+func (d *Downloader) FetchPackageSizes(packages []Package) {
+	for i := range packages {
+		pkg := &packages[i]
+
+		// 如果文件已存在，使用本地文件大小
+		if info, err := os.Stat(filepath.Join(d.outputDir, pkg.LocalPath)); err == nil {
+			pkg.Size = info.Size()
+			continue
+		}
+
+		// 否则获取远程文件大小
+		if len(pkg.URLs) > 0 {
+			if size, err := d.GetRemoteFileSize(pkg.URLs[0]); err == nil && size > 0 {
+				pkg.Size = size
+			}
+		}
+	}
 }
 
 // DownloadAll 批量下载所有包

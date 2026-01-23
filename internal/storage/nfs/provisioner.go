@@ -17,8 +17,8 @@ import (
 )
 
 const (
-	// Default namespace for NFS provisioner (use default to avoid permission issues)
-	DefaultNamespace = "default"
+	// Default namespace for NFS provisioner
+	DefaultNamespace = "kube-system"
 
 	// Default release name (use chart name to avoid long pod names)
 	DefaultReleaseName = "nfs-subdir-external-provisioner"

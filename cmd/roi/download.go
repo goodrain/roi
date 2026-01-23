@@ -133,7 +133,13 @@ func runDownload(outputDir string, components []string, dryRun, autoConfirm bool
 		return nil
 	}
 
-	// 3. Display package list
+	// 3. Fetch real package sizes from remote servers
+	downloader := packages.NewDownloader(outputDir)
+	fmt.Print("Fetching package sizes...")
+	downloader.FetchPackageSizes(manifest.Packages)
+	fmt.Print("\r" + strings.Repeat(" ", 30) + "\r") // Clear the line
+
+	// 4. Display package list
 	fmt.Println()
 	logger.Log.Info("📦 Packages to download:")
 	logger.Log.Info("─" + strings.Repeat("─", 80))
@@ -193,7 +199,7 @@ func runDownload(outputDir string, components []string, dryRun, autoConfirm bool
 	logger.Log.Info("⬇️  Downloading packages...")
 	logger.Log.Info("─" + strings.Repeat("─", 50))
 
-	downloader := packages.NewDownloader(outputDir)
+	downloader = packages.NewDownloader(outputDir)
 	if err := downloader.DownloadAll(manifest); err != nil {
 		return fmt.Errorf("download failed: %w", err)
 	}

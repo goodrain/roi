@@ -30,7 +30,7 @@ func GetMySQLPackages(chartVersion string) []Package {
 			},
 			SHA256:    "", // Helm chart校验由Helm自己处理
 			LocalPath: chartFileName, // 直接存储到offline-packages/mysql-14.0.3.tgz
-			Size:      30 * 1024,     // 约30KB
+			Size:      0, // fetched from server
 			Required:  false,
 		},
 	}

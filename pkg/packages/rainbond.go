@@ -37,7 +37,7 @@ func GetRainbondPackages(version, arch string) []Package {
 				fmt.Sprintf("https://chart.rainbond.com/charts/rainbond-%s.tgz", cleanVersion),
 			},
 			LocalPath: "rainbond.tgz",
-			Size:      50 * 1024, // 约 50KB
+			Size:      0, // fetched from server
 			Required:  true,
 		},
 
@@ -51,7 +51,7 @@ func GetRainbondPackages(version, arch string) []Package {
 				fmt.Sprintf("https://pkg.rainbond.com/roi/rainbond-images-%s-%s.tar.zst", cleanVersion, rainbondArch),
 			},
 			LocalPath: fmt.Sprintf("rainbond-images-%s.tar.zst", rainbondArch),
-			Size:      900 * 1024 * 1024,
+			Size:      0, // fetched from server
 			Required:  true,
 		},
 	}

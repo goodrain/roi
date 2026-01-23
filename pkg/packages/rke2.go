@@ -31,7 +31,7 @@ func GetRKE2Packages(version, arch string) []Package {
 				"https://pkg.rainbond.com/rke2/rke2-install.sh",
 			},
 			LocalPath: "install.sh",
-			Size:      50 * 1024, // 约 50KB
+			Size:      0, // fetched from server
 			Required:  true,
 		},
 
@@ -45,7 +45,7 @@ func GetRKE2Packages(version, arch string) []Package {
 				fmt.Sprintf("https://pkg.rainbond.com/rke2/releases/download/%s/rke2.linux-%s.tar.gz", version, rke2Arch),
 			},
 			LocalPath: fmt.Sprintf("rke2.linux-%s.tar.gz", rke2Arch),
-			Size:      50 * 1024 * 1024, // 约 520MB
+			Size:      0, // fetched from server
 			Required:  true,
 		},
 
@@ -59,7 +59,7 @@ func GetRKE2Packages(version, arch string) []Package {
 				fmt.Sprintf("https://pkg.rainbond.com/rke2/releases/download/%s/rke2-images.linux-%s.tar.zst", version, rke2Arch),
 			},
 			LocalPath: fmt.Sprintf("rke2-images.linux-%s.tar.zst", rke2Arch),
-			Size:      900 * 1024 * 1024,
+			Size:      0, // fetched from server
 			Required:  true,
 		},
 
@@ -73,7 +73,7 @@ func GetRKE2Packages(version, arch string) []Package {
 				fmt.Sprintf("https://pkg.rainbond.com/rke2/releases/download/%s/sha256sum-%s.txt", version, rke2Arch),
 			},
 			LocalPath: fmt.Sprintf("sha256sum-%s.txt", rke2Arch),
-			Size:      5 * 1024, // 约 5KB (实际约 4.2KB)
+			Size:      0, // fetched from server
 			Required:  false,
 		},
 	}

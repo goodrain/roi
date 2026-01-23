@@ -84,7 +84,7 @@ func GetNFSPackages() []Package {
 					fmt.Sprintf("%s/nfs-lvm/%s", StoragePackagesBaseURL, pkgName),
 				},
 				LocalPath: fmt.Sprintf("nfs-lvm/%s", pkgName),
-				Size:      50 * 1024 * 1024,
+				Size:      0, // fetched from server
 				Required:  true,
 			})
 		}
@@ -116,7 +116,7 @@ func GetNFSClientPackages(version string) []Package {
 				fmt.Sprintf("https://chart.rainbond.com/charts/nfs-subdir-external-provisioner-%s.tgz", version),
 			},
 			LocalPath: fmt.Sprintf("nfs-subdir-external-provisioner-%s.tgz", version),
-			Size:      10 * 1024, // 约 10KB
+			Size:      0, // fetched from server
 			Required:  true,
 		},
 	}

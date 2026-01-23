@@ -34,8 +34,8 @@ func GetSourceBuildPackages(arch string) []Package {
 			Arch:      arch,
 			URLs:      []string{downloadURL},
 			LocalPath: fmt.Sprintf("rainbond-images-sourcebuild-%s.tar.zst", arch),
-			Size:      1200 * 1024 * 1024, // ~1.2GB estimated
-			Required:  false,              // Optional component
+			Size:      0, // fetched from server
+			Required:  false, // Optional component
 		},
 	}
 }

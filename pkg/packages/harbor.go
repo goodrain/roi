@@ -40,7 +40,7 @@ func GetHarborPackages(version, arch string) []Package {
 				fmt.Sprintf("https://mirrors.huaweicloud.com/docker-ce/linux/static/stable/%s/docker-%s.tgz", dockerArch, DefaultDockerVersion),
 			},
 			LocalPath: fmt.Sprintf("docker-%s.tgz", DefaultDockerVersion),
-			Size:      60 * 1024 * 1024, // 约 60MB
+			Size:      0, // fetched from server
 			Required:  true,
 		},
 
@@ -54,7 +54,7 @@ func GetHarborPackages(version, arch string) []Package {
 				fmt.Sprintf("https://pkg.rainbond.com/dockercompose/releases/download/%s/docker-compose-linux-%s", DefaultDockerComposeVersion, composeArch),
 			},
 			LocalPath: fmt.Sprintf("docker-compose-%s-linux-%s", DefaultDockerComposeVersion, composeArch),
-			Size:      45 * 1024 * 1024, // 约 45MB
+			Size:      0, // fetched from server
 			Required:  true,
 		},
 
@@ -68,7 +68,7 @@ func GetHarborPackages(version, arch string) []Package {
 				fmt.Sprintf("https://pkg.rainbond.com/harbor/releases/download/%s/harbor-offline-installer-%s.tgz", version, version),
 			},
 			LocalPath: fmt.Sprintf("harbor-offline-installer-%s.tgz", version),
-			Size:      650 * 1024 * 1024, // 约 650MB
+			Size:      0, // fetched from server
 			Required:  true,
 		},
 	}
