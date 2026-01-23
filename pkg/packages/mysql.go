@@ -30,7 +30,7 @@ func GetMySQLPackages(chartVersion string) []Package {
 			},
 			SHA256:    "", // Helm chart校验由Helm自己处理
 			LocalPath: chartFileName, // 直接存储到offline-packages/mysql-14.0.3.tgz
-			Size:      0, // fetched from server
+			Size:      70 * 1024, // ~70KB, chart.rainbond.com 不支持 HEAD 请求
 			Required:  false,
 		},
 	}

@@ -34,6 +34,7 @@ func NewHelmClient(kubeconfig, namespace string) (*HelmClient, error) {
 
 	settings := cli.New()
 	settings.KubeConfig = kubeconfig
+	settings.SetNamespace(namespace)
 
 	actionConfig := new(action.Configuration)
 
@@ -216,10 +217,6 @@ func printReleaseInfo(rel *release.Release) {
 }
 
 // debugLog Helm调试日志函数
-// Helm SDK 的内部日志通常太详细，对用户意义不大
-// 参考 KubeKey 的实现，默认不输出这些日志
 func debugLog(format string, v ...interface{}) {
-	// 不输出 Helm SDK 的内部 debug 日志
-	// 如果需要调试 Helm 本身的问题，可以临时启用
-	// logger.Log.Debugf("[Helm] "+format, v...)
+	logger.Log.Debugf("[Helm] "+format, v...)
 }

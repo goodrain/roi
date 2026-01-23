@@ -3,13 +3,13 @@ package packages
 import (
 	"fmt"
 
-	"github.com/rainbond/rainbond-offline-installer/pkg/constants"
+	"github.com/rainbond/rainbond-offline-installer/pkg/version"
 )
 
 // GetRKE2Packages 获取 RKE2 相关包
-func GetRKE2Packages(version, arch string) []Package {
-	if version == "" {
-		version = constants.DefaultRKE2Version
+func GetRKE2Packages(rke2Version, arch string) []Package {
+	if rke2Version == "" {
+		rke2Version = version.DefaultRKE2Version
 	}
 
 	// 架构映射
@@ -25,7 +25,7 @@ func GetRKE2Packages(version, arch string) []Package {
 		{
 			Name:      "install.sh",
 			Component: "rke2",
-			Version:   version,
+			Version:   rke2Version,
 			Arch:      "all",
 			URLs: []string{
 				"https://pkg.rainbond.com/rke2/rke2-install.sh",
@@ -39,10 +39,10 @@ func GetRKE2Packages(version, arch string) []Package {
 		{
 			Name:      fmt.Sprintf("rke2.linux-%s.tar.gz", rke2Arch),
 			Component: "rke2",
-			Version:   version,
+			Version:   rke2Version,
 			Arch:      arch,
 			URLs: []string{
-				fmt.Sprintf("https://pkg.rainbond.com/rke2/releases/download/%s/rke2.linux-%s.tar.gz", version, rke2Arch),
+				fmt.Sprintf("https://pkg.rainbond.com/rke2/releases/download/%s/rke2.linux-%s.tar.gz", rke2Version, rke2Arch),
 			},
 			LocalPath: fmt.Sprintf("rke2.linux-%s.tar.gz", rke2Arch),
 			Size:      0, // fetched from server
@@ -53,10 +53,10 @@ func GetRKE2Packages(version, arch string) []Package {
 		{
 			Name:      fmt.Sprintf("rke2-images.linux-%s.tar.zst", rke2Arch),
 			Component: "rke2",
-			Version:   version,
+			Version:   rke2Version,
 			Arch:      arch,
 			URLs: []string{
-				fmt.Sprintf("https://pkg.rainbond.com/rke2/releases/download/%s/rke2-images.linux-%s.tar.zst", version, rke2Arch),
+				fmt.Sprintf("https://pkg.rainbond.com/rke2/releases/download/%s/rke2-images.linux-%s.tar.zst", rke2Version, rke2Arch),
 			},
 			LocalPath: fmt.Sprintf("rke2-images.linux-%s.tar.zst", rke2Arch),
 			Size:      0, // fetched from server
@@ -67,10 +67,10 @@ func GetRKE2Packages(version, arch string) []Package {
 		{
 			Name:      fmt.Sprintf("sha256sum-%s.txt", rke2Arch),
 			Component: "rke2",
-			Version:   version,
+			Version:   rke2Version,
 			Arch:      arch,
 			URLs: []string{
-				fmt.Sprintf("https://pkg.rainbond.com/rke2/releases/download/%s/sha256sum-%s.txt", version, rke2Arch),
+				fmt.Sprintf("https://pkg.rainbond.com/rke2/releases/download/%s/sha256sum-%s.txt", rke2Version, rke2Arch),
 			},
 			LocalPath: fmt.Sprintf("sha256sum-%s.txt", rke2Arch),
 			Size:      0, // fetched from server

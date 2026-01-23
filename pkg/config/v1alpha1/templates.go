@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"os"
 
-	"github.com/rainbond/rainbond-offline-installer/pkg/constants"
+	"github.com/rainbond/rainbond-offline-installer/pkg/version"
 )
 
 // boolPtr returns a pointer to a bool value
@@ -45,7 +45,7 @@ func generateSingleNodeTemplate() *Cluster {
 			Worker: []string{"node1"},
 	},
 		Kubernetes: KubernetesConfig{
-			Version: constants.DefaultRKE2Version,
+			Version: version.DefaultRKE2Version,
 			Mirror:  "cn",
 		},
 		Storage: StorageConfig{
@@ -59,7 +59,7 @@ func generateSingleNodeTemplate() *Cluster {
 			MySQL: MySQLConfig{Enabled: false},
 	},
 		Rainbond: RainbondConfig{
-			Version: constants.DefaultRainbondVersion,
+			Version: version.RainbondVersion,
 		},
 	}
 }
@@ -99,7 +99,7 @@ func generateThreeNodesTemplate() *Cluster {
 			RbdChaos:   []string{"node3"},
 		},
 		Kubernetes: KubernetesConfig{
-			Version: constants.DefaultRKE2Version,
+			Version: version.DefaultRKE2Version,
 			Mirror:  "cn",
 		},
 		Storage: StorageConfig{
@@ -124,7 +124,7 @@ func generateThreeNodesTemplate() *Cluster {
 			MySQL: MySQLConfig{Enabled: false}, // Use built-in for simplicity
 	},
 		Rainbond: RainbondConfig{
-			Version: constants.DefaultRainbondVersion,
+			Version: version.RainbondVersion,
 		},
 	}
 }
@@ -220,7 +220,7 @@ func generateProductionTemplate() *Cluster {
 			Registry:   []string{"master1"},
 		},
 		Kubernetes: KubernetesConfig{
-			Version: constants.DefaultRKE2Version,
+			Version: version.DefaultRKE2Version,
 			Mirror:  "cn",
 		},
 		Storage: StorageConfig{
@@ -244,7 +244,7 @@ func generateProductionTemplate() *Cluster {
 		Registry: RegistryConfig{
 			Harbor: HarborConfig{
 				Enabled: true,
-				Version: constants.DefaultHarborVersion,
+				Version: version.DefaultHarborVersion,
 				HelmChart: HarborHelmConfig{
 				Version: "1.14.0",
 				Values:  harborValues,
@@ -264,7 +264,7 @@ func generateProductionTemplate() *Cluster {
 		},
 	},
 		Rainbond: RainbondConfig{
-			Version: constants.DefaultRainbondVersion,
+			Version: version.RainbondVersion,
 		},
 	}
 }

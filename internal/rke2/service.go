@@ -4,9 +4,9 @@ import (
 	"fmt"
 
 	"github.com/rainbond/rainbond-offline-installer/pkg/config/v1alpha1"
-	"github.com/rainbond/rainbond-offline-installer/pkg/constants"
 	"github.com/rainbond/rainbond-offline-installer/pkg/logger"
 	"github.com/rainbond/rainbond-offline-installer/pkg/scope"
+	"github.com/rainbond/rainbond-offline-installer/pkg/version"
 )
 
 // Service provides RKE2 installation service using the new implementation
@@ -17,15 +17,15 @@ type Service struct {
 
 // NewService creates a new RKE2 service
 func NewService(cluster *v1alpha1.Cluster) *Service {
-	version := cluster.Kubernetes.Version
-	if version == "" {
-		version = constants.DefaultRKE2Version
+	rke2Version := cluster.Kubernetes.Version
+	if rke2Version == "" {
+		rke2Version = version.DefaultRKE2Version
 	}
 
 	// Determine mirror URL based on configuration (used only for checksum file fallback)
 	mirrorBaseURL := getMirrorURL(cluster.Kubernetes.Mirror)
 
-	installer := NewInstallerWithMirror(version, RKE2DefaultToken, mirrorBaseURL)
+	installer := NewInstallerWithMirror(rke2Version, RKE2DefaultToken, mirrorBaseURL)
 
 	return &Service{
 		cluster:   cluster,

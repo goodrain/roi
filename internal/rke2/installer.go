@@ -14,8 +14,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/rainbond/rainbond-offline-installer/pkg/constants"
 	"github.com/rainbond/rainbond-offline-installer/pkg/logger"
+	"github.com/rainbond/rainbond-offline-installer/pkg/version"
 )
 
 // Installer manages RKE2 installation
@@ -28,14 +28,14 @@ type Installer struct {
 }
 
 // NewInstaller creates a new RKE2 installer
-func NewInstaller(version, token string) *Installer {
-	return NewInstallerWithMirror(version, token, "")
+func NewInstaller(rke2Version, token string) *Installer {
+	return NewInstallerWithMirror(rke2Version, token, "")
 }
 
 // NewInstallerWithMirror creates a new RKE2 installer with custom mirror
-func NewInstallerWithMirror(version, token, mirrorBaseURL string) *Installer {
-	if version == "" {
-		version = constants.DefaultRKE2Version
+func NewInstallerWithMirror(rke2Version, token, mirrorBaseURL string) *Installer {
+	if rke2Version == "" {
+		rke2Version = version.DefaultRKE2Version
 	}
 	if token == "" {
 		token = RKE2DefaultToken
@@ -45,7 +45,7 @@ func NewInstallerWithMirror(version, token, mirrorBaseURL string) *Installer {
 	}
 
 	return &Installer{
-		version:        version,
+		version:        rke2Version,
 		token:          token,
 		serverConfig:   NewDefaultServerConfig(token),
 		registryConfig: NewDefaultRegistryConfig(), // Set default registry config for Rainbond

@@ -166,7 +166,6 @@ func runUp(cmd *cobra.Command, args []string) error {
 			fmt.Println("  roi up                    # Install using cluster.yaml")
 			fmt.Println("  roi up -f config.yaml     # Install using custom config file")
 			fmt.Println()
-			fmt.Println("Example cluster.yaml can be found at: examples/cluster.yaml")
 			return fmt.Errorf("configuration file required")
 		}
 

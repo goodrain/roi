@@ -7,6 +7,7 @@ import (
 	"github.com/rainbond/rainbond-offline-installer/cmd/addon"
 	"github.com/rainbond/rainbond-offline-installer/cmd/delete"
 	"github.com/rainbond/rainbond-offline-installer/pkg/logger"
+	"github.com/rainbond/rainbond-offline-installer/pkg/version"
 	"github.com/spf13/cobra"
 )
 
@@ -31,7 +32,7 @@ Quick Start:
 For more information:
   roi <command> --help
   https://www.rainbond.com/docs/installation/offline/roi/quickstart`,
-		Version: "v1.0.0",
+		Version: version.GetShortVersion(),
 		PersistentPreRunE: func(cmd *cobra.Command, args []string) error {
 			// Initialize logger before any command runs
 			return initLogger()
@@ -91,10 +92,13 @@ func printVersionBanner() {
  ╚═╝  ╚═╝╚═╝  ╚═╝╚═╝╚═╝  ╚═══╝╚═════╝  ╚═════╝ ╚═╝  ╚═══╝╚═════╝
 
              Rainbond Offline Installer (ROI)
-             Version: v1.0.0 | Built with Go 1.24
-             ========================================
 `
 	fmt.Println(banner)
+	fmt.Println("  ROI Version:      ", version.Version)
+	fmt.Println("  Rainbond Version: ", version.RainbondVersion)
+	fmt.Println("  Git Commit:       ", version.GitCommit)
+	fmt.Println("  Build Time:       ", version.BuildTime)
+	fmt.Println()
 	fmt.Println("✨ Features:")
 	fmt.Println("  • Dual-mode Installation (Standalone / Production Cluster)")
 	fmt.Println("  • Automatic Production Environment Checks (Hardware / Disk I/O / Network)")

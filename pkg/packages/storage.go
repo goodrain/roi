@@ -116,7 +116,7 @@ func GetNFSClientPackages(version string) []Package {
 				fmt.Sprintf("https://chart.rainbond.com/charts/nfs-subdir-external-provisioner-%s.tgz", version),
 			},
 			LocalPath: fmt.Sprintf("nfs-subdir-external-provisioner-%s.tgz", version),
-			Size:      0, // fetched from server
+			Size:      13 * 1024, // ~13KB, chart.rainbond.com 不支持 HEAD 请求
 			Required:  true,
 		},
 	}

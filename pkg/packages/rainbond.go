@@ -4,13 +4,13 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/rainbond/rainbond-offline-installer/pkg/constants"
+	"github.com/rainbond/rainbond-offline-installer/pkg/version"
 )
 
 // GetRainbondPackages 获取 Rainbond 相关包
-func GetRainbondPackages(version, arch string) []Package {
-	if version == "" {
-		version = constants.DefaultRainbondVersion
+func GetRainbondPackages(ver, arch string) []Package {
+	if ver == "" {
+		ver = version.RainbondVersion
 	}
 
 	// 架构映射
@@ -22,7 +22,7 @@ func GetRainbondPackages(version, arch string) []Package {
 	}
 
 	// 过滤掉 v 前缀和 -release 后缀用于文件名
-	cleanVersion := strings.TrimPrefix(version, "v")
+	cleanVersion := strings.TrimPrefix(ver, "v")
 	cleanVersion = strings.TrimSuffix(cleanVersion, "-release")
 
 	packages := []Package{
@@ -30,14 +30,14 @@ func GetRainbondPackages(version, arch string) []Package {
 		{
 			Name:      "rainbond.tgz",
 			Component: "rainbond",
-			Version:   version,
+			Version:   ver,
 			Arch:      "all",
 			URLs: []string{
 				// Rainbond Helm 仓库
 				fmt.Sprintf("https://chart.rainbond.com/charts/rainbond-%s.tgz", cleanVersion),
 			},
 			LocalPath: "rainbond.tgz",
-			Size:      0, // fetched from server
+			Size:      41 * 1024, // ~41KB, chart.rainbond.com 不支持 HEAD 请求
 			Required:  true,
 		},
 
@@ -45,7 +45,7 @@ func GetRainbondPackages(version, arch string) []Package {
 		{
 			Name:      fmt.Sprintf("rainbond-images-%s.tar.zst", rainbondArch),
 			Component: "rainbond",
-			Version:   version,
+			Version:   ver,
 			Arch:      arch,
 			URLs: []string{
 				fmt.Sprintf("https://pkg.rainbond.com/roi/rainbond-images-%s-%s.tar.zst", cleanVersion, rainbondArch),

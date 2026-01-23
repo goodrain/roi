@@ -337,20 +337,35 @@ func humanizeBytes(bytes int64) string {
 	return fmt.Sprintf("%.1f %s", float64(bytes)/float64(div), units[exp])
 }
 
-// GetRemoteFileSize 获取远程文件大小（通过 HEAD 请求）
+// GetRemoteFileSize 获取远程文件大小（优先 HEAD 请求，失败则尝试 GET）
 func (d *Downloader) GetRemoteFileSize(url string) (int64, error) {
 	client := &http.Client{
 		Timeout: 10 * time.Second,
 	}
 
+	// 先尝试 HEAD 请求
 	req, err := http.NewRequest("HEAD", url, nil)
 	if err != nil {
 		return 0, err
 	}
-
 	req.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36")
 
 	resp, err := client.Do(req)
+	if err == nil {
+		defer resp.Body.Close()
+		if resp.StatusCode == http.StatusOK && resp.ContentLength > 0 {
+			return resp.ContentLength, nil
+		}
+	}
+
+	// HEAD 失败，尝试 GET 请求获取 Content-Length
+	req, err = http.NewRequest("GET", url, nil)
+	if err != nil {
+		return 0, err
+	}
+	req.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36")
+
+	resp, err = client.Do(req)
 	if err != nil {
 		return 0, err
 	}

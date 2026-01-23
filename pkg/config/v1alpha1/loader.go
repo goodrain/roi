@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"os"
 
-	"github.com/rainbond/rainbond-offline-installer/pkg/constants"
+	"github.com/rainbond/rainbond-offline-installer/pkg/version"
 	"gopkg.in/yaml.v3"
 )
 
@@ -38,7 +38,7 @@ func LoadConfig(path string) (*Cluster, error) {
 func (c *Cluster) ApplyDefaults() {
 	// Default Kubernetes settings
 	if c.Kubernetes.Version == "" {
-		c.Kubernetes.Version = constants.DefaultRKE2Version
+		c.Kubernetes.Version = version.DefaultRKE2Version
 	}
 	if c.Kubernetes.Mirror == "" {
 		c.Kubernetes.Mirror = "cn" // Default to China mirror: https://pkg.rainbond.com
@@ -46,7 +46,7 @@ func (c *Cluster) ApplyDefaults() {
 
 	// Default Rainbond settings
 	if c.Rainbond.Version == "" {
-		c.Rainbond.Version = constants.DefaultRainbondVersion
+		c.Rainbond.Version = version.RainbondVersion
 	}
 
 	// Rainbond namespace is hardcoded to "rbd-system" in the code
@@ -58,7 +58,7 @@ func (c *Cluster) ApplyDefaults() {
 	// Default Harbor settings
 	if c.Registry.Harbor.Enabled {
 		if c.Registry.Harbor.Version == "" {
-			c.Registry.Harbor.Version = constants.DefaultHarborVersion
+			c.Registry.Harbor.Version = version.DefaultHarborVersion
 		}
 		if c.Registry.Harbor.Protocol == "" {
 			c.Registry.Harbor.Protocol = "http" // Default to HTTP for simplicity
