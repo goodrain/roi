@@ -218,7 +218,7 @@ func (s *Service) downloadPackage(outputPath string) error {
 
 	// Create downloader
 	outputDir := filepath.Dir(outputPath)
-	downloader := packages.NewDownloader(filepath.Dir(outputDir))
+	downloader := packages.NewDownloader(outputDir)
 
 	// Download
 	for i := range pkgs {

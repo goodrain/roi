@@ -23,15 +23,14 @@ build-arm64:
 	@echo "Building for Linux arm64..."
 	GOOS=linux GOARCH=arm64 go build -ldflags "$(LDFLAGS)" -o roi-arm64 main.go
 
-# Build for both architectures
+# Build for both architectures and push to TOS
 build-all-push:
 	@echo "Building for Linux amd64..."
 	GOOS=linux GOARCH=amd64 go build -ldflags "$(LDFLAGS)" -o roi-amd64 main.go
 	@echo "Building for Linux arm64..."
 	GOOS=linux GOARCH=arm64 go build -ldflags "$(LDFLAGS)" -o roi-arm64 main.go
 	@echo "Push the built binaries to the TOS..."
-	./tosutil config -i "$TOS_ACCESS_KEY" -k "$TOS_SECRET_KEY" -e tos-cn-beijing.volces.com -re cn-beijing
-  ./tosutil cp roi-amd64 tos://rainbond-script/roi/roi-amd64
+	./tosutil cp roi-amd64 tos://rainbond-script/roi/roi-amd64
 	./tosutil cp roi-arm64 tos://rainbond-script/roi/roi-arm64
 
 # Development build (no version injection)
