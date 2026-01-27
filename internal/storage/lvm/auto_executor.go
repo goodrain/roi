@@ -6,7 +6,6 @@ import (
 
 	"github.com/rainbond/rainbond-offline-installer/pkg/config/v1alpha1"
 	"github.com/rainbond/rainbond-offline-installer/pkg/logger"
-	"github.com/rainbond/rainbond-offline-installer/pkg/packages"
 	"github.com/rainbond/rainbond-offline-installer/pkg/scope"
 )
 
@@ -37,12 +36,7 @@ func (e *AutoExecutor) AutoExecute() error {
 		return fmt.Errorf("prerequisite check failed: %w", err)
 	}
 
-	// Step 2: Scan disks
-	scanner := NewScanner(e.conn)
-
-	// Filter available disks based on configuration
-	// Priority: nodeDevices[hostName] > devices (global) > auto-scan
-	// Check for per-node device configuration (required)
+	// Step 2: Check for per-node device configuration (required)
 	if len(e.config.NodeDevices) == 0 {
 		return fmt.Errorf("nodeDevices is required when LVM is enabled")
 	}
@@ -54,13 +48,52 @@ func (e *AutoExecutor) AutoExecute() error {
 		return nil
 	}
 
+	// Step 3: Check if LVM is already configured and working
+	// This handles the case where a previous installation was interrupted after LVM setup
+	vgName := "vg-rainbond" // Default VG name used by planner
+
+	existingStatus := e.checkExistingLVMSetup(vgName)
+	if existingStatus.isFullyConfigured {
+		logger.Log.Infof("[%s] ✓ LVM is already fully configured and working, skipping", e.hostName)
+		return nil
+	}
+
+	// If VG exists with active LVs, we cannot safely reconfigure
+	if existingStatus.vgExists && existingStatus.hasActiveLVs {
+		logger.Log.Infof("[%s] ✓ LVM VG %s exists with active LVs, checking if additional configuration needed...", e.hostName, vgName)
+
+		// Check each expected LV
+		allLVsReady := true
+		for _, lvInfo := range existingStatus.lvStatus {
+			if !lvInfo.exists {
+				allLVsReady = false
+				logger.Log.Infof("[%s]   - LV %s: not exists, needs creation", e.hostName, lvInfo.name)
+			} else if !lvInfo.mounted {
+				allLVsReady = false
+				logger.Log.Infof("[%s]   - LV %s: exists but not mounted", e.hostName, lvInfo.name)
+			} else {
+				logger.Log.Infof("[%s]   - LV %s: ✓ exists and mounted at %s", e.hostName, lvInfo.name, lvInfo.mountPath)
+			}
+		}
+
+		if allLVsReady {
+			logger.Log.Infof("[%s] ✓ All LVs are configured and mounted, skipping LVM configuration", e.hostName)
+			return nil
+		}
+
+		// Some LVs need work but VG exists - handle incrementally
+		return e.handleIncrementalLVMSetup(vgName, existingStatus)
+	}
+
+	// Step 4: Scan disks for fresh installation
 	logger.Log.Infof("[%s] Using nodeDevices configuration: %v", e.hostName, devices)
+	scanner := NewScanner(e.conn)
 	availableDisks, err := e.getSpecifiedDevices(scanner, devices)
 	if err != nil {
 		return err
 	}
 
-	// Step 3: Create plan
+	// Step 5: Create plan
 	planner := NewPlanner(e.config)
 	plan, err := planner.AutoPlan(availableDisks)
 	if err != nil {
@@ -72,7 +105,7 @@ func (e *AutoExecutor) AutoExecute() error {
 		return fmt.Errorf("plan validation failed: %w", err)
 	}
 
-	// Step 4: Check existing mounts and filter out occupied mount points
+	// Step 6: Check existing mounts and filter out occupied mount points
 	plan, err = e.checkAndFilterExistingMounts(plan)
 	if err != nil {
 		return fmt.Errorf("mount point check failed: %w", err)
@@ -86,7 +119,7 @@ func (e *AutoExecutor) AutoExecute() error {
 
 	PrintPlanWithHost(plan, e.hostName)
 
-	// Step 5: User confirmation
+	// Step 7: User confirmation
 	confirmed, err := PromptConfirmationWithHost(plan, e.hostName)
 	if err != nil {
 		return err
@@ -96,17 +129,159 @@ func (e *AutoExecutor) AutoExecute() error {
 		return nil
 	}
 
-	// Step 6: Execute plan
+	// Step 8: Execute plan
 	if err := e.executePlan(plan); err != nil {
 		return fmt.Errorf("execution failed: %w", err)
 	}
 
-	// Step 7: Verify
+	// Step 9: Verify
 	if err := e.verify(plan); err != nil {
 		return fmt.Errorf("verification failed: %w", err)
 	}
 
 	logger.Log.Infof("[%s] === LVM Auto-Configuration Completed Successfully ===", e.hostName)
+	return nil
+}
+
+// lvStatusInfo holds the status of a logical volume
+type lvStatusInfo struct {
+	name      string
+	exists    bool
+	mounted   bool
+	mountPath string
+}
+
+// existingLVMStatus holds the status of existing LVM configuration
+type existingLVMStatus struct {
+	vgExists          bool
+	hasActiveLVs      bool
+	isFullyConfigured bool
+	lvStatus          []lvStatusInfo
+}
+
+// checkExistingLVMSetup checks if LVM is already configured
+func (e *AutoExecutor) checkExistingLVMSetup(vgName string) existingLVMStatus {
+	status := existingLVMStatus{}
+
+	// Check if VG exists
+	stdout, _, err := e.conn.RunCommand(fmt.Sprintf("vgs --noheadings -o vg_name %s 2>/dev/null", vgName))
+	if err != nil || strings.TrimSpace(stdout) == "" {
+		return status // VG doesn't exist
+	}
+	status.vgExists = true
+
+	// Get expected LV names and mount paths from config
+	expectedLVs := []struct {
+		name      string
+		mountPath string
+	}{
+		{"lv-rke2", "/var/lib/rancher/rke2"},
+		{"lv-rainbond", "/opt/rainbond"},
+	}
+
+	allMounted := true
+	for _, expected := range expectedLVs {
+		lvInfo := lvStatusInfo{
+			name:      expected.name,
+			mountPath: expected.mountPath,
+		}
+
+		// Check if LV exists by checking device file
+		lvPath := fmt.Sprintf("/dev/%s/%s", vgName, expected.name)
+		stdout, _, err := e.conn.RunCommand(fmt.Sprintf("test -e %s && echo 'exists'", lvPath))
+		if err == nil && strings.TrimSpace(stdout) == "exists" {
+			lvInfo.exists = true
+			status.hasActiveLVs = true
+
+			// Check if mounted at expected path
+			stdout, _, err := e.conn.RunCommand(fmt.Sprintf("findmnt -n -o SOURCE %s 2>/dev/null", expected.mountPath))
+			mountedDevice := strings.TrimSpace(stdout)
+			expectedMapper := fmt.Sprintf("/dev/mapper/%s-%s",
+				strings.ReplaceAll(vgName, "-", "--"),
+				strings.ReplaceAll(expected.name, "-", "--"))
+
+			if err == nil && (mountedDevice == lvPath || mountedDevice == expectedMapper) {
+				lvInfo.mounted = true
+			} else {
+				allMounted = false
+			}
+		} else {
+			allMounted = false
+		}
+
+		status.lvStatus = append(status.lvStatus, lvInfo)
+	}
+
+	status.isFullyConfigured = status.vgExists && status.hasActiveLVs && allMounted
+	return status
+}
+
+// handleIncrementalLVMSetup handles the case where VG exists but some LVs need work
+func (e *AutoExecutor) handleIncrementalLVMSetup(vgName string, status existingLVMStatus) error {
+	logger.Log.Infof("[%s] Performing incremental LVM setup...", e.hostName)
+
+	for _, lvInfo := range status.lvStatus {
+		if lvInfo.exists && lvInfo.mounted {
+			// Already good
+			continue
+		}
+
+		lvPath := fmt.Sprintf("/dev/%s/%s", vgName, lvInfo.name)
+
+		if !lvInfo.exists {
+			// Need to create LV - but we need size info
+			// For now, skip and log warning
+			logger.Log.Warnf("[%s] LV %s does not exist but VG is in use. Manual intervention may be required.", e.hostName, lvInfo.name)
+			continue
+		}
+
+		if lvInfo.exists && !lvInfo.mounted {
+			// LV exists but not mounted - try to mount it
+			logger.Log.Infof("[%s] Mounting existing LV %s to %s...", e.hostName, lvInfo.name, lvInfo.mountPath)
+
+			// Create mount point
+			_, _, _ = e.conn.RunCommand(fmt.Sprintf("mkdir -p %s", lvInfo.mountPath))
+
+			// Check if filesystem exists
+			stdout, _, _ := e.conn.RunCommand(fmt.Sprintf("blkid -o value -s TYPE %s 2>/dev/null", lvPath))
+			fsType := strings.TrimSpace(stdout)
+
+			if fsType == "" {
+				// No filesystem, need to format
+				logger.Log.Infof("[%s] Formatting %s as xfs...", e.hostName, lvPath)
+				_, stderr, err := e.conn.RunCommand(fmt.Sprintf("mkfs.xfs -f %s", lvPath))
+				if err != nil {
+					logger.Log.Warnf("[%s] Failed to format %s: %s", e.hostName, lvPath, stderr)
+					continue
+				}
+				fsType = "xfs"
+			}
+
+			// Mount
+			_, stderr, err := e.conn.RunCommand(fmt.Sprintf("mount %s %s", lvPath, lvInfo.mountPath))
+			if err != nil {
+				logger.Log.Warnf("[%s] Failed to mount %s to %s: %s", e.hostName, lvPath, lvInfo.mountPath, stderr)
+				continue
+			}
+
+			// Update fstab
+			stdout, _, _ = e.conn.RunCommand(fmt.Sprintf("blkid -s UUID -o value %s", lvPath))
+			uuid := strings.TrimSpace(stdout)
+			if uuid != "" {
+				fstabEntry := fmt.Sprintf("UUID=%s %s %s defaults 0 0", uuid, lvInfo.mountPath, fsType)
+				script := fmt.Sprintf(`
+if ! grep -q "%s" /etc/fstab; then
+    echo "%s" >> /etc/fstab
+fi
+`, lvInfo.mountPath, fstabEntry)
+				e.conn.RunScript(script)
+			}
+
+			logger.Log.Infof("[%s] ✓ Mounted %s to %s", e.hostName, lvPath, lvInfo.mountPath)
+		}
+	}
+
+	logger.Log.Infof("[%s] ✓ Incremental LVM setup completed", e.hostName)
 	return nil
 }
 
@@ -465,171 +640,5 @@ func (e *AutoExecutor) verify(plan *LVMPlan) error {
 	}
 
 	logger.Log.Infof("[%s] ✓ LVM configuration verified successfully", e.hostName)
-	return nil
-}
-
-// detectOSInfo 检测目标服务器的操作系统信息
-// 返回：osType ("ubuntu" 或 "centos"), osVersion ("22.04", "24.04", "stream-8", "stream-9"), arch ("amd64" 或 "arm64")
-func detectOSInfo(conn scope.SSHConnection) (osType, osVersion, arch string, err error) {
-	// 检测架构
-	archOutput, _, err := conn.RunCommand("uname -m")
-	if err != nil {
-		return "", "", "", fmt.Errorf("failed to detect architecture: %w", err)
-	}
-	archOutput = strings.TrimSpace(archOutput)
-
-	// 标准化架构名称
-	switch archOutput {
-	case "x86_64", "amd64":
-		arch = "amd64"
-	case "aarch64", "arm64":
-		arch = "arm64"
-	default:
-		return "", "", "", fmt.Errorf("unsupported architecture: %s (only amd64 and arm64 are supported)", archOutput)
-	}
-
-	// 检测操作系统
-	osIDOutput, _, _ := conn.RunCommand("cat /etc/os-release | grep '^ID=' | cut -d'=' -f2 | tr -d '\"'")
-	osID := strings.TrimSpace(osIDOutput)
-
-	versionIDOutput, _, _ := conn.RunCommand("cat /etc/os-release | grep '^VERSION_ID=' | cut -d'=' -f2 | tr -d '\"'")
-	versionID := strings.TrimSpace(versionIDOutput)
-
-	// 判断操作系统类型和版本
-	if osID == "ubuntu" {
-		osType = "ubuntu"
-		osVersion = versionID // "22.04" or "24.04"
-	} else if osID == "centos" {
-		osType = "centos"
-		// 对于 CentOS Stream，需要特殊处理
-		// CentOS Stream 8: VERSION_ID="8"
-		// CentOS Stream 9: VERSION_ID="9"
-		if versionID == "8" || versionID == "9" {
-			osVersion = fmt.Sprintf("stream-%s", versionID)
-		} else {
-			return "", "", "", fmt.Errorf("unsupported CentOS version: %s (only CentOS Stream 8 and 9 are supported)", versionID)
-		}
-	} else {
-		return "", "", "", fmt.Errorf("unsupported OS: %s (only Ubuntu and CentOS are supported)", osID)
-	}
-
-	return osType, osVersion, arch, nil
-}
-
-// installStoragePackages uploads and installs storage packages (NFS + LVM) from local tar.gz archive
-func installStoragePackages(conn scope.SSHConnection, isRHEL bool, packageFile, packageDir string) error {
-	// 1. 检测目标服务器的操作系统信息
-	osType, osVersion, arch, err := detectOSInfo(conn)
-	if err != nil {
-		return fmt.Errorf("failed to detect OS info: %w", err)
-	}
-
-	logger.Log.Infof("Detected OS: %s %s (%s)", osType, osVersion, arch)
-
-	// 2. 检查操作系统版本是否支持
-	if !packages.IsOSVersionSupported(osType, osVersion) {
-		return fmt.Errorf("❌ Unsupported OS version: %s %s\n\n"+
-			"Supported versions:\n"+
-			"  - Ubuntu: 22.04, 24.04\n"+
-			"  - CentOS Stream: 8, 9\n\n"+
-			"NFS/LVM packages are OS-version specific and must match exactly.\n"+
-			"Please manually install nfs-utils, rpcbind, lvm2, and xfsprogs on this system,\n"+
-			"or use a supported OS version.\n",
-			osType, osVersion)
-	}
-
-	// 3. Check if packages are already installed
-	if isRHEL {
-		// Check for lvm2 on RHEL-based systems
-		stdout, _, _ := conn.RunCommand("rpm -q lvm2 2>/dev/null")
-		if stdout != "" && !strings.Contains(stdout, "not installed") {
-			logger.Log.Info("✓ LVM packages already installed")
-			return nil
-		}
-	} else {
-		// Check for lvm2 on Ubuntu
-		stdout, _, _ := conn.RunCommand("dpkg -l lvm2 2>/dev/null | grep -q '^ii' && echo 'installed'")
-		if strings.Contains(stdout, "installed") {
-			logger.Log.Info("✓ LVM packages already installed")
-			return nil
-		}
-	}
-
-	// 4. 获取对应的包 URL 和本地路径
-	downloadURL, localPath := packages.GetNFSLVMPackageURL(osType, osVersion, arch)
-	localPackagePath := fmt.Sprintf("./offline-packages/%s", localPath)
-
-	logger.Log.Infof("Using package: %s", localPath)
-
-	// 确定远程包文件名（从 localPath 中提取文件名）
-	parts := strings.Split(localPath, "/")
-	remoteFileName := parts[len(parts)-1]
-	remotePackagePath := fmt.Sprintf("/tmp/%s", remoteFileName)
-
-	// 确定解压后的目录名（去掉 .tar.gz 后缀）
-	remoteDirName := strings.TrimSuffix(remoteFileName, ".tar.gz")
-
-	// 5. Upload package file to remote host
-	logger.Log.Infof("Uploading package %s to remote host...", remoteFileName)
-	if err := conn.Upload(localPackagePath, remotePackagePath); err != nil {
-		// 提供更详细的错误信息，包括如何手动下载
-		return fmt.Errorf("failed to upload package: %w\n\n"+
-			"Package not found locally. Please download it first:\n"+
-			"  wget %s -O %s\n", err, downloadURL, localPackagePath)
-	}
-	logger.Log.Info("✓ Package uploaded")
-
-	// 6. Extract package in /tmp
-	logger.Log.Debug("Extracting packages...")
-	extractCmd := fmt.Sprintf("cd /tmp && tar -xzf %s", remoteFileName)
-	_, stderr, err := conn.RunCommand(extractCmd)
-	if err != nil {
-		return fmt.Errorf("failed to extract package: %s", stderr)
-	}
-	logger.Log.Debug("✓ Packages extracted")
-
-	// 7. Install packages
-	logger.Log.Debug("Installing packages...")
-	var installCmd string
-	if isRHEL {
-		// For CentOS/RHEL: use yum localinstall to handle dependencies
-		installCmd = fmt.Sprintf("cd /tmp/%s && yum localinstall -y *.rpm 2>&1", remoteDirName)
-	} else {
-		// For Ubuntu: use dpkg to install all .deb files
-		installCmd = fmt.Sprintf("cd /tmp/%s && dpkg -i *.deb 2>&1", remoteDirName)
-	}
-
-	stdout, stderr, err := conn.RunCommand(installCmd)
-	logger.Log.Debugf("Install output:\n%s", stdout)
-	if err != nil && stderr != "" {
-		logger.Log.Debugf("Package installation stderr: %s", stderr)
-
-		// If yum failed, try rpm with nodeps as fallback
-		if isRHEL {
-			logger.Log.Debug("Retrying with rpm --nodeps...")
-			installCmd = fmt.Sprintf("cd /tmp/%s && rpm -Uvh --replacepkgs --nodeps *.rpm 2>&1", remoteDirName)
-			stdout, _, _ = conn.RunCommand(installCmd)
-			logger.Log.Debugf("Retry output:\n%s", stdout)
-		}
-	}
-
-	// 8. Fix any missing dependencies (best effort)
-	if !isRHEL {
-		logger.Log.Debug("Fixing any missing dependencies...")
-		conn.RunCommand("apt-get install -f -y 2>&1 || true")
-	}
-
-	// 9. Verify installation
-	logger.Log.Debug("Verifying LVM installation...")
-	verifyCmd := "command -v lvm && command -v mkfs.xfs"
-	stdout, _, err = conn.RunCommand(verifyCmd)
-	if err != nil || stdout == "" {
-		return fmt.Errorf("LVM installation verification failed: lvm or mkfs.xfs command not found")
-	}
-
-	// 10. Clean up extracted directory and tar file
-	conn.RunCommand(fmt.Sprintf("rm -rf /tmp/%s %s", remoteDirName, remotePackagePath))
-
-	logger.Log.Debug("✓ Packages installed and verified")
 	return nil
 }

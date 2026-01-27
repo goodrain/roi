@@ -3,6 +3,7 @@ package rainbond
 import (
 	"fmt"
 	"os"
+	"os/exec"
 	"time"
 
 	"github.com/rainbond/rainbond-offline-installer/pkg/logger"
@@ -62,8 +63,54 @@ func (c *HelmClient) InstallOrUpgrade(releaseName, chartPath string, values map[
 	// 检查Release是否已存在
 	histClient := action.NewHistory(c.actionConfig)
 	histClient.Max = 1
-	if _, err := histClient.Run(releaseName); err != nil {
+	releases, err := histClient.Run(releaseName)
+	if err != nil {
 		// Release不存在，执行安装
+		return c.install(releaseName, chartPath, values, wait, timeout)
+	}
+
+	// Release已存在，检查状态
+	if len(releases) > 0 {
+		lastRelease := releases[len(releases)-1]
+		status := lastRelease.Info.Status
+
+		// 如果状态是 pending-install, pending-upgrade, pending-rollback, failed 等异常状态
+		// 需要先清理再重新安装
+		if status == release.StatusPendingInstall ||
+			status == release.StatusPendingUpgrade ||
+			status == release.StatusPendingRollback ||
+			status == release.StatusFailed ||
+			status == release.StatusUninstalling {
+
+			logger.Log.Warnf("Release %s is in abnormal state: %s, cleaning up before reinstall...", releaseName, status.String())
+
+			// 尝试卸载（使用 --no-hooks 避免 hook 失败）
+			uninstallClient := action.NewUninstall(c.actionConfig)
+			uninstallClient.DisableHooks = true
+			uninstallClient.Wait = false
+			uninstallClient.Timeout = 2 * time.Minute
+
+			if _, uninstallErr := uninstallClient.Run(releaseName); uninstallErr != nil {
+				logger.Log.Warnf("Failed to uninstall release %s: %v (continuing with install anyway)", releaseName, uninstallErr)
+			} else {
+				logger.Log.Infof("✓ Cleaned up release %s", releaseName)
+			}
+
+			// 清理残留的 PV 和 PVC（某些 chart 使用静态 PV/PVC，Helm uninstall 不会删除）
+			c.cleanupOrphanedPVCs(releaseName)
+
+			// 执行全新安装
+			return c.install(releaseName, chartPath, values, wait, timeout)
+		}
+
+		// 如果已经是 deployed 状态，执行升级
+		if status == release.StatusDeployed {
+			logger.Log.Infof("Release %s already deployed, upgrading...", releaseName)
+			return c.upgrade(releaseName, chartPath, values, wait, timeout)
+		}
+
+		// 其他状态（如 superseded, uninstalled），尝试全新安装
+		logger.Log.Infof("Release %s has status %s, attempting fresh install...", releaseName, status.String())
 		return c.install(releaseName, chartPath, values, wait, timeout)
 	}
 
@@ -219,4 +266,46 @@ func printReleaseInfo(rel *release.Release) {
 // debugLog Helm调试日志函数
 func debugLog(format string, v ...interface{}) {
 	logger.Log.Debugf("[Helm] "+format, v...)
+}
+
+// cleanupOrphanedPVCs cleans up PVCs and PVs that may have been left behind after a failed release
+func (c *HelmClient) cleanupOrphanedPVCs(releaseName string) {
+	logger.Log.Debugf("Cleaning up orphaned PVCs/PVs for release %s...", releaseName)
+
+	// 使用 kubectl 清理残留的 PVC 和 PV（比直接使用 k8s client 更简单）
+	// PVC 名称通常是 pvc-<release-name>
+	pvcName := fmt.Sprintf("pvc-%s", releaseName)
+	pvName := fmt.Sprintf("pv-%s", releaseName)
+
+	// 尝试删除 PVC
+	deleteCmd := fmt.Sprintf("kubectl delete pvc %s -n %s --ignore-not-found=true 2>/dev/null", pvcName, c.namespace)
+	if err := runKubectl(deleteCmd); err != nil {
+		logger.Log.Debugf("Failed to delete PVC %s: %v", pvcName, err)
+	}
+
+	// 尝试删除 PV（PV 是集群级资源，不需要指定 namespace）
+	deleteCmd = fmt.Sprintf("kubectl delete pv %s --ignore-not-found=true 2>/dev/null", pvName)
+	if err := runKubectl(deleteCmd); err != nil {
+		logger.Log.Debugf("Failed to delete PV %s: %v", pvName, err)
+	}
+
+	logger.Log.Debugf("✓ Orphaned PVCs/PVs cleanup completed")
+}
+
+// runKubectl runs a kubectl command
+func runKubectl(cmd string) error {
+	// 使用 os/exec 执行 kubectl 命令
+	return runCommand("sh", "-c", cmd)
+}
+
+// runCommand runs a shell command
+func runCommand(name string, args ...string) error {
+	command := exec.Command(name, args...)
+	command.Env = append(os.Environ(), fmt.Sprintf("KUBECONFIG=%s", "/etc/rancher/rke2/rke2.yaml"))
+	output, err := command.CombinedOutput()
+	if err != nil {
+		logger.Log.Debugf("Command failed: %s %v, output: %s", name, args, string(output))
+		return err
+	}
+	return nil
 }
