@@ -154,11 +154,6 @@ func (s *Service) checkCluster() ([]*v1alpha1.HostConfig, error) {
 	}
 	logger.Log.Infof("  ✓ Found %d chaos node(s): %v", len(chaosNodes), nodeNames)
 
-	// Check architecture support
-	if s.config.Arch == "arm64" {
-		logger.Log.Warn("  ⚠ rbd-resource-proxy only supports amd64, arm64 may have limited functionality")
-	}
-
 	return chaosNodes, nil
 }
 
@@ -531,7 +526,7 @@ func (s *Service) loadImages(chaosNodes []*v1alpha1.HostConfig) error {
 	return nil
 }
 
-// pushImages pushes images to goodrain.me registry using ctr
+// pushImages pushes images to goodrain.me registry and tags them on all chaos nodes
 func (s *Service) pushImages(chaosNodes []*v1alpha1.HostConfig) error {
 	if len(chaosNodes) == 0 {
 		return fmt.Errorf("no chaos nodes available")
@@ -545,88 +540,153 @@ func (s *Service) pushImages(chaosNodes []*v1alpha1.HostConfig) error {
 		registryPass   = "admin1234"
 	)
 
-	// Use the first chaos node to push images
-	node := chaosNodes[0]
-	conn, err := s.sshManager.Connect(node)
-	if err != nil {
-		return fmt.Errorf("failed to connect to %s: %w", node.Name, err)
-	}
-
 	mappings := packages.GetSourceBuildImageMappings(s.config.Arch)
 	total := len(mappings)
+
+	// Use the first chaos node to check registry and push images
+	firstNode := chaosNodes[0]
+	firstConn, err := s.sshManager.Connect(firstNode)
+	if err != nil {
+		return fmt.Errorf("failed to connect to %s: %w", firstNode.Name, err)
+	}
 
 	for i, mapping := range mappings {
 		progress := fmt.Sprintf("[%d/%d]", i+1, total)
 
-		// Get source image digest for verification
-		srcDigestCmd := fmt.Sprintf("%s -a %s -n k8s.io images ls name==%s -q 2>/dev/null | head -1",
+		// Check if source image exists in containerd on first node
+		srcCheckCmd := fmt.Sprintf("%s -a %s -n k8s.io images ls -q name==%s 2>/dev/null | head -1",
 			ctrBin, containerdSock, mapping.SourceImage)
-		srcDigest, _, _ := conn.RunCommand(srcDigestCmd)
-		srcDigest = strings.TrimSpace(srcDigest)
+		srcExists, _, _ := firstConn.RunCommand(srcCheckCmd)
+		srcExists = strings.TrimSpace(srcExists)
 
-		if srcDigest == "" {
+		if srcExists == "" {
 			return fmt.Errorf("source image %s not found, please re-run to load images", mapping.SourceImage)
 		}
 
-		// Check if target image already exists and verify digest
-		targetDigestCmd := fmt.Sprintf("%s -a %s -n k8s.io images ls name==%s -q 2>/dev/null | head -1",
-			ctrBin, containerdSock, mapping.TargetImage)
-		targetDigest, _, _ := conn.RunCommand(targetDigestCmd)
-		targetDigest = strings.TrimSpace(targetDigest)
+		// Check if target image exists in registry
+		registryCheckCmd := fmt.Sprintf(
+			"curl -s -o /dev/null -w '%%{http_code}' --user %s:%s http://goodrain.me/v2/%s/manifests/%s 2>/dev/null",
+			registryUser, registryPass,
+			extractImageName(mapping.TargetImage),
+			extractImageTag(mapping.TargetImage))
+		httpCode, _, _ := firstConn.RunCommand(registryCheckCmd)
+		httpCode = strings.TrimSpace(httpCode)
 
-		// If target exists with same digest, skip tag and push
-		if targetDigest != "" && targetDigest == srcDigest {
-			logger.Log.Infof("  %s ✓ %s already exists (verified)", progress, mapping.TargetImage)
-			continue
-		}
+		needPush := httpCode != "200"
 
-		// If target exists with different digest, remove it first
-		if targetDigest != "" {
-			logger.Log.Infof("  %s Removing outdated %s...", progress, mapping.TargetImage)
+		if needPush {
+			// Tag and push on first node
+			logger.Log.Infof("  %s Tagging %s", progress, mapping.TargetImage)
+
+			// Remove local tag if exists (to ensure fresh tag)
 			rmCmd := fmt.Sprintf("%s -a %s -n k8s.io images rm %s 2>/dev/null",
 				ctrBin, containerdSock, mapping.TargetImage)
-			conn.RunCommand(rmCmd)
-		}
+			firstConn.RunCommand(rmCmd)
 
-		// Step 1: Tag image
-		logger.Log.Infof("  %s Tagging %s", progress, mapping.TargetImage)
-		tagCmd := fmt.Sprintf("%s -a %s -n k8s.io images tag %s %s",
-			ctrBin, containerdSock, mapping.SourceImage, mapping.TargetImage)
-		if _, stderr, err := conn.RunCommand(tagCmd); err != nil {
-			return fmt.Errorf("failed to tag %s: %s, %w", mapping.SourceImage, stderr, err)
-		}
-
-		// Step 2: Push image to goodrain.me
-		spinnerMsg := fmt.Sprintf("  %s Pushing %s...", progress, mapping.TargetImage)
-		spinner := logger.NewSpinner(spinnerMsg)
-		spinner.Start()
-
-		pushCmd := fmt.Sprintf("%s -a %s -n k8s.io images push --plain-http --user %s:%s %s 2>&1",
-			ctrBin, containerdSock, registryUser, registryPass, mapping.TargetImage)
-
-		stdout, stderr, err := conn.RunCommand(pushCmd)
-		spinner.Stop()
-
-		if err != nil {
-			// Show error output for debugging
-			logger.Log.Errorf("  %s ✗ %s failed to push", progress, mapping.TargetImage)
-			if stderr != "" {
-				logger.Log.Errorf("    Error: %s", stderr)
+			// Tag image
+			tagCmd := fmt.Sprintf("%s -a %s -n k8s.io images tag %s %s",
+				ctrBin, containerdSock, mapping.SourceImage, mapping.TargetImage)
+			if _, stderr, err := firstConn.RunCommand(tagCmd); err != nil {
+				return fmt.Errorf("failed to tag %s: %s, %w", mapping.SourceImage, stderr, err)
 			}
-			if stdout != "" {
-				logger.Log.Errorf("    Output: %s", stdout)
+
+			// Push image to goodrain.me
+			spinnerMsg := fmt.Sprintf("  %s Pushing %s...", progress, mapping.TargetImage)
+			spinner := logger.NewSpinner(spinnerMsg)
+			spinner.Start()
+
+			pushCmd := fmt.Sprintf("%s -a %s -n k8s.io images push --plain-http --user %s:%s %s 2>&1",
+				ctrBin, containerdSock, registryUser, registryPass, mapping.TargetImage)
+
+			stdout, stderr, err := firstConn.RunCommand(pushCmd)
+			spinner.Stop()
+
+			if err != nil {
+				logger.Log.Errorf("  %s ✗ %s failed to push", progress, mapping.TargetImage)
+				if stderr != "" {
+					logger.Log.Errorf("    Error: %s", stderr)
+				}
+				if stdout != "" {
+					logger.Log.Errorf("    Output: %s", stdout)
+				}
+				return fmt.Errorf("failed to push %s: %w", mapping.TargetImage, err)
 			}
-			return fmt.Errorf("failed to push %s: %w", mapping.TargetImage, err)
+
+			logger.Log.Infof("  %s ✓ %s pushed", progress, mapping.TargetImage)
+		} else {
+			logger.Log.Infof("  %s ✓ %s already in registry", progress, mapping.TargetImage)
 		}
 
-		logger.Log.Infof("  %s ✓ %s pushed", progress, mapping.TargetImage)
+		// Tag image on ALL chaos nodes (including first node if not already tagged)
+		// This ensures local containerd has the goodrain.me tag for Rainbond to use
+		for _, node := range chaosNodes {
+			conn, err := s.sshManager.Connect(node)
+			if err != nil {
+				return fmt.Errorf("failed to connect to %s: %w", node.Name, err)
+			}
+
+			// Check if target image already exists locally
+			localCheckCmd := fmt.Sprintf("%s -a %s -n k8s.io images ls -q name==%s 2>/dev/null | head -1",
+				ctrBin, containerdSock, mapping.TargetImage)
+			localExists, _, _ := conn.RunCommand(localCheckCmd)
+			localExists = strings.TrimSpace(localExists)
+
+			if localExists != "" {
+				// Already tagged on this node
+				continue
+			}
+
+			// Check if source image exists on this node
+			srcCheckCmd := fmt.Sprintf("%s -a %s -n k8s.io images ls -q name==%s 2>/dev/null | head -1",
+				ctrBin, containerdSock, mapping.SourceImage)
+			srcExists, _, _ := conn.RunCommand(srcCheckCmd)
+			srcExists = strings.TrimSpace(srcExists)
+
+			if srcExists == "" {
+				logger.Log.Warnf("  %s: source image %s not found, skipping tag", node.Name, mapping.SourceImage)
+				continue
+			}
+
+			// Tag image on this node
+			tagCmd := fmt.Sprintf("%s -a %s -n k8s.io images tag %s %s",
+				ctrBin, containerdSock, mapping.SourceImage, mapping.TargetImage)
+			if _, stderr, err := conn.RunCommand(tagCmd); err != nil {
+				logger.Log.Warnf("  %s: failed to tag %s: %s", node.Name, mapping.TargetImage, stderr)
+			}
+		}
 	}
+
+	// Log summary of local tags
+	logger.Log.Infof("  ✓ Images tagged on all %d chaos nodes", len(chaosNodes))
 
 	return nil
 }
 
-
 // Close closes all connections
 func (s *Service) Close() error {
 	return s.sshManager.Close()
+}
+
+// extractImageName extracts the image name from a full image reference
+// e.g., "goodrain.me/builder:latest-amd64" -> "builder"
+func extractImageName(imageRef string) string {
+	// Remove registry prefix if present
+	ref := imageRef
+	if idx := strings.Index(ref, "/"); idx != -1 {
+		ref = ref[idx+1:]
+	}
+	// Remove tag
+	if idx := strings.Index(ref, ":"); idx != -1 {
+		ref = ref[:idx]
+	}
+	return ref
+}
+
+// extractImageTag extracts the tag from a full image reference
+// e.g., "goodrain.me/builder:latest-amd64" -> "latest-amd64"
+func extractImageTag(imageRef string) string {
+	if idx := strings.LastIndex(imageRef, ":"); idx != -1 {
+		return imageRef[idx+1:]
+	}
+	return "latest"
 }

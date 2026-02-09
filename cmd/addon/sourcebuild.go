@@ -73,13 +73,6 @@ func runSourceBuild(configPath, arch string, skipDownload bool, packagePath stri
 		return fmt.Errorf("unsupported architecture: %s (must be amd64 or arm64)", arch)
 	}
 
-	// Warn about arm64 limitations
-	if arch == "arm64" {
-		logger.Log.Warn("Note: rbd-resource-proxy currently only provides amd64 images.")
-		logger.Log.Warn("arm64 support may have limited functionality.")
-		fmt.Println()
-	}
-
 	// Load cluster configuration
 	cluster, err := loadClusterConfig(configPath)
 	if err != nil {

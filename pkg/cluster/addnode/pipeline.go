@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/rainbond/rainbond-offline-installer/internal/rke2"
 	"github.com/rainbond/rainbond-offline-installer/pkg/cluster/status"
 	"github.com/rainbond/rainbond-offline-installer/pkg/config/v1alpha1"
 	"github.com/rainbond/rainbond-offline-installer/pkg/logger"
@@ -94,9 +95,15 @@ func AddAllNodes(clusterScope *scope.ClusterScope, skipConfirm bool) error {
 		}
 	}
 
-	// Step 5: Install RKE2 on new nodes (concurrent for workers, sequential for masters)
+	// Step 5: Prepare RKE2 offline artifacts
 	logger.Log.Info("")
-	logger.Log.Info("=== Installing RKE2 on New Nodes ===")
+	logger.Log.Info("=== Installing RKE2 ===")
+	rke2Service := rke2.NewService(cluster)
+	if err := rke2Service.PrepareLocal(); err != nil {
+		return fmt.Errorf("failed to prepare RKE2 artifacts: %w", err)
+	}
+
+	// Step 6: Install RKE2 on new nodes (concurrent for workers, sequential for masters)
 	if len(diff.NewNodes) > 1 {
 		// Use concurrent installation (masters will be installed sequentially inside)
 		if err := InstallRKE2Concurrently(clusterScope, diff.NewNodes, clusterStatus); err != nil {
@@ -111,14 +118,14 @@ func AddAllNodes(clusterScope *scope.ClusterScope, skipConfirm bool) error {
 		}
 	}
 
-	// Step 6: Wait for nodes to be ready
+	// Step 7: Wait for nodes to be ready
 	logger.Log.Info("")
 	logger.Log.Info("=== Waiting for Nodes to be Ready ===")
 	if err := waitForNodesReady(clusterScope, diff.NewNodes, clusterStatus); err != nil {
 		return fmt.Errorf("nodes failed to become ready: %w", err)
 	}
 
-	// Step 7: Configure new nodes (labels, etc)
+	// Step 8: Configure new nodes (labels, etc)
 	logger.Log.Info("")
 	logger.Log.Info("=== Configuring New Nodes ===")
 	if err := configureNewNodes(clusterScope, diff.NewNodes, clusterStatus); err != nil {
