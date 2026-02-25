@@ -325,36 +325,42 @@ func (e *Executor) phaseNFS() error {
 		return nil
 	}
 
-	// Get NFS server host
-	nfsHost := cluster.GetNFSServerHost()
-	if nfsHost == nil {
-		return fmt.Errorf("NFS is enabled but no NFS server configured")
+	if cluster.Storage.NFS.IsExternalNFS() {
+		// External NFS mode: skip server installation, use external NAS directly
+		logger.Log.Infof("Using external NFS server: %s:%s", cluster.Storage.NFS.Server, cluster.Storage.NFS.SharePath)
+	} else {
+		// Internal NFS mode: install NFS server on designated node
+		// Get NFS server host
+		nfsHost := cluster.GetNFSServerHost()
+		if nfsHost == nil {
+			return fmt.Errorf("NFS is enabled but no NFS server configured")
+		}
+
+		logger.Log.Step("Setting up NFS server on %s...", nfsHost.Name)
+
+		// Create machine scope for NFS server
+		machineScope, err := scope.NewMachineScope(e.clusterScope, nfsHost)
+		if err != nil {
+			return fmt.Errorf("failed to create machine scope: %w", err)
+		}
+
+		// Connect to NFS server
+		conn, err := e.clusterScope.SSHManager.Connect(nfsHost)
+		if err != nil {
+			return fmt.Errorf("failed to connect to NFS server: %w", err)
+		}
+		machineScope.Connection = conn
+
+		// Create storage service
+		storageService := service.NewStorageService(machineScope)
+
+		// Setup NFS server
+		if err := storageService.SetupNFSServer(); err != nil {
+			return fmt.Errorf("failed to setup NFS server: %w", err)
+		}
+
+		logger.Log.Success("NFS server configured")
 	}
-
-	logger.Log.Step("Setting up NFS server on %s...", nfsHost.Name)
-
-	// Create machine scope for NFS server
-	machineScope, err := scope.NewMachineScope(e.clusterScope, nfsHost)
-	if err != nil {
-		return fmt.Errorf("failed to create machine scope: %w", err)
-	}
-
-	// Connect to NFS server
-	conn, err := e.clusterScope.SSHManager.Connect(nfsHost)
-	if err != nil {
-		return fmt.Errorf("failed to connect to NFS server: %w", err)
-	}
-	machineScope.Connection = conn
-
-	// Create storage service
-	storageService := service.NewStorageService(machineScope)
-
-	// Setup NFS server
-	if err := storageService.SetupNFSServer(); err != nil {
-		return fmt.Errorf("failed to setup NFS server: %w", err)
-	}
-
-	logger.Log.Success("NFS server configured")
 
 	// Install NFS client on all nodes first
 	logger.Log.Info("Installing NFS client on all nodes...")

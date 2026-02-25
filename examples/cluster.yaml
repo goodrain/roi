@@ -85,6 +85,12 @@ storage:
   # NFS configuration
   nfs:
     enabled: true
+    # Option 1: External NFS/NAS server (skip NFS server installation)
+    # server: 192.168.1.100     # External NFS/NAS IP address
+    # sharePath: /volume1/k8s   # Already exported path on NAS
+    #
+    # Option 2: Internal NFS server (install NFS on a cluster node)
+    # Requires roleGroups.nfs-server to be specified
     sharePath: /nfs-data/k8s
     storageClass:
       enabled: true  # Enable/disable StorageClass creation

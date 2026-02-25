@@ -151,10 +151,17 @@ func (c *Cluster) validateRoleGroups() error {
 	}
 
 	// Validate NFS server (only one allowed)
-	if len(c.RoleGroups.NFSServer) > 1 {
-		errs = append(errs, "spec.roleGroups.nfs-server: only one NFS server node is allowed")
-	} else if len(c.RoleGroups.NFSServer) == 1 {
-		validateRole("nfs-server", c.RoleGroups.NFSServer)
+	if c.Storage.NFS.IsExternalNFS() {
+		// External NFS mode: roleGroups.nfs-server should not be set
+		if len(c.RoleGroups.NFSServer) > 0 {
+			errs = append(errs, "spec.roleGroups.nfs-server: cannot be set when using external NFS server (storage.nfs.server). Please remove roleGroups.nfs-server from your configuration")
+		}
+	} else {
+		if len(c.RoleGroups.NFSServer) > 1 {
+			errs = append(errs, "spec.roleGroups.nfs-server: only one NFS server node is allowed")
+		} else if len(c.RoleGroups.NFSServer) == 1 {
+			validateRole("nfs-server", c.RoleGroups.NFSServer)
+		}
 	}
 
 	// Validate registry nodes
@@ -267,8 +274,14 @@ func (c *Cluster) validateStorage() error {
 			errs = append(errs, "spec.storage.nfs.sharePath is required when NFS is enabled")
 		}
 
-		if len(c.RoleGroups.NFSServer) == 0 {
-			errs = append(errs, "spec.storage.nfs: NFS server node must be specified in roleGroups.nfs-server when NFS is enabled")
+		if c.Storage.NFS.IsExternalNFS() {
+			// External NFS mode: no need for roleGroups.nfs-server
+			// The external server IP is already specified in nfs.server
+		} else {
+			// Internal NFS mode: require nfs-server role
+			if len(c.RoleGroups.NFSServer) == 0 {
+				errs = append(errs, "spec.storage.nfs: NFS server node must be specified in roleGroups.nfs-server, or set nfs.server for external NFS")
+			}
 		}
 	}
 

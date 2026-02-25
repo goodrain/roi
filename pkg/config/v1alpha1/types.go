@@ -94,8 +94,14 @@ type LVMConfig struct {
 // NFSConfig defines NFS storage configuration
 type NFSConfig struct {
 	Enabled      bool        `yaml:"enabled"`
+	Server       string      `yaml:"server,omitempty"`       // External NFS server IP (leave empty to use internal nfs-server node from roleGroups)
 	SharePath    string      `yaml:"sharePath"`              // NFS share path (e.g., /share/kubernetes)
 	StorageClass NFSSCConfig `yaml:"storageClass,omitempty"`
+}
+
+// IsExternalNFS returns true if an external NFS server is configured
+func (n *NFSConfig) IsExternalNFS() bool {
+	return n.Server != ""
 }
 
 // NFSSCConfig defines NFS StorageClass configuration

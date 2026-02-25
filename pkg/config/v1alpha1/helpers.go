@@ -208,6 +208,11 @@ func (c *Cluster) IsProductionMode() bool {
 
 // GetNFSServerIP returns the NFS server IP address
 func (c *Cluster) GetNFSServerIP() string {
+	// External NFS mode: use configured server IP directly
+	if c.Storage.NFS.IsExternalNFS() {
+		return c.Storage.NFS.Server
+	}
+	// Internal mode: use host's internal address
 	nfsHost := c.GetNFSServerHost()
 	if nfsHost == nil {
 		return ""
