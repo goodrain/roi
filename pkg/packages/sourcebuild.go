@@ -9,6 +9,10 @@ const (
 	SourceBuildBuilderTag    = "stable"
 	SourceBuildRunnerTag     = "stable"
 	SourceBuildProxyTag      = "offline-latest"
+
+	// CNB image tags
+	CNBBuilderTag = "0.0.72"
+	CNBRunTag     = "0.0.50"
 )
 
 // GetSourceBuildImages returns the list of source build images
@@ -64,4 +68,62 @@ func GetSourceBuildImageMappings(arch string) []SourceBuildImageMapping {
 // GetResourceProxyImage returns the rbd-resource-proxy image name
 func GetResourceProxyImage() string {
 	return fmt.Sprintf("%s/rbd-resource-proxy:%s", SourceBuildImageRegistry, SourceBuildProxyTag)
+}
+
+// GetCNBPackages returns the CNB buildpack packages for download
+func GetCNBPackages(arch string) []Package {
+	downloadURL := fmt.Sprintf("https://pkg.rainbond.com/roi/cnb-packages-%s.tar.zst", arch)
+
+	return []Package{
+		{
+			Name:      fmt.Sprintf("cnb-packages-%s.tar.zst", arch),
+			Component: "sourcebuild",
+			Version:   "latest",
+			Arch:      arch,
+			URLs:      []string{downloadURL},
+			LocalPath: fmt.Sprintf("cnb-packages-%s.tar.zst", arch),
+			Size:      0,
+			Required:  false,
+		},
+	}
+}
+
+// GetCNBImagePackages returns the CNB image packages for download
+func GetCNBImagePackages(arch string) []Package {
+	downloadURL := fmt.Sprintf("https://pkg.rainbond.com/roi/cnb-images-%s.tar.zst", arch)
+
+	return []Package{
+		{
+			Name:      fmt.Sprintf("cnb-images-%s.tar.zst", arch),
+			Component: "sourcebuild",
+			Version:   "latest",
+			Arch:      arch,
+			URLs:      []string{downloadURL},
+			LocalPath: fmt.Sprintf("cnb-images-%s.tar.zst", arch),
+			Size:      0,
+			Required:  false,
+		},
+	}
+}
+
+// GetCNBImages returns the list of CNB images
+func GetCNBImages() []string {
+	return []string{
+		fmt.Sprintf("%s/ubuntu-noble-builder:%s", SourceBuildImageRegistry, CNBBuilderTag),
+		fmt.Sprintf("%s/ubuntu-noble-run:%s", SourceBuildImageRegistry, CNBRunTag),
+	}
+}
+
+// GetCNBImageMappings returns the CNB image mappings for tag and push to goodrain.me
+func GetCNBImageMappings() []SourceBuildImageMapping {
+	return []SourceBuildImageMapping{
+		{
+			SourceImage: fmt.Sprintf("%s/ubuntu-noble-builder:%s", SourceBuildImageRegistry, CNBBuilderTag),
+			TargetImage: fmt.Sprintf("goodrain.me/ubuntu-noble-builder:%s", CNBBuilderTag),
+		},
+		{
+			SourceImage: fmt.Sprintf("%s/ubuntu-noble-run:%s", SourceBuildImageRegistry, CNBRunTag),
+			TargetImage: fmt.Sprintf("goodrain.me/ubuntu-noble-run:%s", CNBRunTag),
+		},
+	}
 }

@@ -14,10 +14,8 @@ import (
 // NewSourceBuildCmd creates the 'roi addon sourcebuild' command
 func NewSourceBuildCmd() *cobra.Command {
 	var (
-		configPath   string
-		arch         string
-		skipDownload bool
-		packagePath  string
+		configPath string
+		arch       string
 	)
 
 	cmd := &cobra.Command{
@@ -26,43 +24,36 @@ func NewSourceBuildCmd() *cobra.Command {
 		Long: `Setup the offline source code build service for Rainbond.
 
 This command installs all components needed for source code building in offline environments:
-  - Downloads sourcebuild image package (if not exists)
   - Distributes images to chaos (builder) nodes
   - Loads images into containerd
   - Pushes images to goodrain.me registry
+  - Sets up CNB offline packages
   - Deploys rbd-resource-proxy service
   - Configures APISIX routes
 
 Prerequisites:
   - Rainbond cluster must be installed and running
   - Chaos nodes must be defined in cluster configuration
+  - Offline packages must be downloaded first (roi download)
 
 Examples:
   # Setup source build with auto-detected architecture
   roi addon sourcebuild
 
   # Setup source build for specific architecture
-  roi addon sourcebuild --arch arm64
-
-  # Skip download if package already exists
-  roi addon sourcebuild --skip-download
-
-  # Use custom package path
-  roi addon sourcebuild --package-path /path/to/rainbond-sourcebuild-amd64.tar.zst`,
+  roi addon sourcebuild --arch arm64`,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return runSourceBuild(configPath, arch, skipDownload, packagePath)
+			return runSourceBuild(configPath, arch)
 		},
 	}
 
 	cmd.Flags().StringVarP(&configPath, "config", "f", "./cluster.yaml", "Path to cluster configuration file")
 	cmd.Flags().StringVar(&arch, "arch", "", "Architecture (amd64 or arm64, default: auto-detect)")
-	cmd.Flags().BoolVar(&skipDownload, "skip-download", false, "Skip downloading package if not exists")
-	cmd.Flags().StringVar(&packagePath, "package-path", "", "Custom path to sourcebuild package")
 
 	return cmd
 }
 
-func runSourceBuild(configPath, arch string, skipDownload bool, packagePath string) error {
+func runSourceBuild(configPath, arch string) error {
 	// Auto-detect architecture if not specified
 	if arch == "" {
 		arch = detectArch()
@@ -83,8 +74,6 @@ func runSourceBuild(configPath, arch string, skipDownload bool, packagePath stri
 	config := &sourcebuild.Config{
 		Cluster:        cluster,
 		Arch:           arch,
-		SkipDownload:   skipDownload,
-		PackagePath:    packagePath,
 		KubeconfigPath: "/etc/rancher/rke2/rke2.yaml",
 	}
 

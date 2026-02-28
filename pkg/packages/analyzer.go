@@ -86,6 +86,12 @@ func (a *Analyzer) Analyze() (*PackageManifest, error) {
 	if !a.excludeSourceBuild {
 		sourcebuildPkgs := GetSourceBuildPackages(a.arch)
 		manifest.AddPackages(sourcebuildPkgs)
+
+		// CNB 包（离线 buildpack 依赖 + 镜像）
+		cnbPkgs := GetCNBPackages(a.arch)
+		manifest.AddPackages(cnbPkgs)
+		cnbImagePkgs := GetCNBImagePackages(a.arch)
+		manifest.AddPackages(cnbImagePkgs)
 	}
 
 	return manifest, nil
@@ -151,6 +157,11 @@ func (a *Analyzer) AnalyzeComponents(components []string) (*PackageManifest, err
 	if componentMap["sourcebuild"] {
 		sourcebuildPkgs := GetSourceBuildPackages(a.arch)
 		manifest.AddPackages(sourcebuildPkgs)
+
+		cnbPkgs := GetCNBPackages(a.arch)
+		manifest.AddPackages(cnbPkgs)
+		cnbImagePkgs := GetCNBImagePackages(a.arch)
+		manifest.AddPackages(cnbImagePkgs)
 	}
 
 	return manifest, nil

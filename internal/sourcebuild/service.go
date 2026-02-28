@@ -22,12 +22,6 @@ type Config struct {
 	// Architecture (amd64 or arm64)
 	Arch string
 
-	// Skip download if package already exists
-	SkipDownload bool
-
-	// Custom package path
-	PackagePath string
-
 	// Kubeconfig path
 	KubeconfigPath string
 }
@@ -62,7 +56,7 @@ func (s *Service) Setup() error {
 	fmt.Println()
 
 	// Step 1: Check cluster status
-	logger.Log.Info("[1/7] Checking cluster status...")
+	logger.Log.Info("[1/11] Checking cluster status...")
 	chaosNodes, err := s.checkCluster()
 	if err != nil {
 		return fmt.Errorf("cluster check failed: %w", err)
@@ -70,7 +64,7 @@ func (s *Service) Setup() error {
 	fmt.Println()
 
 	// Step 2: Download package (if needed)
-	logger.Log.Info("[2/7] Checking sourcebuild package...")
+	logger.Log.Info("[2/11] Checking sourcebuild package...")
 	packagePath, err := s.ensurePackage()
 	if err != nil {
 		return fmt.Errorf("failed to ensure package: %w", err)
@@ -78,28 +72,49 @@ func (s *Service) Setup() error {
 	fmt.Println()
 
 	// Step 3: Distribute package to chaos nodes
-	logger.Log.Info("[3/7] Distributing package to chaos nodes...")
+	logger.Log.Info("[3/11] Distributing package to chaos nodes...")
 	if err := s.distributePackage(packagePath, chaosNodes); err != nil {
 		return fmt.Errorf("failed to distribute package: %w", err)
 	}
 	fmt.Println()
 
 	// Step 4: Load images on chaos nodes
-	logger.Log.Info("[4/7] Loading images on chaos nodes...")
+	logger.Log.Info("[4/11] Loading images on chaos nodes...")
 	if err := s.loadImages(chaosNodes); err != nil {
 		return fmt.Errorf("failed to load images: %w", err)
 	}
 	fmt.Println()
 
 	// Step 5: Push images to goodrain.me
-	logger.Log.Info("[5/7] Pushing images to goodrain.me...")
+	logger.Log.Info("[5/11] Pushing images to goodrain.me...")
 	if err := s.pushImages(chaosNodes); err != nil {
 		return fmt.Errorf("failed to push images: %w", err)
 	}
 	fmt.Println()
 
-	// Step 6: Deploy rbd-resource-proxy
-	logger.Log.Info("[6/7] Deploying rbd-resource-proxy...")
+	// Step 6: Setup CNB offline packages
+	logger.Log.Info("[6/11] Setting up CNB offline packages...")
+	if err := s.setupCNB(chaosNodes); err != nil {
+		return fmt.Errorf("failed to setup CNB packages: %w", err)
+	}
+	fmt.Println()
+
+	// Step 7: Distribute CNB images to chaos nodes
+	logger.Log.Info("[7/11] Distributing CNB images to chaos nodes...")
+	if err := s.distributeCNBImages(chaosNodes); err != nil {
+		return fmt.Errorf("failed to distribute CNB images: %w", err)
+	}
+	fmt.Println()
+
+	// Step 8: Load CNB images on chaos nodes
+	logger.Log.Info("[8/11] Loading CNB images on chaos nodes...")
+	if err := s.loadCNBImages(chaosNodes); err != nil {
+		return fmt.Errorf("failed to load CNB images: %w", err)
+	}
+	fmt.Println()
+
+	// Step 9: Deploy rbd-resource-proxy
+	logger.Log.Info("[9/11] Deploying rbd-resource-proxy...")
 	// Get chaos node names for node affinity
 	chaosNodeNames := make([]string, len(chaosNodes))
 	for i, node := range chaosNodes {
@@ -110,11 +125,16 @@ func (s *Service) Setup() error {
 	}
 	fmt.Println()
 
-	// Step 7: Configure APISIX routes
-	logger.Log.Info("[7/7] Configuring APISIX routes...")
+	// Step 10: Configure APISIX routes
+	logger.Log.Info("[10/11] Configuring APISIX routes...")
 	if err := s.deployer.ConfigureAPISIX(); err != nil {
 		return fmt.Errorf("failed to configure APISIX: %w", err)
 	}
+	fmt.Println()
+
+	// Step 11: Verify CNB setup
+	logger.Log.Info("[11/11] Verifying CNB setup...")
+	s.verifyCNB(chaosNodes)
 	fmt.Println()
 
 	// Success summary
@@ -171,12 +191,8 @@ func (s *Service) getChaosNodes() []*v1alpha1.HostConfig {
 
 // ensurePackage ensures the sourcebuild package is available
 func (s *Service) ensurePackage() (string, error) {
-	// Determine package path
-	packagePath := s.config.PackagePath
-	if packagePath == "" {
-		packagePath = filepath.Join("./offline-packages",
-			fmt.Sprintf("rainbond-images-sourcebuild-%s.tar.zst", s.config.Arch))
-	}
+	packagePath := filepath.Join("./offline-packages",
+		fmt.Sprintf("rainbond-images-sourcebuild-%s.tar.zst", s.config.Arch))
 
 	// Check if package exists
 	pkg := packages.Package{
@@ -189,40 +205,7 @@ func (s *Service) ensurePackage() (string, error) {
 		return packagePath, nil
 	}
 
-	// Download if not skipping
-	if s.config.SkipDownload {
-		return "", fmt.Errorf("package not found at %s and --skip-download is set", packagePath)
-	}
-
-	logger.Log.Info("  Downloading sourcebuild package...")
-	if err := s.downloadPackage(packagePath); err != nil {
-		return "", err
-	}
-
-	logger.Log.Infof("  ✓ Package downloaded: %s", packagePath)
-	return packagePath, nil
-}
-
-// downloadPackage downloads the sourcebuild package
-func (s *Service) downloadPackage(outputPath string) error {
-	// Get package definition
-	pkgs := packages.GetSourceBuildPackages(s.config.Arch)
-	if len(pkgs) == 0 {
-		return fmt.Errorf("no sourcebuild package defined for arch %s", s.config.Arch)
-	}
-
-	// Create downloader
-	outputDir := filepath.Dir(outputPath)
-	downloader := packages.NewDownloader(outputDir)
-
-	// Download
-	for i := range pkgs {
-		if err := downloader.DownloadPackage(&pkgs[i]); err != nil {
-			return fmt.Errorf("download failed: %w", err)
-		}
-	}
-
-	return nil
+	return "", fmt.Errorf("package not found: %s, please run 'roi download' first", packagePath)
 }
 
 // distributePackage distributes the package to chaos nodes with progress display
@@ -660,6 +643,306 @@ func (s *Service) pushImages(chaosNodes []*v1alpha1.HostConfig) error {
 	logger.Log.Infof("  ✓ Images tagged on all %d chaos nodes", len(chaosNodes))
 
 	return nil
+}
+
+// distributeCNBImages downloads and distributes CNB image package to chaos nodes
+func (s *Service) distributeCNBImages(chaosNodes []*v1alpha1.HostConfig) error {
+	const cnbImagesRemotePath = "/tmp/cnb-images.tar.zst"
+
+	// Ensure CNB images package is available locally
+	cnbImagesPath, err := s.ensureCNBImagePackage()
+	if err != nil {
+		return fmt.Errorf("failed to ensure CNB images package: %w", err)
+	}
+
+	fileInfo, err := os.Stat(cnbImagesPath)
+	if err != nil {
+		return fmt.Errorf("failed to stat CNB images package: %w", err)
+	}
+	localFileSize := fileInfo.Size()
+
+	for _, node := range chaosNodes {
+		conn, err := s.sshManager.Connect(node)
+		if err != nil {
+			return fmt.Errorf("failed to connect to %s: %w", node.Name, err)
+		}
+
+		// Check if file already exists on remote with same size
+		sizeCmd := fmt.Sprintf("stat -c %%s %s 2>/dev/null || echo 0", cnbImagesRemotePath)
+		sizeOut, _, _ := conn.RunCommand(sizeCmd)
+		remoteFileSize := strings.TrimSpace(sizeOut)
+
+		if remoteFileSize == fmt.Sprintf("%d", localFileSize) {
+			logger.Log.Infof("  ✓ %s: CNB images package already exists (skipped)", node.Name)
+			continue
+		}
+
+		logger.Log.Infof("  Transferring CNB images to %s (%s)...", node.Name, humanizeBytes(localFileSize))
+		if err := s.uploadWithProgress(node, cnbImagesPath, cnbImagesRemotePath, localFileSize); err != nil {
+			return fmt.Errorf("failed to upload CNB images to %s: %w", node.Name, err)
+		}
+
+		logger.Log.Infof("  ✓ %s: transferred", node.Name)
+	}
+
+	return nil
+}
+
+// ensureCNBImagePackage ensures the CNB images package is available locally
+func (s *Service) ensureCNBImagePackage() (string, error) {
+	packagePath := filepath.Join("./offline-packages",
+		fmt.Sprintf("cnb-images-%s.tar.zst", s.config.Arch))
+
+	pkg := packages.Package{
+		Name:      fmt.Sprintf("cnb-images-%s.tar.zst", s.config.Arch),
+		LocalPath: packagePath,
+	}
+
+	if pkg.Exists() {
+		logger.Log.Infof("  ✓ CNB images package found: %s", packagePath)
+		return packagePath, nil
+	}
+
+	return "", fmt.Errorf("CNB images package not found: %s, please run 'roi download' first", packagePath)
+}
+
+// loadCNBImages loads CNB images into containerd on chaos nodes and pushes to goodrain.me
+func (s *Service) loadCNBImages(chaosNodes []*v1alpha1.HostConfig) error {
+	const (
+		cnbImagesRemotePath = "/tmp/cnb-images.tar.zst"
+		ctrBin              = "/var/lib/rancher/rke2/bin/ctr"
+		containerdSock      = "/run/k3s/containerd/containerd.sock"
+		registryUser        = "admin"
+		registryPass        = "admin1234"
+	)
+
+	expectedImages := packages.GetCNBImages()
+
+	// Load images on all chaos nodes
+	for _, node := range chaosNodes {
+		conn, err := s.sshManager.Connect(node)
+		if err != nil {
+			return fmt.Errorf("failed to connect to %s: %w", node.Name, err)
+		}
+
+		// Check if all CNB images already exist
+		allExist := true
+		for _, img := range expectedImages {
+			checkCmd := fmt.Sprintf("%s -a %s -n k8s.io images ls -q name==%s 2>/dev/null | head -1",
+				ctrBin, containerdSock, img)
+			digest, _, _ := conn.RunCommand(checkCmd)
+			if strings.TrimSpace(digest) == "" {
+				allExist = false
+				break
+			}
+		}
+
+		if allExist {
+			logger.Log.Infof("  ✓ %s: CNB images already exist (skipped)", node.Name)
+		} else {
+			spinnerMsg := fmt.Sprintf("  Importing CNB images on %s...", node.Name)
+			spinner := logger.NewSpinner(spinnerMsg)
+			spinner.Start()
+
+			importCmd := fmt.Sprintf("zstd -d -c %s | %s -a %s -n k8s.io images import - 2>&1",
+				cnbImagesRemotePath, ctrBin, containerdSock)
+			stdout, stderr, err := conn.RunCommand(importCmd)
+			spinner.Stop()
+
+			if err != nil {
+				logger.Log.Errorf("  ✗ %s: failed to import CNB images", node.Name)
+				if stderr != "" {
+					logger.Log.Errorf("    Error: %s", stderr)
+				}
+				if stdout != "" {
+					logger.Log.Errorf("    Output: %s", stdout)
+				}
+				return fmt.Errorf("failed to import CNB images on %s: %w", node.Name, err)
+			}
+			logger.Log.Infof("  ✓ %s: CNB images imported", node.Name)
+		}
+
+		// Cleanup temp file
+		cleanCmd := fmt.Sprintf("rm -f %s", cnbImagesRemotePath)
+		conn.RunCommand(cleanCmd)
+	}
+
+	// Push CNB images to goodrain.me from first node
+	firstNode := chaosNodes[0]
+	firstConn, err := s.sshManager.Connect(firstNode)
+	if err != nil {
+		return fmt.Errorf("failed to connect to %s: %w", firstNode.Name, err)
+	}
+
+	mappings := packages.GetCNBImageMappings()
+	for i, mapping := range mappings {
+		progress := fmt.Sprintf("[%d/%d]", i+1, len(mappings))
+
+		// Check if target image already in registry
+		registryCheckCmd := fmt.Sprintf(
+			"curl -s -o /dev/null -w '%%{http_code}' --user %s:%s http://goodrain.me/v2/%s/manifests/%s 2>/dev/null",
+			registryUser, registryPass,
+			extractImageName(mapping.TargetImage),
+			extractImageTag(mapping.TargetImage))
+		httpCode, _, _ := firstConn.RunCommand(registryCheckCmd)
+		httpCode = strings.TrimSpace(httpCode)
+
+		if httpCode == "200" {
+			logger.Log.Infof("  %s ✓ %s already in registry", progress, mapping.TargetImage)
+			continue
+		}
+
+		// Tag
+		rmCmd := fmt.Sprintf("%s -a %s -n k8s.io images rm %s 2>/dev/null",
+			ctrBin, containerdSock, mapping.TargetImage)
+		firstConn.RunCommand(rmCmd)
+
+		tagCmd := fmt.Sprintf("%s -a %s -n k8s.io images tag %s %s",
+			ctrBin, containerdSock, mapping.SourceImage, mapping.TargetImage)
+		if _, stderr, err := firstConn.RunCommand(tagCmd); err != nil {
+			return fmt.Errorf("failed to tag CNB image %s: %s, %w", mapping.SourceImage, stderr, err)
+		}
+
+		// Push
+		spinnerMsg := fmt.Sprintf("  %s Pushing %s...", progress, mapping.TargetImage)
+		spinner := logger.NewSpinner(spinnerMsg)
+		spinner.Start()
+
+		pushCmd := fmt.Sprintf("%s -a %s -n k8s.io images push --plain-http --user %s:%s %s 2>&1",
+			ctrBin, containerdSock, registryUser, registryPass, mapping.TargetImage)
+		stdout, stderr, err := firstConn.RunCommand(pushCmd)
+		spinner.Stop()
+
+		if err != nil {
+			logger.Log.Errorf("  %s ✗ %s failed to push", progress, mapping.TargetImage)
+			if stderr != "" {
+				logger.Log.Errorf("    Error: %s", stderr)
+			}
+			if stdout != "" {
+				logger.Log.Errorf("    Output: %s", stdout)
+			}
+			return fmt.Errorf("failed to push CNB image %s: %w", mapping.TargetImage, err)
+		}
+
+		logger.Log.Infof("  %s ✓ %s pushed", progress, mapping.TargetImage)
+	}
+
+	return nil
+}
+
+// setupCNB downloads, distributes, and extracts CNB packages on chaos nodes
+func (s *Service) setupCNB(chaosNodes []*v1alpha1.HostConfig) error {
+	const (
+		cnbDir          = "/opt/rainbond/grdata/cnb"
+		cnbRemotePath   = "/tmp/cnb-packages.tar.zst"
+		bpMirrorContent = "file://../../../../grdata/cnb"
+	)
+
+	// Step 1: Ensure CNB package is available locally
+	cnbPackagePath, err := s.ensureCNBPackage()
+	if err != nil {
+		return fmt.Errorf("failed to ensure CNB package: %w", err)
+	}
+
+	// Get local file size
+	fileInfo, err := os.Stat(cnbPackagePath)
+	if err != nil {
+		return fmt.Errorf("failed to stat CNB package: %w", err)
+	}
+	localFileSize := fileInfo.Size()
+
+	for _, node := range chaosNodes {
+		conn, err := s.sshManager.Connect(node)
+		if err != nil {
+			return fmt.Errorf("failed to connect to %s: %w", node.Name, err)
+		}
+
+		// Check if CNB is already set up (BP_DEPENDENCY_MIRROR exists with correct content)
+		checkCmd := fmt.Sprintf("cat %s/BP_DEPENDENCY_MIRROR 2>/dev/null", cnbDir)
+		existing, _, _ := conn.RunCommand(checkCmd)
+		if strings.TrimSpace(existing) == bpMirrorContent {
+			// Also verify dist directory exists
+			distCheck := fmt.Sprintf("ls %s/dist/ >/dev/null 2>&1 && echo ok", cnbDir)
+			distOut, _, _ := conn.RunCommand(distCheck)
+			if strings.TrimSpace(distOut) == "ok" {
+				logger.Log.Infof("  ✓ %s: CNB already configured (skipped)", node.Name)
+				continue
+			}
+		}
+
+		// Step 2: Transfer CNB package to node
+		sizeCmd := fmt.Sprintf("stat -c %%s %s 2>/dev/null || echo 0", cnbRemotePath)
+		sizeOut, _, _ := conn.RunCommand(sizeCmd)
+		remoteFileSize := strings.TrimSpace(sizeOut)
+
+		if remoteFileSize != fmt.Sprintf("%d", localFileSize) {
+			logger.Log.Infof("  Transferring CNB package to %s (%s)...", node.Name, humanizeBytes(localFileSize))
+			if err := s.uploadWithProgress(node, cnbPackagePath, cnbRemotePath, localFileSize); err != nil {
+				return fmt.Errorf("failed to upload CNB package to %s: %w", node.Name, err)
+			}
+		}
+
+		// Step 3: Extract CNB package
+		logger.Log.Infof("  Extracting CNB package on %s...", node.Name)
+		extractCmd := fmt.Sprintf("mkdir -p %s && tar --zstd -xf %s -C %s", cnbDir, cnbRemotePath, cnbDir)
+		if _, stderr, err := conn.RunCommand(extractCmd); err != nil {
+			return fmt.Errorf("failed to extract CNB package on %s: %s, %w", node.Name, stderr, err)
+		}
+
+		// Step 4: Write BP_DEPENDENCY_MIRROR
+		mirrorCmd := fmt.Sprintf("echo -n '%s' > %s/BP_DEPENDENCY_MIRROR", bpMirrorContent, cnbDir)
+		if _, stderr, err := conn.RunCommand(mirrorCmd); err != nil {
+			return fmt.Errorf("failed to write BP_DEPENDENCY_MIRROR on %s: %s, %w", node.Name, stderr, err)
+		}
+
+		// Cleanup remote temp file
+		cleanCmd := fmt.Sprintf("rm -f %s", cnbRemotePath)
+		conn.RunCommand(cleanCmd)
+
+		logger.Log.Infof("  ✓ %s: CNB configured", node.Name)
+	}
+
+	return nil
+}
+
+// ensureCNBPackage ensures the CNB package is available locally
+func (s *Service) ensureCNBPackage() (string, error) {
+	packagePath := filepath.Join("./offline-packages",
+		fmt.Sprintf("cnb-packages-%s.tar.zst", s.config.Arch))
+
+	pkg := packages.Package{
+		Name:      fmt.Sprintf("cnb-packages-%s.tar.zst", s.config.Arch),
+		LocalPath: packagePath,
+	}
+
+	if pkg.Exists() {
+		logger.Log.Infof("  ✓ CNB package found: %s", packagePath)
+		return packagePath, nil
+	}
+
+	return "", fmt.Errorf("CNB package not found: %s, please run 'roi download' first", packagePath)
+}
+
+// verifyCNB verifies CNB setup on chaos nodes
+func (s *Service) verifyCNB(chaosNodes []*v1alpha1.HostConfig) {
+	for _, node := range chaosNodes {
+		conn, err := s.sshManager.Connect(node)
+		if err != nil {
+			logger.Log.Warnf("  %s: failed to connect for verification", node.Name)
+			continue
+		}
+
+		// Check BP_DEPENDENCY_MIRROR
+		checkCmd := "cat /opt/rainbond/grdata/cnb/BP_DEPENDENCY_MIRROR 2>/dev/null"
+		content, _, _ := conn.RunCommand(checkCmd)
+		content = strings.TrimSpace(content)
+
+		if content == "file://../../../../grdata/cnb" {
+			logger.Log.Infof("  ✓ %s: CNB verified", node.Name)
+		} else {
+			logger.Log.Warnf("  %s: BP_DEPENDENCY_MIRROR not set correctly", node.Name)
+		}
+	}
 }
 
 // Close closes all connections
