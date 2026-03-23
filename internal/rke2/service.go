@@ -323,6 +323,7 @@ func (s *Service) InstallCluster(sshManager scope.SSHManager) error {
 		return fmt.Errorf("no server node found")
 	}
 
+	logger.Log.Info("Step 1/4  Install first server")
 	logger.Log.Infof("Installing on first server: %s", firstServer.Name)
 	firstServerConn, err := sshManager.Connect(firstServer)
 	if err != nil {
@@ -351,6 +352,7 @@ func (s *Service) InstallCluster(sshManager scope.SSHManager) error {
 	}
 	serverURL := fmt.Sprintf("https://%s:9345", serverAddr)
 
+	logger.Log.Info("Step 2/4  Install additional servers")
 	for _, server := range allServers {
 		if server.Name == firstServer.Name {
 			continue // Skip first server
@@ -376,6 +378,7 @@ func (s *Service) InstallCluster(sshManager scope.SSHManager) error {
 		serverMap[server.Name] = true
 	}
 
+	logger.Log.Info("Step 3/4  Install workers")
 	for _, worker := range workers {
 		// Skip if this node is already a server node
 		if serverMap[worker.Name] {
@@ -395,6 +398,7 @@ func (s *Service) InstallCluster(sshManager scope.SSHManager) error {
 	}
 
 	// 6. Wait for cluster to be ready
+	logger.Log.Info("Step 4/4  Wait cluster ready")
 	if err := s.WaitForReady(firstServerConn, firstServer.Name); err != nil {
 		return err
 	}

@@ -89,6 +89,9 @@ func AddSingleNode(clusterScope *scope.ClusterScope, nodeName string, skipConfir
 	logger.Log.Info("")
 	logger.Log.Info("=== Installing RKE2 ===")
 	if err := installRKE2OnNode(clusterScope, nodeHost, clusterStatus); err != nil {
+		logger.Log.Info(renderAddNodeSummary("Add node summary", []NodeSummary{
+			{Name: nodeName, Status: "failed", Stage: "install rke2"},
+		}))
 		return fmt.Errorf("failed to install RKE2: %w", err)
 	}
 
@@ -96,6 +99,9 @@ func AddSingleNode(clusterScope *scope.ClusterScope, nodeName string, skipConfir
 	logger.Log.Info("")
 	logger.Log.Info("=== Waiting for Node to be Ready ===")
 	if err := waitForNodesReady(clusterScope, []*v1alpha1.HostConfig{nodeHost}, clusterStatus); err != nil {
+		logger.Log.Info(renderAddNodeSummary("Add node summary", []NodeSummary{
+			{Name: nodeName, Status: "failed", Stage: "wait node ready"},
+		}))
 		return fmt.Errorf("node failed to become ready: %w", err)
 	}
 
@@ -106,6 +112,9 @@ func AddSingleNode(clusterScope *scope.ClusterScope, nodeName string, skipConfir
 		logger.Log.Warnf("Failed to configure node: %v", err)
 	}
 
+	logger.Log.Info(renderAddNodeSummary("Add node summary", []NodeSummary{
+		{Name: nodeName, Status: "success"},
+	}))
 	logger.Log.Success("✓ Successfully added node '%s' to cluster", nodeName)
 
 	return nil

@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/rainbond/rainbond-offline-installer/internal/rke2/diagnostics"
 	"github.com/rainbond/rainbond-offline-installer/pkg/logger"
 )
 
@@ -105,29 +106,45 @@ func GetVersion(conn Connection) (string, error) {
 
 // WaitForNodes waits for a specific number of nodes to be ready
 func WaitForNodes(conn Connection, expectedCount int, timeout int) error {
+	ctx := diagnostics.Context{
+		Operation: diagnostics.OperationUp,
+		Role:      diagnostics.RoleServer,
+		Host:      conn.GetHost(),
+		StepTitle: "Wait cluster ready",
+	}
+	return waitForNodesWithReporter(conn, expectedCount, ctx, time.Duration(timeout)*time.Second, 10*time.Second, func(msg string) {
+		fmt.Println(msg)
+	})
+}
+
+func waitForNodesWithReporter(conn Connection, expectedCount int, ctx diagnostics.Context, timeout, interval time.Duration, report func(string)) error {
+	if report == nil {
+		report = func(string) {}
+	}
+
 	logger.Log.Infof("[%s] Waiting for %d nodes to be ready...", conn.GetHost(), expectedCount)
+	start := time.Now()
+	deadline := start.Add(timeout)
 
-	interval := 10
-	attempts := timeout / interval
+	for time.Now().Before(deadline) {
+		snap, _ := diagnostics.CollectServerSnapshot(conn, ctx)
+		snap.ExpectedNodes = expectedCount
+		report(diagnostics.RenderProgress(ctx, diagnostics.StageWaitClusterReady, snap, time.Since(start)))
 
-	for i := 0; i < attempts; i++ {
-		nodesCount, nodesReady, err := getNodesInfo(conn)
-		if err == nil && nodesCount >= expectedCount && nodesReady >= expectedCount {
+		if snap.RegisteredCount >= expectedCount && snap.ReadyCount >= expectedCount {
 			logger.Log.Infof("[%s] All %d nodes are ready", conn.GetHost(), expectedCount)
 			return nil
 		}
 
-		if err == nil {
-			logger.Log.Debugf("[%s] Nodes: %d/%d ready (%d/%d)", conn.GetHost(), nodesReady, expectedCount, nodesCount, expectedCount)
-		} else {
-			logger.Log.Debugf("[%s] Failed to get nodes info: %v", conn.GetHost(), err)
-		}
-
-		logger.Log.Debugf("[%s] Waiting for nodes... attempt %d/%d", conn.GetHost(), i+1, attempts)
-		time.Sleep(time.Duration(interval) * time.Second)
+		time.Sleep(interval)
 	}
 
-	return fmt.Errorf("timeout waiting for nodes to be ready")
+	snap, _ := diagnostics.CollectServerSnapshot(conn, ctx)
+	snap.ExpectedNodes = expectedCount
+	diag := diagnostics.ClassifyFailure(diagnostics.StageWaitClusterReady, ctx, snap)
+	diag.DetailCommands = diagnostics.BuildDetailCommands(ctx, RKE2ServerService)
+	report(diagnostics.RenderFailureSummary(ctx, diag))
+	return diagnostics.Wrap(fmt.Errorf("timeout waiting for nodes to be ready"), diagnostics.StageWaitClusterReady, ctx, diag)
 }
 
 // PrintStatus prints cluster status in a readable format

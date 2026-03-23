@@ -80,8 +80,10 @@ func convertDatabaseConfig(cluster *v1alpha1.Cluster) DatabaseConfig {
 func convertStorageConfig(cluster *v1alpha1.Cluster) StorageConfig {
 	storageConfig := StorageConfig{}
 
-	if cluster.Storage.NFS.Enabled {
-		storageConfig.StorageClass = "nfs-storage" // Fixed NFS StorageClass name
+	if cluster.Storage.ExistingStorageClass.Enabled {
+		storageConfig.StorageClass = cluster.DefaultStorageClassName()
+	} else if cluster.Storage.NFS.Enabled {
+		storageConfig.StorageClass = cluster.DefaultStorageClassName()
 
 		storageConfig.NFS = NFSConfig{
 			Enabled: true,
@@ -167,11 +169,11 @@ func GenerateHelmValuesFromChart(chartObj *chart.Chart, config *InstallConfig, c
 		},
 	}
 
-	// 如果启用 NFS，添加 StorageClass 环境变量
-	if cluster.Storage.NFS.Enabled {
+	// 如果启用了共享存储，添加 StorageClass 环境变量
+	if cluster.HasSharedStorageClass() {
 		envVars = append(envVars, map[string]interface{}{
 			"name":  "STORAGE_CLASS_NAME",
-			"value": "nfs-storage", // NFS StorageClass 名称
+			"value": cluster.DefaultStorageClassName(),
 		})
 	}
 
@@ -224,6 +226,16 @@ func copyMap(src map[string]interface{}) map[string]interface{} {
 // generateClusterConfig 生成Cluster配置
 func generateClusterConfig(cluster *v1alpha1.Cluster) map[string]interface{} {
 	config := make(map[string]interface{})
+
+	if cluster.Registry.External.Enabled {
+		config["imageHub"] = map[string]interface{}{
+			"enable":    true,
+			"domain":    cluster.Registry.External.Domain,
+			"namespace": cluster.Registry.External.Namespace,
+			"username":  cluster.Registry.External.Username,
+			"password":  cluster.Registry.External.Password,
+		}
+	}
 
 	// 获取网关节点（优先使用配置的Gateway节点，否则使用Master节点）
 	gatewayHosts := cluster.GetGatewayHosts()

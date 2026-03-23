@@ -2,14 +2,14 @@ package v1alpha1
 
 // Cluster represents the complete cluster configuration
 type Cluster struct {
-	Hosts       []HostConfig       `yaml:"hosts"`
-	RoleGroups  RoleGroups         `yaml:"roleGroups"`
-	InstallMode InstallModeConfig  `yaml:"installMode,omitempty"` // Installation mode (online/offline/auto)
-	Kubernetes  KubernetesConfig   `yaml:"kubernetes,omitempty"`  // Kubernetes config (optional, uses defaults if not specified)
-	Storage     StorageConfig      `yaml:"storage,omitempty"`
-	Registry    RegistryConfig     `yaml:"registry,omitempty"`
-	Database    DatabaseConfig     `yaml:"database,omitempty"`
-	Rainbond    RainbondConfig     `yaml:"rainbond"`
+	Hosts       []HostConfig      `yaml:"hosts"`
+	RoleGroups  RoleGroups        `yaml:"roleGroups"`
+	InstallMode InstallModeConfig `yaml:"installMode,omitempty"` // Installation mode (online/offline/auto)
+	Kubernetes  KubernetesConfig  `yaml:"kubernetes,omitempty"`  // Kubernetes config (optional, uses defaults if not specified)
+	Storage     StorageConfig     `yaml:"storage,omitempty"`
+	Registry    RegistryConfig    `yaml:"registry,omitempty"`
+	Database    DatabaseConfig    `yaml:"database,omitempty"`
+	Rainbond    RainbondConfig    `yaml:"rainbond"`
 }
 
 // HostConfig defines host information
@@ -36,8 +36,8 @@ type RoleGroups struct {
 
 // InstallModeConfig defines installation mode configuration
 type InstallModeConfig struct {
-	OfflinePkgDir string           `yaml:"offlinePkgDir,omitempty"` // Offline package directory (default: ./)
-	Mirrors      MirrorsConfig     `yaml:"mirrors,omitempty"`      // Mirror repositories for online mode
+	OfflinePkgDir string        `yaml:"offlinePkgDir,omitempty"` // Offline package directory (default: ./)
+	Mirrors       MirrorsConfig `yaml:"mirrors,omitempty"`       // Mirror repositories for online mode
 }
 
 // MirrorsConfig defines mirror repositories for different components
@@ -50,15 +50,16 @@ type MirrorsConfig struct {
 
 // KubernetesConfig defines Kubernetes cluster configuration
 type KubernetesConfig struct {
-	Version string `yaml:"version"`               // Kubernetes version (required)
-	Mirror  string `yaml:"mirror,omitempty"`      // Mirror region: cn, official (default: cn)
+	Version string `yaml:"version"`          // Kubernetes version (required)
+	Mirror  string `yaml:"mirror,omitempty"` // Mirror region: cn, official (default: cn)
 }
 
 // StorageConfig defines storage configurations
 type StorageConfig struct {
-	Offline StorageOfflineConfig `yaml:"offline,omitempty"` // Offline repository configuration (shared by LVM and NFS)
-	LVM     LVMConfig            `yaml:"lvm,omitempty"`
-	NFS     NFSConfig            `yaml:"nfs,omitempty"`
+	Offline              StorageOfflineConfig       `yaml:"offline,omitempty"` // Offline repository configuration (shared by LVM and NFS)
+	LVM                  LVMConfig                  `yaml:"lvm,omitempty"`
+	NFS                  NFSConfig                  `yaml:"nfs,omitempty"`
+	ExistingStorageClass ExistingStorageClassConfig `yaml:"existingStorageClass,omitempty"`
 }
 
 // StorageOfflineConfig defines offline repository configuration
@@ -94,8 +95,8 @@ type LVMConfig struct {
 // NFSConfig defines NFS storage configuration
 type NFSConfig struct {
 	Enabled      bool        `yaml:"enabled"`
-	Server       string      `yaml:"server,omitempty"`       // External NFS server IP (leave empty to use internal nfs-server node from roleGroups)
-	SharePath    string      `yaml:"sharePath"`              // NFS share path (e.g., /share/kubernetes)
+	Server       string      `yaml:"server,omitempty"` // External NFS server IP (leave empty to use internal nfs-server node from roleGroups)
+	SharePath    string      `yaml:"sharePath"`        // NFS share path (e.g., /share/kubernetes)
 	StorageClass NFSSCConfig `yaml:"storageClass,omitempty"`
 }
 
@@ -109,12 +110,19 @@ type NFSSCConfig struct {
 	Enabled bool `yaml:"enabled"` // Enable StorageClass creation (default: true)
 }
 
+// ExistingStorageClassConfig defines an existing cluster StorageClass to reuse.
+type ExistingStorageClassConfig struct {
+	Enabled bool   `yaml:"enabled"`
+	Name    string `yaml:"name,omitempty"`
+}
+
 // RegistryConfig defines image registry configuration
 type RegistryConfig struct {
-	Harbor             HarborConfig `yaml:"harbor,omitempty"`
-	PrivateRegistry    string       `yaml:"privateRegistry,omitempty"`    // External private registry
-	InsecureRegistries []string     `yaml:"insecureRegistries,omitempty"` // Insecure registries
-	Auths              map[string]RegistryAuth `yaml:"auths,omitempty"` // Registry authentication
+	Harbor             HarborConfig            `yaml:"harbor,omitempty"`
+	External           ExternalRegistryConfig  `yaml:"external,omitempty"`
+	PrivateRegistry    string                  `yaml:"privateRegistry,omitempty"`    // External private registry
+	InsecureRegistries []string                `yaml:"insecureRegistries,omitempty"` // Insecure registries
+	Auths              map[string]RegistryAuth `yaml:"auths,omitempty"`              // Registry authentication
 }
 
 // RegistryAuth defines registry authentication
@@ -144,15 +152,24 @@ type HarborHelmConfig struct {
 	Values  map[string]interface{} `yaml:"values,omitempty"`  // Helm values (deprecated)
 }
 
+// ExternalRegistryConfig defines an external image registry for Rainbond imageHub.
+type ExternalRegistryConfig struct {
+	Enabled   bool   `yaml:"enabled"`
+	Domain    string `yaml:"domain,omitempty"`
+	Namespace string `yaml:"namespace,omitempty"`
+	Username  string `yaml:"username,omitempty"`
+	Password  string `yaml:"password,omitempty"`
+}
+
 // DatabaseConfig defines database configuration
 type DatabaseConfig struct {
-	MySQL  MySQLConfig        `yaml:"mysql,omitempty"`
+	MySQL  MySQLConfig          `yaml:"mysql,omitempty"`
 	Custom CustomDatabaseConfig `yaml:"custom,omitempty"` // Custom external database configuration
 }
 
 // CustomDatabaseConfig defines custom external database configuration
 type CustomDatabaseConfig struct {
-	Enabled bool             `yaml:"enabled"`           // Enable custom external database
+	Enabled bool               `yaml:"enabled"`           // Enable custom external database
 	Console DBConnectionConfig `yaml:"console,omitempty"` // Console database (UI)
 	Region  DBConnectionConfig `yaml:"region,omitempty"`  // Region database
 }
@@ -168,11 +185,11 @@ type DBConnectionConfig struct {
 
 // MySQLConfig defines MySQL cluster configuration
 type MySQLConfig struct {
-	Enabled             bool                `yaml:"enabled"`
-	MasterPassword      string              `yaml:"masterPassword,omitempty"`      // MySQL root password
-	ReplicationPassword string              `yaml:"replicationPassword,omitempty"` // Replication password
-	ReplicaCount        int                 `yaml:"replicaCount,omitempty"`        // Number of secondary replicas (default: 1)
-	Persistence         MySQLPersistence    `yaml:"persistence,omitempty"`
+	Enabled             bool             `yaml:"enabled"`
+	MasterPassword      string           `yaml:"masterPassword,omitempty"`      // MySQL root password
+	ReplicationPassword string           `yaml:"replicationPassword,omitempty"` // Replication password
+	ReplicaCount        int              `yaml:"replicaCount,omitempty"`        // Number of secondary replicas (default: 1)
+	Persistence         MySQLPersistence `yaml:"persistence,omitempty"`
 }
 
 // MySQLPersistence defines MySQL persistence configuration

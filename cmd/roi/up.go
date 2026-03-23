@@ -440,7 +440,8 @@ func displayInstallationPlan(cluster *v1alpha1.Cluster, mode install.InstallMode
 	// Show warnings
 	if upSkipProdCheck && mode == install.ModeProduction {
 		fmt.Println("⚠️  WARNING: Production checks will be skipped!")
-		fmt.Println("   This is NOT recommended for production deployments.\n")
+		fmt.Println("   This is NOT recommended for production deployments.")
+		fmt.Println()
 	}
 }
 

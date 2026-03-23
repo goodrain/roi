@@ -222,6 +222,14 @@ func (c *Cluster) validateKubernetes() error {
 func (c *Cluster) validateStorage() error {
 	var errs []string
 
+	if c.Storage.NFS.Enabled && c.Storage.ExistingStorageClass.Enabled {
+		errs = append(errs, "spec.storage.nfs.enabled and spec.storage.existingStorageClass.enabled cannot both be enabled")
+	}
+
+	if c.Storage.ExistingStorageClass.Enabled && c.Storage.ExistingStorageClass.Name == "" {
+		errs = append(errs, "spec.storage.existingStorageClass.name is required when existingStorageClass is enabled")
+	}
+
 	// Validate LVM config (simplified auto-config)
 	if c.Storage.LVM.Enabled {
 		// nodeDevices is required when LVM is enabled
@@ -294,6 +302,25 @@ func (c *Cluster) validateStorage() error {
 
 func (c *Cluster) validateRegistry() error {
 	var errs []string
+
+	if c.Registry.Harbor.Enabled && c.Registry.External.Enabled {
+		errs = append(errs, "spec.registry.harbor.enabled and spec.registry.external.enabled cannot both be enabled")
+	}
+
+	if c.Registry.External.Enabled {
+		if c.Registry.External.Domain == "" {
+			errs = append(errs, "spec.registry.external.domain is required when external registry is enabled")
+		}
+		if c.Registry.External.Namespace == "" {
+			errs = append(errs, "spec.registry.external.namespace is required when external registry is enabled")
+		}
+		if c.Registry.External.Username == "" {
+			errs = append(errs, "spec.registry.external.username is required when external registry is enabled")
+		}
+		if c.Registry.External.Password == "" {
+			errs = append(errs, "spec.registry.external.password is required when external registry is enabled")
+		}
+	}
 
 	// Validate Harbor config
 	if c.Registry.Harbor.Enabled {

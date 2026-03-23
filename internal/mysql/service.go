@@ -211,12 +211,7 @@ func ConvertClusterToMySQLConfig(cluster *v1alpha1.Cluster) *MySQLConfig {
 		// 默认启用持久化
 		config.Persistence.Enabled = true
 
-		// 根据NFS配置自动选择StorageClass
-		if cluster.Storage.NFS.Enabled {
-			config.Persistence.StorageClass = "nfs-storage"
-		} else {
-			config.Persistence.StorageClass = "local-path"
-		}
+		config.Persistence.StorageClass = cluster.DefaultStorageClassName()
 
 		// 默认存储大小
 		config.Persistence.Size = "5Gi"

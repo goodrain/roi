@@ -103,25 +103,37 @@ func AddAllNodes(clusterScope *scope.ClusterScope, skipConfirm bool) error {
 		return fmt.Errorf("failed to prepare RKE2 artifacts: %w", err)
 	}
 
-	// Step 6: Install RKE2 on new nodes (concurrent for workers, sequential for masters)
-	if len(diff.NewNodes) > 1 {
-		// Use concurrent installation (masters will be installed sequentially inside)
-		if err := InstallRKE2Concurrently(clusterScope, diff.NewNodes, clusterStatus); err != nil {
-			return fmt.Errorf("failed to install RKE2: %w", err)
+	// Step 6: Install RKE2 on new nodes sequentially to keep terminal output grouped per node
+	nodeSummaries := make([]NodeSummary, 0, len(diff.NewNodes))
+	for i, node := range diff.NewNodes {
+		logger.Log.Info("")
+		logger.Log.Infof("Adding node %d/%d: %s", i+1, len(diff.NewNodes), node.Name)
+		if err := installRKE2OnNode(clusterScope, node, clusterStatus); err != nil {
+			nodeSummaries = append(nodeSummaries, NodeSummary{
+				Name:   node.Name,
+				Status: "failed",
+				Stage:  "install rke2",
+			})
+			logger.Log.Info(renderAddNodeSummary("Add node summary", nodeSummaries))
+			return fmt.Errorf("failed to install RKE2 on %s: %w", node.Name, err)
 		}
-	} else {
-		// Single node - install directly
-		for _, node := range diff.NewNodes {
-			if err := installRKE2OnNode(clusterScope, node, clusterStatus); err != nil {
-				return fmt.Errorf("failed to install RKE2 on %s: %w", node.Name, err)
-			}
-		}
+		nodeSummaries = append(nodeSummaries, NodeSummary{
+			Name:   node.Name,
+			Status: "success",
+			Stage:  "install rke2",
+		})
 	}
 
 	// Step 7: Wait for nodes to be ready
 	logger.Log.Info("")
 	logger.Log.Info("=== Waiting for Nodes to be Ready ===")
 	if err := waitForNodesReady(clusterScope, diff.NewNodes, clusterStatus); err != nil {
+		for i := range nodeSummaries {
+			if nodeSummaries[i].Status == "success" {
+				nodeSummaries[i].Stage = "ready"
+			}
+		}
+		logger.Log.Info(renderAddNodeSummary("Add node summary", nodeSummaries))
 		return fmt.Errorf("nodes failed to become ready: %w", err)
 	}
 
@@ -132,6 +144,10 @@ func AddAllNodes(clusterScope *scope.ClusterScope, skipConfirm bool) error {
 		logger.Log.Warnf("Failed to configure nodes: %v", err)
 	}
 
+	for i := range nodeSummaries {
+		nodeSummaries[i].Stage = ""
+	}
+	logger.Log.Info(renderAddNodeSummary("Add node summary", nodeSummaries))
 	logger.Log.Success("✓ Successfully added %d nodes to cluster", len(diff.NewNodes))
 
 	return nil

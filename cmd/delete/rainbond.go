@@ -45,7 +45,7 @@ func runDeleteRainbond(configFile string) error {
 	logger.Log.Info(strings.Repeat("=", 50))
 
 	// 1. Load cluster configuration
-	logger.Log.Info("Loading cluster configuration from %s...", configFile)
+	logger.Log.Infof("Loading cluster configuration from %s...", configFile)
 	cluster, err := v1alpha1.LoadConfig(configFile)
 	if err != nil {
 		return fmt.Errorf("failed to load config: %w", err)

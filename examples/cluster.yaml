@@ -95,6 +95,12 @@ storage:
     storageClass:
       enabled: true  # Enable/disable StorageClass creation
 
+  # Existing StorageClass configuration
+  # Mutually exclusive with storage.nfs.enabled
+  existingStorageClass:
+    enabled: false
+    # name: managed-nfs-client
+
 # Database configuration - MySQL with master-slave replication
 database:
   mysql:
@@ -105,6 +111,15 @@ database:
       enabled: true
       storageClass: "nfs-storage"
       size: 50Gi
+
+# Registry configuration
+registry:
+  external:
+    enabled: false
+    # domain: image.image.com
+    # namespace: admin
+    # username: admin
+    # password: admin
 
 # Rainbond configuration
 rainbond:

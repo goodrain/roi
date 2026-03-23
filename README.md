@@ -147,13 +147,22 @@ hosts:
       enabled: true
       sharePath: /share/kubernetes
       storageClass:
-        name: nfs-storage
-        isDefault: true
+        enabled: true
+
+    existingStorageClass:
+      enabled: false
+      # name: managed-nfs-client
 
   # 镜像仓库配置
   registry:
     harbor:
+      enabled: false
+    external:
       enabled: true
+      domain: image.image.com
+      namespace: admin
+      username: admin
+      password: admin
 
   # 数据库配置
   database:
@@ -167,6 +176,14 @@ hosts:
     version: v5.17.0
     namespace: rbd-system
 ```
+
+说明:
+
+- `storage.nfs.enabled` 和 `storage.existingStorageClass.enabled` 只能二选一。
+- 如果配置了 `storage.existingStorageClass.name`，MySQL 和 Rainbond 会把它作为默认 StorageClass。
+- 如果组件级单独指定了 StorageClass，组件级配置优先。
+- `registry.harbor.enabled` 和 `registry.external.enabled` 只能二选一。
+- 如果启用了 `registry.external`，ROI 会为 Rainbond 生成 `Cluster.imageHub` 配置，并覆盖 `rainbond.values.Cluster.imageHub`。
 
 #### 3.3 验证配置
 
@@ -344,7 +361,7 @@ http://<gateway-node-ip>:7070
 
 1. **SSH 连接失败**: 检查 SSH 连通性、防火墙、SSH 服务
 2. **生产环境检查失败**: 查看 `production-check-report.json` 或使用 `--skip-production-check`
-3. **RKE2 安装失败**: 检查 `journalctl -u rke2-server` 日志
+3. **RKE2 安装失败**: ROI 会在终端直接输出阶段进度、关键日志摘录、可能原因和详情日志命令
 4. **MySQL 初始化失败**: 查看 MySQL Pod 日志和数据目录权限
 5. **Harbor 安装超时**: 检查 Pod 状态和 Helm release
 

@@ -123,10 +123,10 @@ func (c *Cluster) AutoInfer() {
 	// TODO: Harbor installation - to be implemented later
 	// Harbor image hub configuration inference removed
 
-	// Infer StorageClass for MySQL if NFS is enabled
-	if c.Database.MySQL.Enabled && c.Storage.NFS.Enabled {
+	// Infer StorageClass for MySQL if shared storage is enabled
+	if c.Database.MySQL.Enabled && c.HasSharedStorageClass() {
 		if c.Database.MySQL.Persistence.StorageClass == "" {
-			c.Database.MySQL.Persistence.StorageClass = "nfs-storage" // Fixed NFS SC name
+			c.Database.MySQL.Persistence.StorageClass = c.DefaultStorageClassName()
 		}
 	}
 

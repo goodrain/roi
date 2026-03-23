@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/rainbond/rainbond-offline-installer/internal/rke2/diagnostics"
 	"github.com/rainbond/rainbond-offline-installer/pkg/logger"
 	"github.com/rainbond/rainbond-offline-installer/pkg/version"
 )
@@ -624,7 +625,14 @@ func (i *Installer) installRKE2UsingScript(conn Connection, installType string) 
 		if stderr != "" {
 			logger.Log.Errorf("[%s] Install stderr:\n%s", conn.GetHost(), stderr)
 		}
-		return fmt.Errorf("failed to install RKE2 %s: %w", installType, err)
+		ctx := diagnostics.Context{
+			Role:      roleForInstallType(installType),
+			Host:      conn.GetHost(),
+			StepTitle: fmt.Sprintf("Install RKE2 %s", installType),
+		}
+		diag := i.buildFailureDiagnosis(conn, diagnostics.StageInstallScript, ctx, serviceNameForInstallType(installType), stdout, stderr)
+		fmt.Println(diagnostics.RenderFailureSummary(ctx, diag))
+		return diagnostics.Wrap(fmt.Errorf("failed to install RKE2 %s: %w", installType, err), diagnostics.StageInstallScript, ctx, diag)
 	}
 
 	// Enable and start service
@@ -635,8 +643,16 @@ func (i *Installer) installRKE2UsingScript(conn Connection, installType string) 
 
 	logger.Log.Infof("[%s] Starting %s service...", conn.GetHost(), serviceName)
 	startCmd := fmt.Sprintf("systemctl enable %s && systemctl start --no-block %s", serviceName, serviceName)
-	if _, _, err := conn.RunCommand(startCmd); err != nil {
-		return fmt.Errorf("failed to start %s service: %w", serviceName, err)
+	startStdout, startStderr, err := conn.RunCommand(startCmd)
+	if err != nil {
+		ctx := diagnostics.Context{
+			Role:      roleForInstallType(installType),
+			Host:      conn.GetHost(),
+			StepTitle: fmt.Sprintf("Start RKE2 %s service", installType),
+		}
+		diag := i.buildFailureDiagnosis(conn, diagnostics.StageStartService, ctx, serviceName, startStdout, startStderr)
+		fmt.Println(diagnostics.RenderFailureSummary(ctx, diag))
+		return diagnostics.Wrap(fmt.Errorf("failed to start %s service: %w", serviceName, err), diagnostics.StageStartService, ctx, diag)
 	}
 
 	logger.Log.Infof("[%s] RKE2 %s installed and started", conn.GetHost(), installType)
@@ -803,52 +819,92 @@ func (i *Installer) uploadRainbondConfig(conn Connection) error {
 
 // waitServerReady waits for RKE2 server to be ready
 func (i *Installer) waitServerReady(conn Connection) error {
-	host := conn.GetHost()
-	timeout := RKE2ReadyTimeout
-	interval := 10 * time.Second
-	deadline := time.Now().Add(timeout)
+	ctx := diagnostics.Context{
+		Operation: diagnostics.OperationUp,
+		Role:      diagnostics.RoleServer,
+		Host:      conn.GetHost(),
+		StepTitle: "Install first server",
+	}
+	return i.waitServerReadyWithReporter(conn, ctx, RKE2ReadyTimeout, 10*time.Second, func(msg string) {
+		fmt.Println(msg)
+	})
+}
 
-	// Spinner 动画
-	spinner := []string{"⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"}
-	spinIdx := 0
-	done := make(chan bool)
+func (i *Installer) waitServerReadyWithReporter(conn Connection, ctx diagnostics.Context, timeout, interval time.Duration, report func(string)) error {
+	if report == nil {
+		report = func(string) {}
+	}
 
-	// 启动 spinner goroutine
-	go func() {
-		for {
-			select {
-			case <-done:
-				return
-			default:
-				fmt.Printf("\r[%s] Waiting for RKE2 server to be ready... %s", host, spinner[spinIdx])
-				spinIdx = (spinIdx + 1) % len(spinner)
-				time.Sleep(100 * time.Millisecond)
-			}
-		}
-	}()
+	start := time.Now()
+	deadline := start.Add(timeout)
 
 	for time.Now().Before(deadline) {
-		// Check if service is active
-		cmd := fmt.Sprintf("systemctl is-active %s", RKE2ServerService)
-		stdout, _, err := conn.RunCommand(cmd)
-		if err == nil && strings.TrimSpace(stdout) == "active" {
-			// Check if kubectl works
-			kubectlCmd := fmt.Sprintf("%s/kubectl --kubeconfig %s get nodes", RKE2BinDir, RKE2KubeconfigFile)
-			if _, _, err := conn.RunCommand(kubectlCmd); err == nil {
-				done <- true
-				fmt.Print("\r\033[K") // 清除 spinner 行
-				logger.Log.Infof("[%s] ✓ RKE2 server is ready", host)
-				return nil
-			}
+		snap, _ := diagnostics.CollectServerSnapshot(conn, ctx)
+		stage := determineServerWaitStage(snap)
+		report(diagnostics.RenderProgress(ctx, stage, snap, time.Since(start)))
+
+		if stage == diagnostics.StageWaitKubeSystemPods && snap.KubeSystemTotalPods > 0 && snap.KubeSystemReadyPods >= snap.KubeSystemTotalPods {
+			logger.Log.Infof("[%s] ✓ RKE2 server is ready", conn.GetHost())
+			return nil
 		}
 
-		logger.Log.Debugf("[%s] Server not ready yet, waiting...", host)
 		time.Sleep(interval)
 	}
 
-	done <- true
-	fmt.Print("\r\033[K") // 清除 spinner 行
-	return fmt.Errorf("timeout waiting for server to be ready")
+	snap, _ := diagnostics.CollectServerSnapshot(conn, ctx)
+	stage := determineServerWaitStage(snap)
+	diag := diagnostics.ClassifyFailure(stage, ctx, snap)
+	diag.DetailCommands = diagnostics.BuildDetailCommands(ctx, RKE2ServerService)
+	report(diagnostics.RenderFailureSummary(ctx, diag))
+	return diagnostics.Wrap(fmt.Errorf("timeout waiting for server to be ready"), stage, ctx, diag)
+}
+
+func determineServerWaitStage(snap diagnostics.ProbeSnapshot) diagnostics.Stage {
+	if !snap.ServiceActive {
+		return diagnostics.StageWaitServiceActive
+	}
+	if !snap.KubectlOK || !snap.Port6443Listening {
+		return diagnostics.StageWaitAPIReady
+	}
+	return diagnostics.StageWaitKubeSystemPods
+}
+
+func (i *Installer) buildFailureDiagnosis(conn Connection, stage diagnostics.Stage, ctx diagnostics.Context, serviceName string, outputs ...string) *diagnostics.Diagnosis {
+	var (
+		snap diagnostics.ProbeSnapshot
+		err  error
+	)
+
+	if ctx.Role == diagnostics.RoleAgent {
+		snap, err = diagnostics.CollectAgentSnapshot(conn, ctx)
+	} else {
+		snap, err = diagnostics.CollectServerSnapshot(conn, ctx)
+	}
+	if err != nil {
+		snap = diagnostics.ProbeSnapshot{}
+	}
+
+	for _, output := range outputs {
+		snap.JournalHighlights = append(snap.JournalHighlights, diagnostics.HighlightLines(output)...)
+	}
+
+	diag := diagnostics.ClassifyFailure(stage, ctx, snap)
+	diag.DetailCommands = diagnostics.BuildDetailCommands(ctx, serviceName)
+	return diag
+}
+
+func roleForInstallType(installType string) diagnostics.Role {
+	if installType == "agent" {
+		return diagnostics.RoleAgent
+	}
+	return diagnostics.RoleServer
+}
+
+func serviceNameForInstallType(installType string) string {
+	if installType == "agent" {
+		return RKE2AgentService
+	}
+	return RKE2ServerService
 }
 
 // GetToken retrieves the join token from a server
