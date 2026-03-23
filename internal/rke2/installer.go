@@ -835,16 +835,18 @@ func (i *Installer) waitServerReadyWithReporter(conn Connection, ctx diagnostics
 		report = func(string) {}
 	}
 
+	progress := diagnostics.NewStepProgressReporter(ctx, report)
 	start := time.Now()
 	deadline := start.Add(timeout)
 
 	for time.Now().Before(deadline) {
 		snap, _ := diagnostics.CollectServerSnapshot(conn, ctx)
 		stage := determineServerWaitStage(snap)
-		report(diagnostics.RenderProgress(ctx, stage, snap, time.Since(start)))
+		progress.Advance(stage, snap)
 
 		if stage == diagnostics.StageWaitKubeSystemPods && snap.KubeSystemTotalPods > 0 && snap.KubeSystemReadyPods >= snap.KubeSystemTotalPods {
-			logger.Log.Infof("[%s] ✓ RKE2 server is ready", conn.GetHost())
+			progress.Finish()
+			logger.Log.Infof("[%s] [server ready 4/4] ✓ RKE2 server is ready", conn.GetHost())
 			return nil
 		}
 

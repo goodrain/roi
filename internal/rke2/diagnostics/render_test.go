@@ -89,6 +89,50 @@ func TestRenderProgressWaitKubeSystemPods(t *testing.T) {
 	}
 }
 
+func TestStepProgressReporterEmitsHeadersAndOnlyChangedLines(t *testing.T) {
+	t.Parallel()
+
+	var outputs []string
+	reporter := NewStepProgressReporter(Context{Host: "master1"}, func(msg string) {
+		outputs = append(outputs, msg)
+	})
+
+	reporter.Advance(StageWaitServiceActive, ProbeSnapshot{
+		ServiceActive:     false,
+		KubeconfigExists:  false,
+		Port9345Listening: false,
+	})
+	reporter.Advance(StageWaitServiceActive, ProbeSnapshot{
+		ServiceActive:     false,
+		KubeconfigExists:  true,
+		Port9345Listening: true,
+	})
+	reporter.Advance(StageWaitAPIReady, ProbeSnapshot{
+		Port6443Listening: false,
+		KubectlOK:         false,
+	})
+
+	joined := strings.Join(outputs, "\n")
+	for _, want := range []string{
+		"[systemd starting 1/4]",
+		"service=inactive",
+		"kubeconfig=missing",
+		":9345=down",
+		"kubeconfig=exists",
+		":9345=up",
+		"[api ready 2/4]",
+		":6443=down",
+		"kubectl=failed",
+	} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("got output=%q, want substring %q", joined, want)
+		}
+	}
+	if strings.Contains(joined, "Elapsed:") || strings.Contains(joined, "Host:") || strings.Contains(joined, "Stage:") {
+		t.Fatalf("got output=%q, want step block format without verbose headers", joined)
+	}
+}
+
 func TestRenderFailureSummary(t *testing.T) {
 	t.Parallel()
 

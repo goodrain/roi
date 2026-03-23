@@ -10,6 +10,7 @@ import (
 
 	"github.com/rainbond/rainbond-offline-installer/pkg/config/v1alpha1"
 	"github.com/rainbond/rainbond-offline-installer/pkg/logger"
+	"github.com/rainbond/rainbond-offline-installer/pkg/packages"
 )
 
 // PackageMode represents the installation package mode
@@ -26,8 +27,8 @@ const (
 	PackageModeAuto PackageMode = "auto"
 )
 
-// getRequiredOfflineFiles returns the required offline package files for the detected architecture
-func getRequiredOfflineFiles() []string {
+// getCoreRequiredOfflineFiles returns the minimum artifact set required for RKE2 preparation.
+func getCoreRequiredOfflineFiles() []string {
 	arch := detectLocalArch()
 	return []string{
 		"install.sh",
@@ -35,6 +36,42 @@ func getRequiredOfflineFiles() []string {
 		fmt.Sprintf("rke2-images.linux-%s.tar.zst", arch),
 		fmt.Sprintf("rainbond-images-%s.tar.zst", arch),
 	}
+}
+
+// getRequiredOfflineFiles returns the offline package files required for the current cluster.
+func getRequiredOfflineFiles(cluster *v1alpha1.Cluster) []string {
+	if cluster == nil {
+		return getCoreRequiredOfflineFiles()
+	}
+
+	analyzer := packages.NewAnalyzer(cluster)
+	analyzer.SetArch(detectLocalArch())
+	analyzer.SetExcludeSourceBuild(true)
+
+	manifest, err := analyzer.Analyze()
+	if err != nil {
+		logger.Log.Warnf("Failed to analyze required offline packages, falling back to core package set: %v", err)
+		return getCoreRequiredOfflineFiles()
+	}
+
+	requiredFiles := make([]string, 0, len(manifest.Packages))
+	for _, pkg := range manifest.Packages {
+		if !pkg.Required {
+			continue
+		}
+
+		localPath := pkg.LocalPath
+		if localPath == "" {
+			localPath = pkg.Name
+		}
+		requiredFiles = append(requiredFiles, localPath)
+	}
+
+	if len(requiredFiles) == 0 {
+		return getCoreRequiredOfflineFiles()
+	}
+
+	return requiredFiles
 }
 
 // DetectPackageMode detects the installation package mode
@@ -48,7 +85,7 @@ func DetectPackageMode(cluster *v1alpha1.Cluster) PackageMode {
 	}
 
 	// Check if offline packages exist
-	if hasOfflinePackages(offlinePkgDir) {
+	if hasOfflinePackages(cluster, offlinePkgDir) {
 		logger.Log.Info("✓ Offline packages detected → Using OFFLINE mode")
 		return PackageModeOffline
 	}
@@ -57,11 +94,11 @@ func DetectPackageMode(cluster *v1alpha1.Cluster) PackageMode {
 	return PackageModeOnline
 }
 
-// hasOfflinePackages checks if all required offline packages exist
-func hasOfflinePackages(dir string) bool {
+// hasOfflinePackages checks if all required offline packages exist.
+func hasOfflinePackages(cluster *v1alpha1.Cluster, dir string) bool {
 	logger.Log.Debugf("Checking offline packages in: %s", dir)
 
-	requiredOfflineFiles := getRequiredOfflineFiles()
+	requiredOfflineFiles := getRequiredOfflineFiles(cluster)
 	missingFiles := []string{}
 
 	for _, file := range requiredOfflineFiles {
@@ -119,7 +156,7 @@ func validateOfflineMode(cluster *v1alpha1.Cluster) error {
 	}
 
 	// Check if offline packages exist
-	if !hasOfflinePackages(offlinePkgDir) {
+	if !hasOfflinePackages(cluster, offlinePkgDir) {
 		return fmt.Errorf("offline mode selected but required packages are missing in %s", offlinePkgDir)
 	}
 

@@ -1,6 +1,7 @@
 package rke2
 
 import (
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -62,25 +63,37 @@ func TestWaitServerReadyWithReporterShowsProgress(t *testing.T) {
 				{stdout: "inactive\n"},
 				{stdout: "active\n"},
 				{stdout: "active\n"},
+				{stdout: "active\n"},
+				{stdout: "active\n"},
 			},
 			"test -f /etc/rancher/rke2/rke2.yaml": {
+				{stdout: "yes\n"},
+				{stdout: "yes\n"},
 				{stdout: "yes\n"},
 				{stdout: "yes\n"},
 			},
 			"grep -q ':9345 '": {
 				{stdout: "yes\n"},
 				{stdout: "yes\n"},
+				{stdout: "yes\n"},
+				{stdout: "yes\n"},
 			},
 			"grep -q ':6443 '": {
+				{stdout: "no\n"},
+				{stdout: "no\n"},
 				{stdout: "yes\n"},
 				{stdout: "yes\n"},
 			},
 			"/var/lib/rancher/rke2/bin/kubectl --kubeconfig /etc/rancher/rke2/rke2.yaml get nodes --no-headers": {
+				{stderr: "apiserver not ready\n", err: errors.New("apiserver not ready")},
+				{stderr: "apiserver not ready\n", err: errors.New("apiserver not ready")},
 				{stdout: "master1 Ready control-plane 1m v1.30.0\n"},
 				{stdout: "master1 Ready control-plane 1m v1.30.0\n"},
 			},
 			"/var/lib/rancher/rke2/bin/kubectl --kubeconfig /etc/rancher/rke2/rke2.yaml get pods -n kube-system --no-headers": {
 				{stdout: "coredns-abc 0/1 Pending 0 1m\n"},
+				{stdout: "coredns-abc 0/1 Pending 0 1m\n"},
+				{stdout: "coredns-abc 1/1 Running 0 1m\n"},
 				{stdout: "coredns-abc 1/1 Running 0 1m\n"},
 			},
 			"df -Pk /var/lib/rancher/rke2": {
@@ -121,10 +134,16 @@ func TestWaitServerReadyWithReporterShowsProgress(t *testing.T) {
 	}
 
 	joined := strings.Join(outputs, "\n")
-	if !strings.Contains(joined, "Stage: wait service active") {
-		t.Fatalf("got output=%q, want service startup stage", joined)
+	if !strings.Contains(joined, "[systemd starting 1/4]") {
+		t.Fatalf("got output=%q, want systemd step block", joined)
 	}
-	if !strings.Contains(joined, "Stage: kube-system pods startup") {
-		t.Fatalf("got output=%q, want kube-system pod stage", joined)
+	if !strings.Contains(joined, "[api ready 2/4]") {
+		t.Fatalf("got output=%q, want api step block", joined)
+	}
+	if !strings.Contains(joined, "[kube-system ready 3/4]") {
+		t.Fatalf("got output=%q, want kube-system step block", joined)
+	}
+	if strings.Contains(joined, "Stage:") || strings.Contains(joined, "Host:") || strings.Contains(joined, "Elapsed:") {
+		t.Fatalf("got output=%q, want compact step block output", joined)
 	}
 }

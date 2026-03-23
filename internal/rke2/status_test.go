@@ -79,11 +79,14 @@ func TestWaitForNodesWithReporterShowsClusterProgressAndFailure(t *testing.T) {
 	}
 
 	joined := strings.Join(outputs, "\n")
-	if !strings.Contains(joined, "Stage: wait cluster ready") {
-		t.Fatalf("got output=%q, want cluster stage", joined)
+	if !strings.Contains(joined, "[cluster ready 1/1]") {
+		t.Fatalf("got output=%q, want cluster step block", joined)
 	}
-	if !strings.Contains(joined, "registered=2") || !strings.Contains(joined, "ready=1") {
+	if !strings.Contains(joined, "registered=2/2") || !strings.Contains(joined, "ready=1/2") {
 		t.Fatalf("got output=%q, want registered/ready counts", joined)
+	}
+	if strings.Contains(joined, "Progress:") || strings.Contains(joined, "Elapsed:") {
+		t.Fatalf("got output=%q, want compact step block output", joined)
 	}
 	if !strings.Contains(joined, "Detail logs:") {
 		t.Fatalf("got output=%q, want detail log commands on failure", joined)

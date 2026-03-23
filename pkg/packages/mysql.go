@@ -28,10 +28,10 @@ func GetMySQLPackages(chartVersion string) []Package {
 				// 使用Rainbond chart仓库镜像
 				fmt.Sprintf("https://chart.rainbond.com/charts/%s", chartFileName),
 			},
-			SHA256:    "", // Helm chart校验由Helm自己处理
+			SHA256:    "",            // Helm chart校验由Helm自己处理
 			LocalPath: chartFileName, // 直接存储到offline-packages/mysql-14.0.3.tgz
-			Size:      70 * 1024, // ~70KB, chart.rainbond.com 不支持 HEAD 请求
-			Required:  false,
+			Size:      70 * 1024,     // ~70KB, chart.rainbond.com 不支持 HEAD 请求
+			Required:  true,
 		},
 	}
 
