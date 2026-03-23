@@ -20,7 +20,7 @@ func newValidClusterForValidation() *Cluster {
 			Master: []string{"master1"},
 		},
 		Rainbond: RainbondConfig{
-			Version: "v6.6.1",
+			Version: "v6.6.2",
 		},
 	}
 }
@@ -91,7 +91,7 @@ func newValidClusterForRegistryValidation() *Cluster {
 			Registry: []string{"registry1"},
 		},
 		Rainbond: RainbondConfig{
-			Version: "v6.6.1",
+			Version: "v6.6.2",
 		},
 	}
 }

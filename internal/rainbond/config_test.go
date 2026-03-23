@@ -29,7 +29,7 @@ func newTestClusterForRainbond() *v1alpha1.Cluster {
 			Worker: []string{"worker1"},
 		},
 		Rainbond: v1alpha1.RainbondConfig{
-			Version: "v6.6.1",
+			Version: "v6.6.2",
 		},
 	}
 }

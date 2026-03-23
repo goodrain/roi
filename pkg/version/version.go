@@ -4,7 +4,7 @@ package version
 // Example:
 //
 //	go build -ldflags "-X github.com/rainbond/rainbond-offline-installer/pkg/version.Version=v1.0.0 \
-//	  -X github.com/rainbond/rainbond-offline-installer/pkg/version.RainbondVersion=v6.6.1-release \
+//	  -X github.com/rainbond/rainbond-offline-installer/pkg/version.RainbondVersion=v6.6.2-release \
 //	  -X github.com/rainbond/rainbond-offline-installer/pkg/version.GitCommit=$(git rev-parse --short HEAD) \
 //	  -X github.com/rainbond/rainbond-offline-installer/pkg/version.BuildTime=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 var (
@@ -12,7 +12,7 @@ var (
 	Version = "dev"
 
 	// RainbondVersion is the corresponding Rainbond version this ROI release supports
-	RainbondVersion = "v6.6.1-release"
+	RainbondVersion = "v6.6.2-release"
 
 	// GitCommit is the git commit hash
 	GitCommit = "unknown"
