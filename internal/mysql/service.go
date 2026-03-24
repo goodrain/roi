@@ -1,11 +1,18 @@
 package mysql
 
 import (
+	"context"
 	"fmt"
 	"path/filepath"
+	"time"
 
 	"github.com/rainbond/rainbond-offline-installer/pkg/config/v1alpha1"
 	"github.com/rainbond/rainbond-offline-installer/pkg/logger"
+	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/tools/clientcmd"
 )
 
 // Service MySQL服务
@@ -13,6 +20,8 @@ type Service struct {
 	cluster    *v1alpha1.Cluster
 	config     *MySQLConfig
 	helmClient *HelmClient
+	kubeClient kubernetes.Interface
+	kubeconfig string
 	chartPath  string
 	useRbdDB   bool // 是否使用Rainbond内置数据库
 }
@@ -46,11 +55,18 @@ func NewService(cluster *v1alpha1.Cluster) (*Service, error) {
 	if err != nil {
 		return nil, fmt.Errorf("failed to create helm client: %w", err)
 	}
+	kubeconfig := "/etc/rancher/rke2/rke2.yaml"
+	kubeClient, err := initKubeClient(kubeconfig)
+	if err != nil {
+		return nil, fmt.Errorf("failed to create kubernetes client: %w", err)
+	}
 
 	return &Service{
 		cluster:    cluster,
 		config:     mysqlConfig,
 		helmClient: helmClient,
+		kubeClient: kubeClient,
+		kubeconfig: kubeconfig,
 		chartPath:  chartPath,
 		useRbdDB:   false,
 	}, nil
@@ -79,6 +95,9 @@ func (s *Service) Install() error {
 	if err != nil {
 		return fmt.Errorf("failed to install MySQL: %w", err)
 	}
+	if err := s.waitForReady(); err != nil {
+		return fmt.Errorf("deployment not ready: %w", err)
+	}
 
 	// 验证安装
 	if err := s.Verify(); err != nil {
@@ -102,6 +121,9 @@ func (s *Service) Upgrade() error {
 	_, err := s.helmClient.InstallOrUpgrade(DefaultReleaseName, s.chartPath, s.config)
 	if err != nil {
 		return fmt.Errorf("failed to upgrade MySQL: %w", err)
+	}
+	if err := s.waitForReady(); err != nil {
+		return fmt.Errorf("deployment not ready after upgrade: %w", err)
 	}
 
 	// 验证升级
@@ -138,16 +160,27 @@ func (s *Service) Verify() error {
 		return nil
 	}
 
-	status, err := s.helmClient.GetReleaseStatus(DefaultReleaseName)
+	status, err := s.getDeploymentStatus()
 	if err != nil {
 		return fmt.Errorf("failed to get deployment status: %w", err)
 	}
 
 	logger.Log.Info("  - MySQL Status:")
 	logger.Log.Infof("    Namespace: %s", status.Namespace)
-	logger.Log.Infof("    Release: %s", status.ReleaseName)
-	logger.Log.Infof("    Status: %s", status.Status)
-	logger.Log.Infof("    Chart Version: %s", status.ChartVersion)
+	logger.Log.Infof("    Pods Ready: %d/%d", status.ReadyPods, status.ExpectedPods)
+	logger.Log.Infof("    Endpoint: %s", s.GetDatabaseEndpoint())
+	if len(status.Pods) > 0 {
+		for _, pod := range status.Pods {
+			ready := "no"
+			if pod.Ready {
+				ready = "yes"
+			}
+			logger.Log.Infof("    Pod %s: ready=%s status=%s reason=%s restarts=%d", pod.Name, ready, pod.Status, mysqlPodReasonLabel(pod), pod.Restarts)
+		}
+	}
+	if !status.Ready {
+		return fmt.Errorf("mysql is not ready: %s", status.Message)
+	}
 
 	return nil
 }
@@ -164,6 +197,172 @@ func (s *Service) GetStatus() (*DeploymentStatus, error) {
 	}
 
 	return s.helmClient.GetReleaseStatus(DefaultReleaseName)
+}
+
+func (s *Service) waitForReady() error {
+	reporter := logger.NewEventReporter("[InstallMySQL] Install MySQL cluster", func(msg string) {
+		fmt.Println("  " + msg)
+	})
+
+	return s.waitForReadyWithReporter(DeploymentTimeout*time.Minute, 10*time.Second, reporter)
+}
+
+func (s *Service) waitForReadyWithReporter(timeout, interval time.Duration, reporter *logger.EventReporter) error {
+	deadline := time.Now().Add(timeout)
+
+	for time.Now().Before(deadline) {
+		status, err := s.getDeploymentStatus()
+		if err != nil {
+			if reporter != nil {
+				reporter.Update("mysql", []string{
+					fmt.Sprintf("message: [%s] waiting for MySQL resources to appear", DefaultNamespace),
+				})
+			}
+			time.Sleep(interval)
+			continue
+		}
+		if status.Ready {
+			if reporter != nil {
+				reporter.Success(fmt.Sprintf("success: [%s] MySQL cluster is ready", status.Namespace))
+			}
+			return nil
+		}
+		if reporter != nil {
+			reporter.Update("mysql", renderMySQLWaitLines(status))
+		}
+
+		time.Sleep(interval)
+	}
+
+	if reporter != nil {
+		reporter.Failure(fmt.Sprintf("failed: [%s] Install MySQL cluster timed out", DefaultNamespace))
+	}
+	return fmt.Errorf("timeout waiting for MySQL cluster to be ready")
+}
+
+func (s *Service) getDeploymentStatus() (*DeploymentStatus, error) {
+	podList, err := s.kubeClient.CoreV1().Pods(DefaultNamespace).List(context.TODO(), metav1.ListOptions{
+		LabelSelector: "app.kubernetes.io/instance=mysql,app.kubernetes.io/part-of=mysql",
+	})
+	if err != nil {
+		return nil, fmt.Errorf("failed to list mysql pods: %w", err)
+	}
+
+	status := &DeploymentStatus{
+		Namespace:    DefaultNamespace,
+		ReleaseName:  DefaultReleaseName,
+		ChartVersion: DefaultChartVersion,
+		Status:       "deploying",
+		ExpectedPods: 1 + s.config.ReplicaCount,
+	}
+
+	for _, pod := range podList.Items {
+		podStatus := buildMySQLPodStatus(pod)
+		if podStatus.Ready {
+			status.ReadyPods++
+		}
+		status.Pods = append(status.Pods, podStatus)
+	}
+
+	status.Ready = status.ReadyPods >= status.ExpectedPods && status.ExpectedPods > 0
+	if status.Ready {
+		status.Status = "deployed"
+		status.Message = fmt.Sprintf("%d/%d pods are ready", status.ReadyPods, status.ExpectedPods)
+		return status, nil
+	}
+
+	if len(status.Pods) == 0 {
+		status.Message = "waiting for mysql pods to appear"
+		return status, nil
+	}
+
+	if ready, expected, err := s.readMySQLStatefulSetReadiness(); err == nil && expected > 0 {
+		status.Message = fmt.Sprintf("%d/%d pods are ready", ready, expected)
+	} else {
+		status.Message = fmt.Sprintf("%d/%d pods are ready", status.ReadyPods, status.ExpectedPods)
+	}
+
+	return status, nil
+}
+
+func (s *Service) readMySQLStatefulSetReadiness() (ready, expected int, err error) {
+	stsList, err := s.kubeClient.AppsV1().StatefulSets(DefaultNamespace).List(context.TODO(), metav1.ListOptions{
+		LabelSelector: "app.kubernetes.io/instance=mysql,app.kubernetes.io/part-of=mysql",
+	})
+	if err != nil {
+		return 0, 0, err
+	}
+
+	for _, sts := range stsList.Items {
+		expected += statefulSetReplicas(sts)
+		ready += int(sts.Status.ReadyReplicas)
+	}
+	return ready, expected, nil
+}
+
+func statefulSetReplicas(sts appsv1.StatefulSet) int {
+	if sts.Spec.Replicas == nil {
+		return 1
+	}
+	return int(*sts.Spec.Replicas)
+}
+
+func buildMySQLPodStatus(pod corev1.Pod) PodStatus {
+	status := PodStatus{
+		Name:   pod.Name,
+		Status: string(pod.Status.Phase),
+		Reason: mysqlPodReason(pod),
+	}
+
+	readyContainers := 0
+	for _, cs := range pod.Status.ContainerStatuses {
+		status.Restarts += cs.RestartCount
+		if cs.Ready {
+			readyContainers++
+		}
+	}
+	if len(pod.Status.ContainerStatuses) > 0 && readyContainers == len(pod.Status.ContainerStatuses) {
+		status.Ready = true
+	}
+
+	return status
+}
+
+func mysqlPodReason(pod corev1.Pod) string {
+	for _, cs := range pod.Status.InitContainerStatuses {
+		if cs.State.Waiting != nil && cs.State.Waiting.Reason != "" {
+			return cs.State.Waiting.Reason
+		}
+		if cs.State.Terminated != nil && cs.State.Terminated.Reason != "" && cs.State.Terminated.ExitCode != 0 {
+			return cs.State.Terminated.Reason
+		}
+	}
+	for _, cs := range pod.Status.ContainerStatuses {
+		if cs.State.Waiting != nil && cs.State.Waiting.Reason != "" {
+			return cs.State.Waiting.Reason
+		}
+		if cs.State.Terminated != nil && cs.State.Terminated.Reason != "" && cs.State.Terminated.ExitCode != 0 {
+			return cs.State.Terminated.Reason
+		}
+	}
+	if pod.Status.Reason != "" {
+		return pod.Status.Reason
+	}
+	return string(pod.Status.Phase)
+}
+
+func initKubeClient(kubeconfigPath string) (kubernetes.Interface, error) {
+	config, err := clientcmd.BuildConfigFromFlags("", kubeconfigPath)
+	if err != nil {
+		return nil, fmt.Errorf("failed to build kubeconfig: %w", err)
+	}
+
+	clientset, err := kubernetes.NewForConfig(config)
+	if err != nil {
+		return nil, fmt.Errorf("failed to create kubernetes client: %w", err)
+	}
+
+	return clientset, nil
 }
 
 // GetDatabaseEndpoint 获取数据库连接端点

@@ -84,9 +84,9 @@ func (c *HelmClient) install(releaseName, chartPath string, values map[string]in
 	client.Namespace = c.namespace
 	client.ReleaseName = releaseName
 	client.CreateNamespace = true
-	client.Wait = true
+	client.Wait = false
 	client.Timeout = DeploymentTimeout * time.Minute
-	client.WaitForJobs = true
+	client.WaitForJobs = false
 
 	// 加载Chart
 	chart, err := loader.Load(chartPath)
@@ -113,9 +113,9 @@ func (c *HelmClient) install(releaseName, chartPath string, values map[string]in
 func (c *HelmClient) upgrade(releaseName, chartPath string, values map[string]interface{}) (*release.Release, error) {
 	client := action.NewUpgrade(c.actionConfig)
 	client.Namespace = c.namespace
-	client.Wait = true
+	client.Wait = false
 	client.Timeout = DeploymentTimeout * time.Minute
-	client.WaitForJobs = true
+	client.WaitForJobs = false
 
 	// 加载Chart
 	chart, err := loader.Load(chartPath)

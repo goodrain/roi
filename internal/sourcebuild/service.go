@@ -53,96 +53,94 @@ func NewService(config *Config) *Service {
 func (s *Service) Setup() error {
 	logger.Log.Info("🔧 Rainbond Source Build Setup")
 	logger.Log.Info(strings.Repeat("=", 50))
-	fmt.Println()
 
-	// Step 1: Check cluster status
-	logger.Log.Info("[1/11] Checking cluster status...")
+	totalSteps := 11
+
+	logger.Log.Info(renderStepHeader(1, totalSteps, "check-cluster"))
 	chaosNodes, err := s.checkCluster()
 	if err != nil {
+		logger.Log.Error(renderStepFailure(1, totalSteps, "check-cluster", err.Error()))
 		return fmt.Errorf("cluster check failed: %w", err)
 	}
-	fmt.Println()
+	logger.Log.Info(renderStepSuccess(1, totalSteps, "check-cluster"))
 
-	// Step 2: Download package (if needed)
-	logger.Log.Info("[2/11] Checking sourcebuild package...")
+	logger.Log.Info(renderStepHeader(2, totalSteps, "check-package"))
 	packagePath, err := s.ensurePackage()
 	if err != nil {
+		logger.Log.Error(renderStepFailure(2, totalSteps, "check-package", err.Error()))
 		return fmt.Errorf("failed to ensure package: %w", err)
 	}
-	fmt.Println()
+	logger.Log.Info(renderStepSuccess(2, totalSteps, "check-package"))
 
-	// Step 3: Distribute package to chaos nodes
-	logger.Log.Info("[3/11] Distributing package to chaos nodes...")
+	logger.Log.Info(renderStepHeader(3, totalSteps, "distribute-package"))
 	if err := s.distributePackage(packagePath, chaosNodes); err != nil {
+		logger.Log.Error(renderStepFailure(3, totalSteps, "distribute-package", err.Error()))
 		return fmt.Errorf("failed to distribute package: %w", err)
 	}
-	fmt.Println()
+	logger.Log.Info(renderStepSuccess(3, totalSteps, "distribute-package"))
 
-	// Step 4: Load images on chaos nodes
-	logger.Log.Info("[4/11] Loading images on chaos nodes...")
+	logger.Log.Info(renderStepHeader(4, totalSteps, "load-images"))
 	if err := s.loadImages(chaosNodes); err != nil {
+		logger.Log.Error(renderStepFailure(4, totalSteps, "load-images", err.Error()))
 		return fmt.Errorf("failed to load images: %w", err)
 	}
-	fmt.Println()
+	logger.Log.Info(renderStepSuccess(4, totalSteps, "load-images"))
 
-	// Step 5: Push images to goodrain.me
-	logger.Log.Info("[5/11] Pushing images to goodrain.me...")
+	logger.Log.Info(renderStepHeader(5, totalSteps, "push-images"))
 	if err := s.pushImages(chaosNodes); err != nil {
+		logger.Log.Error(renderStepFailure(5, totalSteps, "push-images", err.Error()))
 		return fmt.Errorf("failed to push images: %w", err)
 	}
-	fmt.Println()
+	logger.Log.Info(renderStepSuccess(5, totalSteps, "push-images"))
 
-	// Step 6: Setup CNB offline packages
-	logger.Log.Info("[6/11] Setting up CNB offline packages...")
+	logger.Log.Info(renderStepHeader(6, totalSteps, "setup-cnb"))
 	if err := s.setupCNB(chaosNodes); err != nil {
+		logger.Log.Error(renderStepFailure(6, totalSteps, "setup-cnb", err.Error()))
 		return fmt.Errorf("failed to setup CNB packages: %w", err)
 	}
-	fmt.Println()
+	logger.Log.Info(renderStepSuccess(6, totalSteps, "setup-cnb"))
 
-	// Step 7: Distribute CNB images to chaos nodes
-	logger.Log.Info("[7/11] Distributing CNB images to chaos nodes...")
+	logger.Log.Info(renderStepHeader(7, totalSteps, "distribute-cnb-images"))
 	if err := s.distributeCNBImages(chaosNodes); err != nil {
+		logger.Log.Error(renderStepFailure(7, totalSteps, "distribute-cnb-images", err.Error()))
 		return fmt.Errorf("failed to distribute CNB images: %w", err)
 	}
-	fmt.Println()
+	logger.Log.Info(renderStepSuccess(7, totalSteps, "distribute-cnb-images"))
 
-	// Step 8: Load CNB images on chaos nodes
-	logger.Log.Info("[8/11] Loading CNB images on chaos nodes...")
+	logger.Log.Info(renderStepHeader(8, totalSteps, "load-cnb-images"))
 	if err := s.loadCNBImages(chaosNodes); err != nil {
+		logger.Log.Error(renderStepFailure(8, totalSteps, "load-cnb-images", err.Error()))
 		return fmt.Errorf("failed to load CNB images: %w", err)
 	}
-	fmt.Println()
+	logger.Log.Info(renderStepSuccess(8, totalSteps, "load-cnb-images"))
 
-	// Step 9: Deploy rbd-resource-proxy
-	logger.Log.Info("[9/11] Deploying rbd-resource-proxy...")
+	logger.Log.Info(renderStepHeader(9, totalSteps, "deploy-resource-proxy"))
 	// Get chaos node names for node affinity
 	chaosNodeNames := make([]string, len(chaosNodes))
 	for i, node := range chaosNodes {
 		chaosNodeNames[i] = node.Name
 	}
 	if err := s.deployer.DeployResourceProxy(chaosNodeNames); err != nil {
+		logger.Log.Error(renderStepFailure(9, totalSteps, "deploy-resource-proxy", err.Error()))
 		return fmt.Errorf("failed to deploy rbd-resource-proxy: %w", err)
 	}
-	fmt.Println()
+	logger.Log.Info(renderStepSuccess(9, totalSteps, "deploy-resource-proxy"))
 
-	// Step 10: Configure APISIX routes
-	logger.Log.Info("[10/11] Configuring APISIX routes...")
+	logger.Log.Info(renderStepHeader(10, totalSteps, "configure-apisix"))
 	if err := s.deployer.ConfigureAPISIX(); err != nil {
+		logger.Log.Error(renderStepFailure(10, totalSteps, "configure-apisix", err.Error()))
 		return fmt.Errorf("failed to configure APISIX: %w", err)
 	}
-	fmt.Println()
+	logger.Log.Info(renderStepSuccess(10, totalSteps, "configure-apisix"))
 
-	// Step 11: Verify CNB setup
-	logger.Log.Info("[11/11] Verifying CNB setup...")
+	logger.Log.Info(renderStepHeader(11, totalSteps, "verify-cnb"))
 	s.verifyCNB(chaosNodes)
-	fmt.Println()
+	logger.Log.Info(renderStepSuccess(11, totalSteps, "verify-cnb"))
 
 	// Success summary
 	logger.Log.Info(strings.Repeat("=", 50))
 	logger.Log.Info("✅ Source build service installed successfully!")
-	fmt.Println()
 	logger.Log.Info("You can now use source code build in Rainbond.")
-	fmt.Println()
 
 	return nil
 }

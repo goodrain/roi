@@ -4,17 +4,17 @@ import "github.com/rainbond/rainbond-offline-installer/pkg/config/v1alpha1"
 
 // InstallConfig Rainbond安装配置
 type InstallConfig struct {
-	Version          string
-	Namespace        string
-	ChartPath        string
-	ImageRegistry    string
-	ImageNamespace   string
-	Values           map[string]interface{}
-	Database         DatabaseConfig
-	Storage          StorageConfig
-	Gateway          GatewayConfig
-	EnableHA         bool
-	NodeScheduling   NodeSchedulingConfig
+	Version        string
+	Namespace      string
+	ChartPath      string
+	ImageRegistry  string
+	ImageNamespace string
+	Values         map[string]interface{}
+	Database       DatabaseConfig
+	Storage        StorageConfig
+	Gateway        GatewayConfig
+	EnableHA       bool
+	NodeScheduling NodeSchedulingConfig
 }
 
 // DatabaseConfig 数据库配置
@@ -92,6 +92,7 @@ type PodStatus struct {
 	Name      string
 	Namespace string
 	Status    string
+	Reason    string
 	Ready     bool
 	Restarts  int32
 }
@@ -116,19 +117,19 @@ const (
 
 	// Timeouts
 	InstallTimeout = 1800 // 30分钟
-	CheckTimeout   = 300   // 5分钟
+	CheckTimeout   = 300  // 5分钟
 )
 
 // Component names
 const (
-	ComponentAPIServer    = "rbd-api"
-	ComponentApp          = "rbd-app-ui"
-	ComponentChaos        = "rbd-chaos"
-	ComponentEventLog     = "rbd-eventlog"
-	ComponentGateway      = "rbd-gateway"
-	ComponentHub          = "rbd-hub"
-	ComponentMonitor      = "rbd-monitor"
-	ComponentMQ           = "rbd-mq"
-	ComponentWebcli       = "rbd-webcli"
-	ComponentWorker       = "rbd-worker"
+	ComponentAPIServer = "rbd-api"
+	ComponentApp       = "rbd-app-ui"
+	ComponentChaos     = "rbd-chaos"
+	ComponentEventLog  = "rbd-eventlog"
+	ComponentGateway   = "rbd-gateway"
+	ComponentHub       = "rbd-hub"
+	ComponentMonitor   = "rbd-monitor"
+	ComponentMQ        = "rbd-mq"
+	ComponentWebcli    = "rbd-webcli"
+	ComponentWorker    = "rbd-worker"
 )

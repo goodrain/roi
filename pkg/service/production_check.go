@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/rainbond/rainbond-offline-installer/internal/check/production"
+	"github.com/rainbond/rainbond-offline-installer/pkg/logger"
 	"github.com/rainbond/rainbond-offline-installer/pkg/scope"
 )
 
@@ -52,7 +53,7 @@ func (s *ProductionCheckServiceImpl) PostCheck() error {
 
 // RunProductionChecks performs comprehensive production environment checks
 func (s *ProductionCheckServiceImpl) RunProductionChecks() error {
-	fmt.Println("  - Running production environment checks...")
+	logger.Log.Info("message: [production] Running production environment checks")
 
 	// Create SSH executors for all hosts
 	executors := make(map[string]production.SSHExecutor)
@@ -70,11 +71,11 @@ func (s *ProductionCheckServiceImpl) RunProductionChecks() error {
 	}
 
 	// Create production checker with adapter logger
-	logger := &productionCheckAdapterLogger{}
+	logAdapter := &productionCheckAdapterLogger{}
 	checker := production.NewProductionChecker(
 		s.clusterScope.Cluster,
 		executors,
-		logger,
+		logAdapter,
 		nil, // progress interface (not implemented yet)
 		production.DefaultProductionThresholds(),
 	)
@@ -93,11 +94,11 @@ func (s *ProductionCheckServiceImpl) RunProductionChecks() error {
 		// Build specific error message
 		errorSummary := s.buildErrorSummary(report)
 		if s.clusterScope.Options.SkipProductionCheck {
-			fmt.Println("\n    ⚠️  Production checks failed but continuing due to --skip-production-check")
-			fmt.Println(errorSummary)
+			logger.Log.Warn("warning: [production] Production checks failed but continuing due to --skip-production-check")
+			logger.Log.Warn(errorSummary)
 		} else {
-			fmt.Println("\n    ✗ Production checks FAILED - environment does not meet requirements")
-			fmt.Println(errorSummary)
+			logger.Log.Error("failed: [production] Production checks failed - environment does not meet requirements")
+			logger.Log.Error(errorSummary)
 
 			// Check if any node has disk space issues - this is a critical error that cannot be bypassed
 			hasDiskSpaceError := false
@@ -114,8 +115,8 @@ func (s *ProductionCheckServiceImpl) RunProductionChecks() error {
 			}
 
 			if hasDiskSpaceError {
-				logger.Error("❌ Installation cannot continue: One or more nodes have insufficient disk space")
-				logger.Error("   Please free up disk space or use systems with adequate storage")
+				logger.Log.Error("❌ Installation cannot continue: One or more nodes have insufficient disk space")
+				logger.Log.Error("   Please free up disk space or use systems with adequate storage")
 				return fmt.Errorf("installation cancelled: insufficient disk space on one or more nodes")
 			}
 
@@ -123,10 +124,10 @@ func (s *ProductionCheckServiceImpl) RunProductionChecks() error {
 			if err := s.confirmContinue(); err != nil {
 				return err
 			}
-			fmt.Println("\n    ⚠️  Continuing installation despite failed checks...")
+			logger.Log.Warn("warning: [production] Continuing installation despite failed checks")
 		}
 	} else {
-		fmt.Println("\n    ✓ All production checks passed")
+		logger.Log.Info("success: [production] All production checks passed")
 	}
 
 	return nil
@@ -134,63 +135,16 @@ func (s *ProductionCheckServiceImpl) RunProductionChecks() error {
 
 // displayReport displays the production check report
 func (s *ProductionCheckServiceImpl) displayReport(report *production.ProductionCheckReport) {
-	fmt.Println("\n    === Production Check Results ===")
-
-	// Hardware results
-	fmt.Println("\n    Hardware Checks:")
-	for nodeName, result := range report.HardwareResults {
-		status := "✓"
-		if !result.Pass {
-			status = "✗"
-		}
-		fmt.Printf("      %s %s: %d cores, %dGB RAM, %dGB disk\n",
-			status, nodeName, result.CPUCores, result.MemoryGB, result.DiskSpaceGB)
-
-		// Show warnings
-		for _, warning := range result.Warnings {
-			fmt.Printf("        ⚠️  %s\n", warning)
-		}
-
-		// Show errors
-		for _, errMsg := range result.Errors {
-			fmt.Printf("        ✗ %s\n", errMsg)
+	for _, line := range renderProductionReportLines(report) {
+		switch line.level {
+		case "warning":
+			logger.Log.Warn(line.text)
+		case "error":
+			logger.Log.Error(line.text)
+		default:
+			logger.Log.Info(line.text)
 		}
 	}
-
-	// Disk IO results
-	if len(report.DiskIOResults) > 0 {
-		fmt.Println("\n    Disk I/O Checks:")
-		for key, result := range report.DiskIOResults {
-			status := "✓"
-			if !result.Pass {
-				status = "✗"
-			}
-			fmt.Printf("      %s %s: Read %.0f MB/s, Write %.0f MB/s, %d/%d IOPS\n",
-				status, key, result.ReadMBps, result.WriteMBps, result.ReadIOPS, result.WriteIOPS)
-			if result.Message != "" {
-				fmt.Printf("        %s\n", result.Message)
-			}
-		}
-	}
-
-	// Network results
-	if len(report.NetworkResults) > 0 {
-		fmt.Println("\n    Network Checks:")
-		for _, result := range report.NetworkResults {
-			status := "✓"
-			if !result.Pass {
-				status = "✗"
-			}
-			fmt.Printf("      %s %s → %s: %.2fms latency, %.0f Mbps, %.2f%% loss\n",
-				status, result.SourceNode, result.TargetNode,
-				result.Latency, result.Bandwidth, result.PacketLoss)
-			if result.Message != "" {
-				fmt.Printf("        %s\n", result.Message)
-			}
-		}
-	}
-
-	fmt.Printf("\n    Duration: %v\n", report.Duration)
 }
 
 // buildErrorSummary builds a concise summary of what failed
@@ -323,13 +277,13 @@ func (l *productionCheckAdapterLogger) Debug(format string, v ...interface{}) {
 }
 
 func (l *productionCheckAdapterLogger) Info(format string, v ...interface{}) {
-	fmt.Printf("    [Check] "+format+"\n", v...)
+	logger.Log.Info(fmt.Sprintf("message: [production] "+format, v...))
 }
 
 func (l *productionCheckAdapterLogger) Warn(format string, v ...interface{}) {
-	fmt.Printf("    [Check WARN] "+format+"\n", v...)
+	logger.Log.Warn(fmt.Sprintf("warning: [production] "+format, v...))
 }
 
 func (l *productionCheckAdapterLogger) Error(format string, v ...interface{}) {
-	fmt.Printf("    [Check ERROR] "+format+"\n", v...)
+	logger.Log.Error(fmt.Sprintf("error: [production] "+format, v...))
 }

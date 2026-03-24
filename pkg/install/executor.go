@@ -70,15 +70,15 @@ func (e *Executor) Execute() error {
 
 	// Execute each phase
 	for i, phase := range phases {
-		logger.Log.Phase(i+1, len(phases), phase)
-		logger.Log.Info(strings.Repeat("-", 50))
+		phaseIndex := i + 1
+		logger.Log.Info(renderPhaseHeader(phaseIndex, len(phases), phase))
 
 		if err := e.executePhase(phase); err != nil {
-			logger.Log.Failure("Phase %s failed: %v", phase, err)
+			logger.Log.Error(renderPhaseFailure(phaseIndex, len(phases), phase, err.Error()))
 			return fmt.Errorf("phase %s failed: %w", phase, err)
 		}
 
-		logger.Log.Success("Phase %s completed\n", phase)
+		logger.Log.Info(renderPhaseSuccess(phaseIndex, len(phases), phase))
 	}
 
 	logger.Log.Info("✅ Installation completed successfully!")

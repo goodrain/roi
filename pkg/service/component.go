@@ -9,6 +9,7 @@ import (
 	"github.com/rainbond/rainbond-offline-installer/internal/rainbond"
 	"github.com/rainbond/rainbond-offline-installer/internal/registry"
 	"github.com/rainbond/rainbond-offline-installer/pkg/config/v1alpha1"
+	"github.com/rainbond/rainbond-offline-installer/pkg/logger"
 	"github.com/rainbond/rainbond-offline-installer/pkg/scope"
 )
 
@@ -89,7 +90,7 @@ func (s *ComponentServiceImpl) PostCheck() error {
 
 // InstallHelm installs Helm
 func (s *ComponentServiceImpl) InstallHelm() error {
-	fmt.Println("  - Installing Helm...")
+	logger.Log.Info(renderComponentHeader("InstallHelm", "Install Helm"))
 
 	firstMaster := s.clusterScope.Cluster.GetFirstMaster()
 	if firstMaster == nil {
@@ -104,7 +105,7 @@ func (s *ComponentServiceImpl) InstallHelm() error {
 	// Check if Helm is already installed
 	stdout, _, err := conn.RunCommand("helm version 2>/dev/null")
 	if err == nil && strings.Contains(stdout, "version") {
-		fmt.Println("    ✓ Helm already installed")
+		logger.Log.Info(renderComponentMessage("InstallHelm", "Helm already installed"))
 		return nil
 	}
 
@@ -132,7 +133,7 @@ helm version
 		return fmt.Errorf("failed to install Helm (stderr: %s): %w", stderr, err)
 	}
 
-	fmt.Printf("    ✓ Helm installed: %s\n", strings.Split(stdout, "\n")[0])
+	logger.Log.Info(renderComponentSuccess("InstallHelm", fmt.Sprintf("Helm installed: %s", strings.Split(stdout, "\n")[0])))
 	return nil
 }
 
@@ -397,11 +398,11 @@ func (s *ComponentServiceImpl) waitForHarborReady(conn scope.SSHConnection, name
 
 // InstallMySQL installs MySQL cluster
 func (s *ComponentServiceImpl) InstallMySQL() error {
-	fmt.Println("  - Installing MySQL cluster...")
+	logger.Log.Info(renderComponentHeader("InstallMySQL", "Install MySQL cluster"))
 
 	cluster := s.clusterScope.Cluster
 	if !cluster.Database.MySQL.Enabled {
-		fmt.Println("    MySQL is disabled, skipping")
+		logger.Log.Info(renderComponentMessage("InstallMySQL", "MySQL is disabled, skipping"))
 		return nil
 	}
 
@@ -416,17 +417,17 @@ func (s *ComponentServiceImpl) InstallMySQL() error {
 		return fmt.Errorf("MySQL installation failed: %w", err)
 	}
 
-	fmt.Println("    ✓ MySQL cluster installed successfully")
+	logger.Log.Info(renderComponentSuccess("InstallMySQL", "MySQL cluster installed successfully"))
 	return nil
 }
 
 // InstallRainbond installs Rainbond platform
 func (s *ComponentServiceImpl) InstallRainbond() error {
-	fmt.Println("  - Installing Rainbond platform...")
+	logger.Log.Info(renderComponentHeader("InstallRainbond", "Install Rainbond platform"))
 
 	cluster := s.clusterScope.Cluster
 	if cluster.Rainbond.Version == "" {
-		fmt.Println("    Rainbond is not configured, skipping")
+		logger.Log.Info(renderComponentMessage("InstallRainbond", "Rainbond is not configured, skipping"))
 		return nil
 	}
 
@@ -441,7 +442,6 @@ func (s *ComponentServiceImpl) InstallRainbond() error {
 		return fmt.Errorf("Rainbond installation failed: %w", err)
 	}
 
-	fmt.Println("    ✓ Rainbond platform installed successfully")
+	logger.Log.Info(renderComponentSuccess("InstallRainbond", "Rainbond platform installed successfully"))
 	return nil
 }
-

@@ -24,7 +24,7 @@ const (
 // MySQLConfig MySQL集群配置
 type MySQLConfig struct {
 	// 基础配置
-	Enabled             bool `yaml:"enabled"`
+	Enabled             bool   `yaml:"enabled"`
 	MasterPassword      string `yaml:"masterPassword"`      // root密码
 	ReplicationPassword string `yaml:"replicationPassword"` // 主从复制密码
 	ReplicaCount        int    `yaml:"replicaCount"`        // 副本数量(secondary节点数)
@@ -79,4 +79,16 @@ type DeploymentStatus struct {
 	ChartVersion string
 	Status       string
 	Message      string
+	Ready        bool
+	ReadyPods    int
+	ExpectedPods int
+	Pods         []PodStatus
+}
+
+type PodStatus struct {
+	Name     string
+	Status   string
+	Reason   string
+	Ready    bool
+	Restarts int32
 }

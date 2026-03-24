@@ -264,14 +264,19 @@ func (s *Service) installHelmChart(_ *chart.Chart, values map[string]interface{}
 // waitForDeployment 等待部署就绪
 func (s *Service) waitForDeployment() error {
 	logger.Log.Info("Waiting for Rainbond deployment to be ready...")
+	reporter := logger.NewEventReporter("[InstallRainbond] Install Rainbond platform", func(msg string) {
+		fmt.Println("  " + msg)
+	})
 
 	// 1. 先等待 operator 就绪
-	if err := s.waitForOperator(); err != nil {
+	if err := s.waitForOperator(reporter); err != nil {
+		reporter.Failure(fmt.Sprintf("failed: [%s] Install Rainbond platform timed out", s.config.Namespace))
 		return err
 	}
 
 	// 2. operator 就绪后，等待几秒让它开始创建资源
-	logger.Log.Info("Waiting for operator to create Rainbond components...")
+	reporter.Emit(fmt.Sprintf("message: [%s] rainbond-operator is ready", s.config.Namespace))
+	reporter.Emit(fmt.Sprintf("message: [%s] waiting for operator to create Rainbond components", s.config.Namespace))
 	time.Sleep(10 * time.Second)
 
 	// 3. 使用原有逻辑等待所有 pods 就绪
@@ -281,24 +286,28 @@ func (s *Service) waitForDeployment() error {
 		status, err := s.getDeploymentStatus()
 		if err != nil {
 			logger.Log.Debugf("Get deployment status: %v", err)
+			reporter.Update("deployment", []string{
+				fmt.Sprintf("message: [%s] waiting for Rainbond resources to appear", s.config.Namespace),
+			})
 			time.Sleep(10 * time.Second)
 			continue
 		}
 
 		if status.Ready {
-			logger.Log.Info("✓ Rainbond deployment is ready")
+			reporter.Success(fmt.Sprintf("success: [%s] Rainbond deployment is ready", s.config.Namespace))
 			return nil
 		}
 
-		logger.Log.Infof("Waiting... (%s)", status.Message)
+		reporter.Update("deployment", renderDeploymentWaitLines(status))
 		time.Sleep(15 * time.Second)
 	}
 
+	reporter.Failure(fmt.Sprintf("failed: [%s] Install Rainbond platform timed out", s.config.Namespace))
 	return fmt.Errorf("timeout waiting for deployment to be ready")
 }
 
 // waitForOperator 等待 operator 就绪
-func (s *Service) waitForOperator() error {
+func (s *Service) waitForOperator(reporter *logger.EventReporter) error {
 	logger.Log.Info("Waiting for rainbond-operator to be ready...")
 	deadline := time.Now().Add(5 * time.Minute)
 
@@ -311,18 +320,23 @@ func (s *Service) waitForOperator() error {
 		)
 		if err != nil {
 			logger.Log.Debugf("Waiting for operator deployment: %v", err)
+			if reporter != nil {
+				reporter.Update("operator", []string{
+					fmt.Sprintf("message: [%s] waiting for rainbond-operator deployment to appear", s.config.Namespace),
+				})
+			}
 			time.Sleep(5 * time.Second)
 			continue
 		}
 
 		// 检查 deployment 是否就绪
 		if deploy.Status.ReadyReplicas > 0 && deploy.Status.ReadyReplicas == deploy.Status.Replicas {
-			logger.Log.Info("✓ rainbond-operator is ready")
 			return nil
 		}
 
-		logger.Log.Infof("Waiting for operator... (%d/%d replicas ready)",
-			deploy.Status.ReadyReplicas, deploy.Status.Replicas)
+		if reporter != nil {
+			reporter.Update("operator", renderOperatorWaitLines(s.config.Namespace, deploy.Status.ReadyReplicas, deploy.Status.Replicas))
+		}
 		time.Sleep(5 * time.Second)
 	}
 
@@ -373,19 +387,7 @@ func (s *Service) getDeploymentStatus() (*DeploymentStatus, error) {
 	readyPods := 0
 
 	for _, pod := range pods.Items {
-		podStatus := PodStatus{
-			Name:      pod.Name,
-			Namespace: pod.Namespace,
-			Status:    string(pod.Status.Phase),
-		}
-
-		// 检查容器状态
-		for _, cs := range pod.Status.ContainerStatuses {
-			podStatus.Restarts += cs.RestartCount
-			if cs.Ready {
-				podStatus.Ready = true
-			}
-		}
+		podStatus := buildRainbondPodStatus(pod)
 
 		if podStatus.Ready && pod.Status.Phase == corev1.PodRunning {
 			readyPods++
@@ -403,6 +405,51 @@ func (s *Service) getDeploymentStatus() (*DeploymentStatus, error) {
 	}
 
 	return status, nil
+}
+
+func buildRainbondPodStatus(pod corev1.Pod) PodStatus {
+	podStatus := PodStatus{
+		Name:      pod.Name,
+		Namespace: pod.Namespace,
+		Status:    string(pod.Status.Phase),
+		Reason:    rainbondPodReason(pod),
+	}
+
+	readyContainers := 0
+	for _, cs := range pod.Status.ContainerStatuses {
+		podStatus.Restarts += cs.RestartCount
+		if cs.Ready {
+			readyContainers++
+		}
+	}
+	if len(pod.Status.ContainerStatuses) > 0 && readyContainers == len(pod.Status.ContainerStatuses) {
+		podStatus.Ready = true
+	}
+
+	return podStatus
+}
+
+func rainbondPodReason(pod corev1.Pod) string {
+	for _, cs := range pod.Status.InitContainerStatuses {
+		if cs.State.Waiting != nil && cs.State.Waiting.Reason != "" {
+			return cs.State.Waiting.Reason
+		}
+		if cs.State.Terminated != nil && cs.State.Terminated.Reason != "" && cs.State.Terminated.ExitCode != 0 {
+			return cs.State.Terminated.Reason
+		}
+	}
+	for _, cs := range pod.Status.ContainerStatuses {
+		if cs.State.Waiting != nil && cs.State.Waiting.Reason != "" {
+			return cs.State.Waiting.Reason
+		}
+		if cs.State.Terminated != nil && cs.State.Terminated.Reason != "" && cs.State.Terminated.ExitCode != 0 {
+			return cs.State.Terminated.Reason
+		}
+	}
+	if pod.Status.Reason != "" {
+		return pod.Status.Reason
+	}
+	return string(pod.Status.Phase)
 }
 
 // initKubeClient 初始化Kubernetes客户端

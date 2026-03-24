@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/rainbond/rainbond-offline-installer/internal/rke2"
+	"github.com/rainbond/rainbond-offline-installer/pkg/logger"
 	"github.com/rainbond/rainbond-offline-installer/pkg/scope"
 )
 
@@ -142,20 +143,27 @@ func (s *KubernetesServiceImpl) GetKubeconfig() (string, error) {
 // WaitForReady waits for Kubernetes to be ready
 func (s *KubernetesServiceImpl) WaitForReady() error {
 	conn := s.machineScope.Connection
+	reporter := logger.NewEventReporter("[WaitKubernetes] Wait for Kubernetes readiness", func(msg string) {
+		logger.Log.Info("  " + msg)
+	})
 
 	maxRetries := 60 // 10 minutes
 	for i := 0; i < maxRetries; i++ {
 		// Check if kubectl works
 		stdout, _, err := conn.RunCommand("export KUBECONFIG=/etc/rancher/rke2/rke2.yaml && kubectl get nodes")
 		if err == nil && strings.Contains(stdout, "Ready") {
+			reporter.Success(renderComponentSuccess(s.machineScope.Host.Name, "Kubernetes is ready"))
 			return nil
 		}
 
 		time.Sleep(10 * time.Second)
 		if i%6 == 0 {
-			fmt.Printf("      ... waiting for Kubernetes to be ready (%d/%d)\n", i/6, maxRetries/6)
+			reporter.Update("ready", []string{
+				renderKubernetesWaitLine(s.machineScope.Host.Name, i/6, maxRetries/6),
+			})
 		}
 	}
 
+	reporter.Failure(fmt.Sprintf("failed: [%s] Kubernetes did not become ready in time", s.machineScope.Host.Name))
 	return fmt.Errorf("timeout waiting for Kubernetes to be ready")
 }
