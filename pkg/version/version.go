@@ -1,5 +1,7 @@
 package version
 
+import "strings"
+
 // These variables are set at build time using -ldflags
 // Example:
 //
@@ -33,4 +35,12 @@ const (
 // GetShortVersion returns version info in short format
 func GetShortVersion() string {
 	return "roi " + Version + " (rainbond " + RainbondVersion + ")"
+}
+
+// NormalizeRainbondArtifactVersion converts a Rainbond release version like
+// "v6.6.2-release" to the artifact version used by chart and package URLs.
+func NormalizeRainbondArtifactVersion(ver string) string {
+	ver = strings.TrimPrefix(ver, "v")
+	ver = strings.TrimSuffix(ver, "-release")
+	return ver
 }

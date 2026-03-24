@@ -2,7 +2,6 @@ package packages
 
 import (
 	"fmt"
-	"strings"
 
 	"github.com/rainbond/rainbond-offline-installer/pkg/version"
 )
@@ -21,9 +20,7 @@ func GetRainbondPackages(ver, arch string) []Package {
 		rainbondArch = "amd64"
 	}
 
-	// Chart 保持完整版本号，镜像包沿用已有的简化版本号规则。
-	imageVersion := strings.TrimPrefix(ver, "v")
-	imageVersion = strings.TrimSuffix(imageVersion, "-release")
+	artifactVersion := version.NormalizeRainbondArtifactVersion(ver)
 
 	packages := []Package{
 		// Rainbond Helm Chart (固定文件名，不带版本号)
@@ -34,7 +31,7 @@ func GetRainbondPackages(ver, arch string) []Package {
 			Arch:      "all",
 			URLs: []string{
 				// Rainbond Helm 仓库
-				fmt.Sprintf("https://chart.rainbond.com/charts/rainbond-%s.tgz", ver),
+				fmt.Sprintf("https://chart.rainbond.com/charts/rainbond-%s.tgz", artifactVersion),
 			},
 			LocalPath: "rainbond.tgz",
 			Size:      41 * 1024, // ~41KB, chart.rainbond.com 不支持 HEAD 请求
@@ -48,7 +45,7 @@ func GetRainbondPackages(ver, arch string) []Package {
 			Version:   ver,
 			Arch:      arch,
 			URLs: []string{
-				fmt.Sprintf("https://pkg.rainbond.com/roi/rainbond-images-%s-%s.tar.zst", imageVersion, rainbondArch),
+				fmt.Sprintf("https://pkg.rainbond.com/roi/rainbond-images-%s-%s.tar.zst", artifactVersion, rainbondArch),
 			},
 			LocalPath: fmt.Sprintf("rainbond-images-%s.tar.zst", rainbondArch),
 			Size:      0, // fetched from server

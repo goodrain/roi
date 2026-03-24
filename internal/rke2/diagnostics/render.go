@@ -95,39 +95,31 @@ func RenderFailureSummary(ctx Context, diag *Diagnosis) string {
 	}
 
 	var b strings.Builder
-	writeLine(&b, "RKE2 failed during step: %s", ctx.StepName())
-	writeLine(&b, "Host: %s", ctx.Host)
-	writeLine(&b, "Stage: %s", diag.Stage.DisplayName())
-	writeLine(&b, "")
+	host := formatHost(ctx)
+	writeLine(&b, "failed: [%s] %s timed out", host, ctx.StepName())
+	writeLine(&b, "message: [%s] stage: %s", host, diag.Stage.DisplayName())
 
 	if len(diag.EvidenceLines) > 0 {
-		writeLine(&b, "Key evidence:")
 		for _, line := range diag.EvidenceLines {
-			writeLine(&b, "- %s", line)
+			writeLine(&b, "message: [%s] evidence: %s", host, line)
 		}
-		writeLine(&b, "")
 	}
 
 	if len(diag.PossibleCauses) > 0 {
-		writeLine(&b, "Possible causes:")
-		for i, cause := range diag.PossibleCauses {
-			writeLine(&b, "%d. %s", i+1, cause)
+		for _, cause := range diag.PossibleCauses {
+			writeLine(&b, "message: [%s] possible cause: %s", host, cause)
 		}
-		writeLine(&b, "")
 	}
 
 	if len(diag.WhatToCheck) > 0 {
-		writeLine(&b, "What to check:")
 		for _, item := range diag.WhatToCheck {
-			writeLine(&b, "- %s", item)
+			writeLine(&b, "message: [%s] check: %s", host, item)
 		}
-		writeLine(&b, "")
 	}
 
 	if len(diag.DetailCommands) > 0 {
-		writeLine(&b, "Detail logs:")
 		for _, cmd := range diag.DetailCommands {
-			writeLine(&b, "- %s", cmd)
+			writeLine(&b, "command: [%s] %s", host, cmd)
 		}
 	}
 

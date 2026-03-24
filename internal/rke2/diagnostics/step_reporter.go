@@ -3,6 +3,7 @@ package diagnostics
 import (
 	"fmt"
 	"strings"
+	"unicode"
 )
 
 type StepProgressReporter struct {
@@ -10,7 +11,7 @@ type StepProgressReporter struct {
 	report       func(string)
 	currentStage Stage
 	currentLines []string
-	hasStage     bool
+	hasHeader    bool
 }
 
 func NewStepProgressReporter(ctx Context, report func(string)) *StepProgressReporter {
@@ -25,18 +26,16 @@ func NewStepProgressReporter(ctx Context, report func(string)) *StepProgressRepo
 }
 
 func (r *StepProgressReporter) Advance(stage Stage, snap ProbeSnapshot) {
-	header, lines := renderStepBlock(stage, snap)
+	lines := renderStepLines(r.ctx, stage, snap)
 
-	if !r.hasStage || r.currentStage != stage {
-		if r.hasStage {
-			r.report("  done")
-			r.report("")
-		}
+	if !r.hasHeader {
+		r.report("  " + formatModuleHeader(r.ctx))
+		r.hasHeader = true
+	}
 
-		r.report(fmt.Sprintf("  [%s]", header))
+	if r.currentStage != stage {
 		r.currentStage = stage
 		r.currentLines = nil
-		r.hasStage = true
 	}
 
 	for i, line := range lines {
@@ -48,71 +47,138 @@ func (r *StepProgressReporter) Advance(stage Stage, snap ProbeSnapshot) {
 	r.currentLines = lines
 }
 
-func (r *StepProgressReporter) Finish() {
-	if !r.hasStage {
-		return
+func (r *StepProgressReporter) Success(message string) {
+	if !r.hasHeader {
+		r.report("  " + formatModuleHeader(r.ctx))
+		r.hasHeader = true
 	}
-
-	r.report("  done")
-	r.report("")
+	r.report(fmt.Sprintf("  success: [%s] %s", formatHost(r.ctx), message))
 	r.currentStage = ""
 	r.currentLines = nil
-	r.hasStage = false
 }
 
-func renderStepBlock(stage Stage, snap ProbeSnapshot) (string, []string) {
+func (r *StepProgressReporter) Finish() {
+	r.currentStage = ""
+	r.currentLines = nil
+}
+
+func renderStepLines(ctx Context, stage Stage, snap ProbeSnapshot) []string {
+	var lines []string
+
 	switch stage {
 	case StageWaitServiceActive:
-		return "systemd starting 1/4", []string{
-			fmt.Sprintf("service=%s", boolLabel(snap.ServiceActive, "active", "inactive")),
-			fmt.Sprintf("kubeconfig=%s", boolLabel(snap.KubeconfigExists, "exists", "missing")),
-			fmt.Sprintf(":9345=%s", boolLabel(snap.Port9345Listening, "up", "down")),
-		}
+		lines = append(lines, fmt.Sprintf(
+			"message: [%s] waiting for rke2-server startup: service %s, kubeconfig %s, supervisor port :9345 %s",
+			formatHost(ctx),
+			boolLabel(snap.ServiceActive, "active", "inactive"),
+			boolLabel(snap.KubeconfigExists, "exists", "missing"),
+			boolLabel(snap.Port9345Listening, "up", "down"),
+		))
 	case StageWaitAPIReady:
-		return "api ready 2/4", []string{
-			fmt.Sprintf(":6443=%s", boolLabel(snap.Port6443Listening, "up", "down")),
-			fmt.Sprintf("kubectl=%s", boolLabel(snap.KubectlOK, "ok", "failed")),
-		}
+		lines = append(lines, fmt.Sprintf(
+			"message: [%s] waiting for Kubernetes API: port :6443 %s, kubectl %s",
+			formatHost(ctx),
+			boolLabel(snap.Port6443Listening, "up", "down"),
+			boolLabel(snap.KubectlOK, "ok", "failed"),
+		))
 	case StageWaitKubeSystemPods:
-		return "kube-system ready 3/4", []string{
-			fmt.Sprintf("ready=%d/%d", snap.KubeSystemReadyPods, snap.KubeSystemTotalPods),
-			fmt.Sprintf("reasons=%s", reasonSummary(snap.ReasonCounts)),
-			fmt.Sprintf("not_ready=%s", podSummary(snap.NotReadyPods)),
-		}
+		lines = append(lines, renderKubeSystemLines(ctx, snap)...)
 	case StageWaitClusterReady:
-		expected := snap.ExpectedNodes
-		if expected == 0 {
-			expected = max(snap.RegisteredCount, snap.ReadyCount)
-		}
-		return "cluster ready 1/1", []string{
-			fmt.Sprintf("registered=%d/%d", snap.RegisteredCount, expected),
-			fmt.Sprintf("ready=%d/%d", snap.ReadyCount, expected),
-			fmt.Sprintf("not_ready_nodes=%s", stringSummary(snap.NotReadyNodes)),
-			fmt.Sprintf("kube-system=%d/%d", snap.KubeSystemReadyPods, snap.KubeSystemTotalPods),
-			fmt.Sprintf("reasons=%s", reasonSummary(snap.ReasonCounts)),
-		}
+		lines = append(lines, renderClusterReadyLines(ctx, snap)...)
 	case StageWaitNodeRegistered:
-		return "node registered 1/2", []string{
-			fmt.Sprintf("service=%s", boolLabel(snap.ServiceActive, "active", "inactive")),
-			fmt.Sprintf("node_registered=%s", boolLabel(snap.NodeRegistered, "yes", "no")),
-		}
+		lines = append(lines, fmt.Sprintf(
+			"message: [%s] waiting for node registration: service %s, node registration %s",
+			formatHost(ctx),
+			boolLabel(snap.ServiceActive, "active", "inactive"),
+			boolLabel(snap.NodeRegistered, "done", "pending"),
+		))
 	case StageWaitNodeReady:
-		return "node ready 2/2", []string{
-			fmt.Sprintf("service=%s", boolLabel(snap.ServiceActive, "active", "inactive")),
-			fmt.Sprintf("node_ready=%s", boolLabel(snap.NodeReady, "yes", "no")),
-		}
+		lines = append(lines, fmt.Sprintf(
+			"message: [%s] waiting for node readiness: service %s, node registered %s, node ready %s",
+			formatHost(ctx),
+			boolLabel(snap.ServiceActive, "active", "inactive"),
+			boolLabel(snap.NodeRegistered, "yes", "no"),
+			boolLabel(snap.NodeReady, "yes", "no"),
+		))
 	default:
-		return stage.DisplayName(), []string{
-			fmt.Sprintf("service=%s", boolLabel(snap.ServiceActive, "active", "inactive")),
-		}
+		lines = append(lines, fmt.Sprintf(
+			"message: [%s] waiting for %s: service %s",
+			formatHost(ctx),
+			stage.DisplayName(),
+			boolLabel(snap.ServiceActive, "active", "inactive"),
+		))
 	}
+
+	if line := latestRelevantLine(snap); line != "" {
+		lines = append(lines, "stdout: ["+formatHost(ctx)+"] "+truncateLine(line, 180))
+	}
+
+	return lines
 }
 
-func reasonSummary(reasonCounts map[string]int) string {
-	if len(reasonCounts) == 0 {
-		return "none"
+func renderKubeSystemLines(ctx Context, snap ProbeSnapshot) []string {
+	host := formatHost(ctx)
+	if snap.KubeSystemTotalPods == 0 {
+		return []string{
+			fmt.Sprintf("message: [%s] waiting for kube-system pods to appear", host),
+		}
 	}
-	return formatReasonCounts(reasonCounts)
+
+	lines := []string{
+		fmt.Sprintf(
+			"message: [%s] waiting for kube-system pods (%d/%d ready): %s",
+			host,
+			snap.KubeSystemReadyPods,
+			snap.KubeSystemTotalPods,
+			podSummary(snap.NotReadyPods),
+		),
+	}
+	if len(snap.ReasonCounts) > 0 {
+		lines = append(lines, fmt.Sprintf("message: [%s] blocking states: %s", host, formatReasonCounts(snap.ReasonCounts)))
+	}
+	return lines
+}
+
+func renderClusterReadyLines(ctx Context, snap ProbeSnapshot) []string {
+	host := formatHost(ctx)
+	expected := snap.ExpectedNodes
+	if expected == 0 {
+		expected = max(snap.RegisteredCount, snap.ReadyCount)
+	}
+
+	lines := []string{
+		fmt.Sprintf(
+			"message: [%s] waiting for cluster readiness: registered %d/%d, ready %d/%d, waiting nodes %s",
+			host,
+			snap.RegisteredCount,
+			expected,
+			snap.ReadyCount,
+			expected,
+			stringSummary(snap.NotReadyNodes),
+		),
+	}
+	if snap.KubeSystemTotalPods > 0 {
+		if len(snap.NotReadyPods) > 0 {
+			lines = append(lines, fmt.Sprintf(
+				"message: [%s] kube-system pods %d/%d ready: %s",
+				host,
+				snap.KubeSystemReadyPods,
+				snap.KubeSystemTotalPods,
+				podSummary(snap.NotReadyPods),
+			))
+		} else {
+			lines = append(lines, fmt.Sprintf(
+				"message: [%s] kube-system pods %d/%d ready",
+				host,
+				snap.KubeSystemReadyPods,
+				snap.KubeSystemTotalPods,
+			))
+		}
+	}
+	if len(snap.ReasonCounts) > 0 {
+		lines = append(lines, fmt.Sprintf("message: [%s] blocking states: %s", host, formatReasonCounts(snap.ReasonCounts)))
+	}
+	return lines
 }
 
 func podSummary(pods []PodStatus) string {
@@ -125,14 +191,93 @@ func podSummary(pods []PodStatus) string {
 		if i >= 5 {
 			break
 		}
-		names = append(names, pod.Name)
+		names = append(names, fmt.Sprintf("%s(%s)", pod.Name, podStatusLabel(pod)))
 	}
-	return strings.Join(names, ",")
+	if extra := len(pods) - len(names); extra > 0 {
+		names = append(names, fmt.Sprintf("+%d more", extra))
+	}
+	return strings.Join(names, ", ")
 }
 
 func stringSummary(values []string) string {
 	if len(values) == 0 {
 		return "none"
 	}
-	return strings.Join(values, ",")
+	return strings.Join(values, ", ")
+}
+
+func podStatusLabel(pod PodStatus) string {
+	if pod.Reason != "" {
+		return pod.Reason
+	}
+	if pod.Status != "" {
+		return pod.Status
+	}
+	return "unknown"
+}
+
+func formatModuleHeader(ctx Context) string {
+	step := ctx.StepName()
+	return fmt.Sprintf("[%s] %s", moduleName(step), step)
+}
+
+func moduleName(step string) string {
+	var out strings.Builder
+	var word []rune
+
+	flush := func() {
+		if len(word) == 0 {
+			return
+		}
+		out.WriteRune(unicode.ToUpper(word[0]))
+		for _, r := range word[1:] {
+			out.WriteRune(r)
+		}
+		word = word[:0]
+	}
+
+	for _, r := range step {
+		if unicode.IsLetter(r) || unicode.IsDigit(r) {
+			word = append(word, r)
+			continue
+		}
+		flush()
+	}
+	flush()
+
+	if out.Len() == 0 {
+		return "RKE2"
+	}
+	return out.String()
+}
+
+func formatHost(ctx Context) string {
+	if strings.TrimSpace(ctx.Host) != "" {
+		return ctx.Host
+	}
+	return "unknown"
+}
+
+func latestRelevantLine(snap ProbeSnapshot) string {
+	for i := len(snap.JournalHighlights) - 1; i >= 0; i-- {
+		if line := strings.TrimSpace(snap.JournalHighlights[i]); line != "" {
+			return line
+		}
+	}
+	for i := len(snap.ServiceStatusLines) - 1; i >= 0; i-- {
+		if line := strings.TrimSpace(snap.ServiceStatusLines[i]); line != "" {
+			return line
+		}
+	}
+	return ""
+}
+
+func truncateLine(line string, limit int) string {
+	if limit <= 0 || len(line) <= limit {
+		return line
+	}
+	if limit <= 3 {
+		return line[:limit]
+	}
+	return line[:limit-3] + "..."
 }

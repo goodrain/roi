@@ -93,6 +93,7 @@ func TestWaitServerReadyWithReporterShowsProgress(t *testing.T) {
 			"/var/lib/rancher/rke2/bin/kubectl --kubeconfig /etc/rancher/rke2/rke2.yaml get pods -n kube-system --no-headers": {
 				{stdout: "coredns-abc 0/1 Pending 0 1m\n"},
 				{stdout: "coredns-abc 0/1 Pending 0 1m\n"},
+				{stdout: "coredns-abc 0/1 Pending 0 1m\n"},
 				{stdout: "coredns-abc 1/1 Running 0 1m\n"},
 				{stdout: "coredns-abc 1/1 Running 0 1m\n"},
 			},
@@ -134,16 +135,19 @@ func TestWaitServerReadyWithReporterShowsProgress(t *testing.T) {
 	}
 
 	joined := strings.Join(outputs, "\n")
-	if !strings.Contains(joined, "[systemd starting 1/4]") {
-		t.Fatalf("got output=%q, want systemd step block", joined)
+	for _, want := range []string{
+		"[InstallFirstServer] Install first server",
+		"message: [master1] waiting for rke2-server startup: service inactive, kubeconfig exists, supervisor port :9345 up",
+		"message: [master1] waiting for Kubernetes API: port :6443 down, kubectl failed",
+		"message: [master1] waiting for kube-system pods (0/1 ready): coredns-abc(Pending)",
+		"stdout: [master1] startup ok",
+		"success: [master1] RKE2 server is ready",
+	} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("got output=%q, want substring %q", joined, want)
+		}
 	}
-	if !strings.Contains(joined, "[api ready 2/4]") {
-		t.Fatalf("got output=%q, want api step block", joined)
-	}
-	if !strings.Contains(joined, "[kube-system ready 3/4]") {
-		t.Fatalf("got output=%q, want kube-system step block", joined)
-	}
-	if strings.Contains(joined, "Stage:") || strings.Contains(joined, "Host:") || strings.Contains(joined, "Elapsed:") {
-		t.Fatalf("got output=%q, want compact step block output", joined)
+	if strings.Contains(joined, "Stage:") || strings.Contains(joined, "Host:") || strings.Contains(joined, "Elapsed:") || strings.Contains(joined, "done") {
+		t.Fatalf("got output=%q, want Kubekey-style event output", joined)
 	}
 }

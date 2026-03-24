@@ -93,7 +93,7 @@ func TestStepProgressReporterEmitsHeadersAndOnlyChangedLines(t *testing.T) {
 	t.Parallel()
 
 	var outputs []string
-	reporter := NewStepProgressReporter(Context{Host: "master1"}, func(msg string) {
+	reporter := NewStepProgressReporter(Context{Host: "master1", StepTitle: "Install first server"}, func(msg string) {
 		outputs = append(outputs, msg)
 	})
 
@@ -101,35 +101,79 @@ func TestStepProgressReporterEmitsHeadersAndOnlyChangedLines(t *testing.T) {
 		ServiceActive:     false,
 		KubeconfigExists:  false,
 		Port9345Listening: false,
+		ServiceStatusLines: []string{
+			"Active: activating (auto-restart) since Mon 2026-03-23 22:00:00 CST; 2s ago",
+		},
 	})
 	reporter.Advance(StageWaitServiceActive, ProbeSnapshot{
 		ServiceActive:     false,
 		KubeconfigExists:  true,
 		Port9345Listening: true,
+		ServiceStatusLines: []string{
+			"Active: activating (start) since Mon 2026-03-23 22:00:04 CST; 1s ago",
+		},
 	})
 	reporter.Advance(StageWaitAPIReady, ProbeSnapshot{
 		Port6443Listening: false,
 		KubectlOK:         false,
+		JournalHighlights: []string{
+			"Waiting for API server to become available",
+		},
 	})
 
 	joined := strings.Join(outputs, "\n")
 	for _, want := range []string{
-		"[systemd starting 1/4]",
-		"service=inactive",
-		"kubeconfig=missing",
-		":9345=down",
-		"kubeconfig=exists",
-		":9345=up",
-		"[api ready 2/4]",
-		":6443=down",
-		"kubectl=failed",
+		"[InstallFirstServer] Install first server",
+		"message: [master1] waiting for rke2-server startup: service inactive, kubeconfig missing, supervisor port :9345 down",
+		"stdout: [master1] Active: activating (auto-restart) since Mon 2026-03-23 22:00:00 CST; 2s ago",
+		"message: [master1] waiting for rke2-server startup: service inactive, kubeconfig exists, supervisor port :9345 up",
+		"stdout: [master1] Active: activating (start) since Mon 2026-03-23 22:00:04 CST; 1s ago",
+		"message: [master1] waiting for Kubernetes API: port :6443 down, kubectl failed",
+		"stdout: [master1] Waiting for API server to become available",
 	} {
 		if !strings.Contains(joined, want) {
 			t.Fatalf("got output=%q, want substring %q", joined, want)
 		}
 	}
-	if strings.Contains(joined, "Elapsed:") || strings.Contains(joined, "Host:") || strings.Contains(joined, "Stage:") {
-		t.Fatalf("got output=%q, want step block format without verbose headers", joined)
+	if strings.Contains(joined, "Elapsed:") || strings.Contains(joined, "Host:") || strings.Contains(joined, "Stage:") || strings.Contains(joined, "done") {
+		t.Fatalf("got output=%q, want Kubekey-style event output", joined)
+	}
+}
+
+func TestRenderStepBlockShowsBlockingPodsAndRecentLog(t *testing.T) {
+	t.Parallel()
+
+	lines := renderStepLines(Context{Host: "master1"}, StageWaitKubeSystemPods, ProbeSnapshot{
+		KubeSystemReadyPods: 2,
+		KubeSystemTotalPods: 5,
+		NotReadyPods: []PodStatus{
+			{Name: "rke2-coredns-abc", Status: "Pending", Reason: "Pending"},
+			{Name: "rke2-metrics-server-abc", Status: "ContainerCreating", Reason: "ContainerCreating"},
+			{Name: "rke2-snapshot-controller-abc", Status: "ContainerCreating", Reason: "ContainerCreating"},
+			{Name: "rke2-canal-abc", Status: "Init:0/2", Reason: "Init:0/2"},
+			{Name: "cloud-controller-manager-abc", Status: "Pending", Reason: "Pending"},
+			{Name: "kube-proxy-abc", Status: "Running", Reason: "Running"},
+		},
+		ReasonCounts: map[string]int{
+			"ContainerCreating": 2,
+			"Init:0/2":          1,
+			"Pending":           2,
+			"Running":           1,
+		},
+		JournalHighlights: []string{
+			"failed to pull image goodrain.me/rke2-coredns:v1",
+		},
+	})
+
+	joined := strings.Join(lines, "\n")
+	for _, want := range []string{
+		"message: [master1] waiting for kube-system pods (2/5 ready): rke2-coredns-abc(Pending), rke2-metrics-server-abc(ContainerCreating), rke2-snapshot-controller-abc(ContainerCreating), rke2-canal-abc(Init:0/2), cloud-controller-manager-abc(Pending), +1 more",
+		"message: [master1] blocking states: ContainerCreating(2), Init:0/2(1), Pending(2), Running(1)",
+		"stdout: [master1] failed to pull image goodrain.me/rke2-coredns:v1",
+	} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("got lines=%q, want substring %q", joined, want)
+		}
 	}
 }
 
@@ -150,13 +194,12 @@ func TestRenderFailureSummary(t *testing.T) {
 	}, diag)
 
 	for _, want := range []string{
-		"RKE2 failed during step: Install first server",
-		"Host: master1",
-		"Stage: kube-system pods startup",
-		"Key evidence:",
-		"Possible causes:",
-		"What to check:",
-		"Detail logs:",
+		"failed: [master1] Install first server timed out",
+		"message: [master1] stage: kube-system pods startup",
+		"message: [master1] evidence: kube-system ready=9/14",
+		"message: [master1] possible cause: Offline images are missing or failed to import.",
+		"message: [master1] check: Confirm required offline images exist.",
+		"command: [master1] journalctl -u rke2-server -n 200 --no-pager",
 	} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("got output=%q, want substring %q", out, want)

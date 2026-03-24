@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/rainbond/rainbond-offline-installer/pkg/logger"
+	"github.com/rainbond/rainbond-offline-installer/pkg/version"
 )
 
 const (
@@ -45,7 +46,7 @@ func NewChartDownloader(version, destDir string) *ChartDownloader {
 func (d *ChartDownloader) Download() (string, error) {
 	// 构建Chart URL
 	// 格式: https://chart.rainbond.com/charts/rainbond-{version}.tgz
-	chartFileName := fmt.Sprintf("rainbond-%s.tgz", d.version)
+	chartFileName := chartFileName(d.version)
 	chartURL := fmt.Sprintf("%s/charts/%s", d.repoURL, chartFileName)
 
 	// 目标文件路径
@@ -155,6 +156,10 @@ func (d *ChartDownloader) downloadFile(url, destPath string) error {
 
 	logger.Log.ProgressDone()
 	return nil
+}
+
+func chartFileName(ver string) string {
+	return fmt.Sprintf("rainbond-%s.tgz", version.NormalizeRainbondArtifactVersion(ver))
 }
 
 // GetChartPath 获取Chart文件路径（从本地离线包）

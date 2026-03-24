@@ -130,13 +130,13 @@ func waitForNodesWithReporter(conn Connection, expectedCount int, ctx diagnostic
 	for time.Now().Before(deadline) {
 		snap, _ := diagnostics.CollectServerSnapshot(conn, ctx)
 		snap.ExpectedNodes = expectedCount
-		progress.Advance(diagnostics.StageWaitClusterReady, snap)
 
 		if snap.RegisteredCount >= expectedCount && snap.ReadyCount >= expectedCount {
-			progress.Finish()
-			logger.Log.Infof("[%s] All %d nodes are ready", conn.GetHost(), expectedCount)
+			progress.Success(fmt.Sprintf("All %d nodes are ready", expectedCount))
 			return nil
 		}
+
+		progress.Advance(diagnostics.StageWaitClusterReady, snap)
 
 		time.Sleep(interval)
 	}

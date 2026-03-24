@@ -79,16 +79,19 @@ func TestWaitForNodesWithReporterShowsClusterProgressAndFailure(t *testing.T) {
 	}
 
 	joined := strings.Join(outputs, "\n")
-	if !strings.Contains(joined, "[cluster ready 1/1]") {
-		t.Fatalf("got output=%q, want cluster step block", joined)
+	for _, want := range []string{
+		"[WaitClusterReady] Wait cluster ready",
+		"message: [master1] waiting for cluster readiness: registered 2/2, ready 1/2, waiting nodes worker1",
+		"message: [master1] kube-system pods 0/2 ready: coredns-abc(ImagePullBackOff), metrics-server-abc(Pending)",
+		"stdout: [master1] failed to pull image goodrain.me/foo:bar",
+		"failed: [master1] Wait cluster ready timed out",
+		"command: [master1] ssh root@master1 \"systemctl status rke2-server --no-pager -l\"",
+	} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("got output=%q, want substring %q", joined, want)
+		}
 	}
-	if !strings.Contains(joined, "registered=2/2") || !strings.Contains(joined, "ready=1/2") {
-		t.Fatalf("got output=%q, want registered/ready counts", joined)
-	}
-	if strings.Contains(joined, "Progress:") || strings.Contains(joined, "Elapsed:") {
-		t.Fatalf("got output=%q, want compact step block output", joined)
-	}
-	if !strings.Contains(joined, "Detail logs:") {
-		t.Fatalf("got output=%q, want detail log commands on failure", joined)
+	if strings.Contains(joined, "Progress:") || strings.Contains(joined, "Elapsed:") || strings.Contains(joined, "Detail logs:") || strings.Contains(joined, "done") {
+		t.Fatalf("got output=%q, want Kubekey-style failure output", joined)
 	}
 }
