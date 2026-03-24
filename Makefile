@@ -1,5 +1,5 @@
 # ROI Build Configuration
-VERSION ?= v1.0.1
+VERSION ?= v1.0.2
 RBD_VERSION ?= v6.6.2-release
 GIT_COMMIT := $(shell git rev-parse --short HEAD 2>/dev/null || echo "unknown")
 BUILD_TIME := $(shell TZ=Asia/Shanghai date +%Y-%m-%dT%H:%M:%S)
