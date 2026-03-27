@@ -72,6 +72,60 @@ func TestValidatePackageModeRejectsIncompleteOfflinePackages(t *testing.T) {
 	}
 }
 
+func TestGetRequiredPhasesSingleNodeUsesPrepare(t *testing.T) {
+	logger.InitForTest()
+
+	cluster := v1alpha1.GenerateSingleNodeConfig("172.16.0.169", "root", "node1")
+	cluster.ApplyDefaults()
+
+	got := GetRequiredPhases(ModeSingleNode, cluster)
+	if len(got) == 0 || got[0] != "prepare" {
+		t.Fatalf("GetRequiredPhases() first phase = %q, want prepare (full=%v)", firstOrEmpty(got), got)
+	}
+
+	for _, phase := range got {
+		if phase == "check" || phase == "optimize" {
+			t.Fatalf("GetRequiredPhases() unexpectedly contains legacy phase %q: %v", phase, got)
+		}
+	}
+}
+
+func TestGetRequiredPhasesProductionDoesNotIncludeLegacyCheckOrOptimize(t *testing.T) {
+	logger.InitForTest()
+
+	cluster := &v1alpha1.Cluster{
+		Hosts: []v1alpha1.HostConfig{
+			{Name: "node1", Address: "10.0.0.1", InternalAddress: "10.0.0.1", User: "root", Password: "pass"},
+			{Name: "node2", Address: "10.0.0.2", InternalAddress: "10.0.0.2", User: "root", Password: "pass"},
+			{Name: "node3", Address: "10.0.0.3", InternalAddress: "10.0.0.3", User: "root", Password: "pass"},
+		},
+		RoleGroups: v1alpha1.RoleGroups{
+			Master: []string{"node1"},
+			Worker: []string{"node2", "node3"},
+			Etcd:   []string{"node1", "node2", "node3"},
+		},
+	}
+	cluster.ApplyDefaults()
+
+	got := GetRequiredPhases(ModeProduction, cluster)
+	if len(got) == 0 || got[0] != "prepare" {
+		t.Fatalf("GetRequiredPhases() first phase = %q, want prepare (full=%v)", firstOrEmpty(got), got)
+	}
+
+	for _, phase := range got {
+		if phase == "check" || phase == "optimize" {
+			t.Fatalf("GetRequiredPhases() unexpectedly contains legacy phase %q: %v", phase, got)
+		}
+	}
+}
+
+func firstOrEmpty(values []string) string {
+	if len(values) == 0 {
+		return ""
+	}
+	return values[0]
+}
+
 func createOfflinePackageFixtures(t *testing.T, dir string, names []string) {
 	t.Helper()
 

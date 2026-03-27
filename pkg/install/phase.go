@@ -9,12 +9,10 @@ type phaseDescriptor struct {
 
 func describePhase(phase string) phaseDescriptor {
 	switch phase {
-	case "check":
-		return phaseDescriptor{Module: "CheckEnvironment", Title: "Check environment"}
+	case "prepare":
+		return phaseDescriptor{Module: "PrepareEnvironment", Title: "Prepare environment"}
 	case "lvm":
 		return phaseDescriptor{Module: "ConfigureLVM", Title: "Configure LVM"}
-	case "optimize":
-		return phaseDescriptor{Module: "OptimizeSystem", Title: "Optimize system"}
 	case "rke2":
 		return phaseDescriptor{Module: "InstallRKE2", Title: "Install Kubernetes"}
 	case "nfs":

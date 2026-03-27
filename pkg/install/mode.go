@@ -66,14 +66,14 @@ func GetRequiredPhases(mode InstallMode, cluster *v1alpha1.Cluster) []string {
 	switch mode {
 	case ModeSingleNode:
 		// Single node: minimal phases
-		phases := []string{"check"}
+		phases := []string{"prepare"}
 
 		// Add LVM if configured
 		if cluster.Storage.LVM.Enabled {
 			phases = append(phases, "lvm")
 		}
 
-		phases = append(phases, "optimize", "rke2")
+		phases = append(phases, "rke2")
 
 		// Add NFS if enabled (NFS server and client on same node)
 		if cluster.Storage.NFS.Enabled {
@@ -86,14 +86,14 @@ func GetRequiredPhases(mode InstallMode, cluster *v1alpha1.Cluster) []string {
 
 	case ModeProduction:
 		// Production: all phases
-		phases := []string{"check"}
+		phases := []string{"prepare"}
 
 		// Add LVM if configured
 		if cluster.Storage.LVM.Enabled {
 			phases = append(phases, "lvm")
 		}
 
-		phases = append(phases, "optimize", "rke2")
+		phases = append(phases, "rke2")
 
 		// Add NFS if enabled
 		if cluster.Storage.NFS.Enabled {

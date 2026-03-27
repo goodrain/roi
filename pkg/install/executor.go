@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/rainbond/rainbond-offline-installer/internal/optimize"
+	"github.com/rainbond/rainbond-offline-installer/internal/check/preflight"
 	"github.com/rainbond/rainbond-offline-installer/internal/storage/nfs"
 	"github.com/rainbond/rainbond-offline-installer/pkg/config/v1alpha1"
 	"github.com/rainbond/rainbond-offline-installer/pkg/logger"
@@ -93,12 +93,10 @@ func (e *Executor) ExecutePhase(phase string) error {
 // executePhase executes a single installation phase
 func (e *Executor) executePhase(phase string) error {
 	switch phase {
-	case "check":
-		return e.phaseCheck()
+	case "prepare":
+		return e.phasePrepare()
 	case "lvm":
 		return e.phaseLVM()
-	case "optimize":
-		return e.phaseOptimize()
 	case "rke2":
 		return e.phaseRKE2()
 	case "nfs":
@@ -122,95 +120,54 @@ func (e *Executor) executePhase(phase string) error {
 	}
 }
 
-// phaseCheck performs environment checks (basic or production based on mode)
-func (e *Executor) phaseCheck() error {
-	mode := e.clusterScope.Options.Mode
+func (e *Executor) phasePrepare() error {
+	logger.Log.Info("Preparing environment...")
 
-	// Determine check level based on mode
-	if mode == ModeSingleNode {
-		// Single-node mode: only basic checks
-		logger.Log.Info("Performing basic environment checks (single-node mode)...")
-		return e.performBasicCheck()
+	runner := preflight.NewRunner(e.clusterScope)
+	report := preflight.NewReport()
+
+	logger.Log.Info("message: [prepare] Validate")
+	if err := runner.Validate(report); err != nil {
+		e.logPrepareReport(report)
+		return fmt.Errorf("prepare validation failed: %w", err)
+	}
+	if report.HasHardBlockers() {
+		e.logPrepareReport(report)
+		return fmt.Errorf("prepare validation found blocking issues")
 	}
 
-	// Production mode: run both basic and production checks
-	logger.Log.Info("Performing comprehensive environment checks (production mode)...")
-
-	// 1. Basic checks
-	if err := e.performBasicCheck(); err != nil {
-		return fmt.Errorf("basic checks failed: %w", err)
+	logger.Log.Info("message: [prepare] Remediate")
+	if err := runner.Remediate(report); err != nil {
+		e.logPrepareReport(report)
+		return fmt.Errorf("prepare remediation failed: %w", err)
 	}
 
-	// 2. Production checks (unless explicitly skipped)
-	if !e.clusterScope.Options.SkipProductionCheck {
-		if err := e.performProductionCheck(); err != nil {
-			return fmt.Errorf("production checks failed: %w", err)
-		}
-	} else {
-		logger.Log.Warn("Skipping production checks (--skip-production-check)")
+	logger.Log.Info("message: [prepare] Verify")
+	if err := runner.Verify(report); err != nil {
+		e.logPrepareReport(report)
+		return fmt.Errorf("prepare verification failed: %w", err)
 	}
 
+	e.logPrepareReport(report)
+	if report.HasBlockers() {
+		return fmt.Errorf("prepare did not resolve all blocking issues")
+	}
+
+	logger.Log.Success("Prepare completed")
 	return nil
 }
 
-// performBasicCheck performs basic connectivity and environment checks
-func (e *Executor) performBasicCheck() error {
-	// For single-node mode, run comprehensive basic checks
-	if e.mode == ModeSingleNode {
-		logger.Log.Step("Running comprehensive basic checks...")
-
-		// Create single-node check service
-		checkService := service.NewSingleNodeCheckService(e.clusterScope)
-
-		// Run checks
-		if err := checkService.Install(); err != nil {
-			return fmt.Errorf("basic checks failed: %w", err)
+func (e *Executor) logPrepareReport(report *preflight.Report) {
+	for _, line := range preflight.RenderLogLines(report) {
+		switch line.Level {
+		case "warning":
+			logger.Log.Warn(line.Text)
+		case "error":
+			logger.Log.Error(line.Text)
+		default:
+			logger.Log.Info(line.Text)
 		}
-
-		logger.Log.Success("Basic checks passed")
-		return nil
 	}
-
-	// For multi-node mode, just do connectivity checks
-	logger.Log.Step("Running basic connectivity checks...")
-
-	// Connect to all hosts
-	for _, host := range e.clusterScope.Cluster.Hosts {
-		logger.Log.SubStep("Connecting to %s (%s)...", host.Name, host.Address)
-
-		conn, err := e.clusterScope.SSHManager.Connect(&host)
-		if err != nil {
-			logger.Log.Failure("Failed to connect to %s", host.Name)
-			return fmt.Errorf("failed to connect to %s: %w", host.Name, err)
-		}
-
-		// Test connection
-		if !conn.IsAlive() {
-			logger.Log.Failure("Connection to %s is not alive", host.Name)
-			return fmt.Errorf("connection to %s is not alive", host.Name)
-		}
-
-		logger.Log.SubStep("✓ %s connected successfully", host.Name)
-	}
-
-	logger.Log.Success("Basic checks passed")
-	return nil
-}
-
-// performProductionCheck performs comprehensive production environment checks
-func (e *Executor) performProductionCheck() error {
-	logger.Log.Step("Running production environment checks...")
-
-	// Create production check service
-	checkService := service.NewProductionCheckService(e.clusterScope)
-
-	// Run production checks
-	if err := checkService.Install(); err != nil {
-		return fmt.Errorf("production checks failed: %w", err)
-	}
-
-	logger.Log.Success("Production checks passed")
-	return nil
 }
 
 // phaseLVM configures LVM storage
@@ -250,26 +207,6 @@ func (e *Executor) phaseLVM() error {
 		}
 
 		logger.Log.SubStep("LVM auto-configuration completed on %s", host.Name)
-	}
-
-	return nil
-}
-
-// phaseOptimize performs system optimization
-func (e *Executor) phaseOptimize() error {
-	if e.clusterScope.Options.SkipSystemOptimization {
-		logger.Log.Warn("Skipping system optimization (--skip-optimize)")
-		return nil
-	}
-
-	logger.Log.Info("Performing system optimization...")
-
-	// Create optimize service
-	optimizeService := optimize.NewService(e.clusterScope.Cluster, e.clusterScope.SSHManager)
-
-	// Run optimization on all hosts
-	if err := optimizeService.OptimizeAll(); err != nil {
-		return fmt.Errorf("system optimization failed: %w", err)
 	}
 
 	return nil

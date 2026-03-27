@@ -60,6 +60,8 @@ func (c *Cluster) validateHosts() error {
 
 	hostNames := make(map[string]bool)
 	addresses := make(map[string]bool)
+	internalAddresses := make(map[string]bool)
+	requireInternalAddress := len(c.Hosts) > 1
 
 	for i, host := range c.Hosts {
 		// Check name uniqueness
@@ -83,6 +85,16 @@ func (c *Cluster) validateHosts() error {
 			errs = append(errs, fmt.Sprintf("spec.hosts[%d].address: duplicate address '%s'", i, host.Address))
 		}
 		addresses[host.Address] = true
+
+		// Check internalAddress for multi-node clusters
+		if requireInternalAddress {
+			if host.InternalAddress == "" {
+				errs = append(errs, fmt.Sprintf("spec.hosts[%d].internalAddress is required for multi-node clusters", i))
+			} else if internalAddresses[host.InternalAddress] {
+				errs = append(errs, fmt.Sprintf("spec.hosts[%d].internalAddress: duplicate internalAddress '%s'", i, host.InternalAddress))
+			}
+			internalAddresses[host.InternalAddress] = true
+		}
 
 		// Check user
 		if host.User == "" {
@@ -125,6 +137,9 @@ func (c *Cluster) validateRoleGroups() error {
 
 	// Validate etcd nodes
 	if len(c.RoleGroups.Etcd) > 0 {
+		if len(c.RoleGroups.Etcd)%2 == 0 {
+			errs = append(errs, fmt.Sprintf("spec.roleGroups.etcd: etcd cluster must contain an odd number of nodes to maintain quorum (got %d)", len(c.RoleGroups.Etcd)))
+		}
 		validateRole("etcd", c.RoleGroups.Etcd)
 	}
 

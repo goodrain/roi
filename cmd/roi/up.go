@@ -15,10 +15,8 @@ var (
 	upConfig string
 
 	// Phase execution flags
-	upPhaseCheck    bool
-	upPhaseOptimize bool
-	upPhaseRKE2     bool
-	upPhaseMySQL    bool
+	upPhaseRKE2  bool
+	upPhaseMySQL bool
 	// upPhaseHarbor   bool  // TODO: Harbor installation - to be implemented later
 	upPhaseRainbond bool
 
@@ -28,9 +26,6 @@ var (
 	upStorageNFSProvisioner bool
 
 	// Installation options
-	upSkipProdCheck bool
-	upSkipOptimize  bool
-
 	// Single-node mode flag
 	upSingleMode bool
 )
@@ -53,26 +48,18 @@ Configuration File:
     roi up -f production.yaml # Use custom config file
     roi up --single           # Single-node installation (auto-generate config)
 
-Production Environment Checks:
-  By default, production environment checks (hardware, disk I/O, network) are
-  automatically run before installation to ensure the environment meets requirements.
-
-  Examples:
-    roi up                              # Run with production checks (default)
-    roi up --skip-production-check      # Skip production checks (for testing)
+Prepare Phase:
+  Environment preparation is built into installation and runs automatically
+  before component deployment.
 
 Phase Execution:
   Execute specific installation phases independently.
 
   Examples:
-    roi up --check            # Only run environment checks
-    roi up --optimize         # Only optimize system
     roi up --rke2             # Only install RKE2
     roi up --rainbond         # Only install Rainbond
 
   Available phases:
-    --check      : Environment validation (includes production checks)
-    --optimize   : System optimization
     --rke2       : RKE2 Kubernetes installation
     --mysql      : MySQL cluster installation
     --rainbond   : Rainbond platform installation
@@ -100,8 +87,6 @@ Requirements:
 	cmd.Flags().StringVarP(&upConfig, "file", "f", "cluster.yaml", "Cluster configuration file")
 
 	// Phase execution flags
-	cmd.Flags().BoolVar(&upPhaseCheck, "check", false, "Execute check phase only")
-	cmd.Flags().BoolVar(&upPhaseOptimize, "optimize", false, "Execute system optimization phase only")
 	cmd.Flags().BoolVar(&upPhaseRKE2, "rke2", false, "Execute RKE2 installation phase only")
 	cmd.Flags().BoolVar(&upPhaseMySQL, "mysql", false, "Execute MySQL installation phase only")
 	// cmd.Flags().BoolVar(&upPhaseHarbor, "harbor", false, "Execute Harbor installation phase only")  // TODO: Harbor - to be implemented
@@ -111,10 +96,6 @@ Requirements:
 	cmd.Flags().BoolVar(&upStorageLVM, "storage-lvm", false, "Configure LVM storage only")
 	cmd.Flags().BoolVar(&upStorageNFS, "storage-nfs", false, "Setup NFS server only")
 	cmd.Flags().BoolVar(&upStorageNFSProvisioner, "storage-nfs-provisioner", false, "Install NFS provisioner in Kubernetes only")
-
-	// Installation options
-	cmd.Flags().BoolVar(&upSkipProdCheck, "skip-production-check", false, "Skip production environment checks")
-	cmd.Flags().BoolVar(&upSkipOptimize, "skip-optimize", false, "Skip system optimization")
 
 	// Single-node mode
 	cmd.Flags().BoolVar(&upSingleMode, "single", false, "Single-node installation mode (auto-generate configuration)")
@@ -213,11 +194,9 @@ func runUp(cmd *cobra.Command, args []string) error {
 	fmt.Println()
 
 	opts := &install.InstallOptions{
-		Mode:                   mode,
-		SkipProductionCheck:    upSkipProdCheck,
-		SkipSystemOptimization: upSkipOptimize,
-		DryRun:                 false,
-		Verbose:                debug,
+		Mode:    mode,
+		DryRun:  false,
+		Verbose: debug,
 	}
 
 	executor, err := install.NewExecutor(cluster, opts)
@@ -331,8 +310,7 @@ func loadClusterConfig() (*v1alpha1.Cluster, install.InstallMode, error) {
 // determinePhases determines which phases to execute based on flags
 func determinePhases(mode install.InstallMode, cluster *v1alpha1.Cluster) []string {
 	// Check if any phase flag is specified
-	hasPhaseFlags := upPhaseCheck || upPhaseOptimize || upPhaseRKE2 ||
-		upPhaseMySQL || /* upPhaseHarbor || */ upPhaseRainbond
+	hasPhaseFlags := upPhaseRKE2 || upPhaseMySQL || /* upPhaseHarbor || */ upPhaseRainbond
 
 	// Check if any storage-specific flag is specified
 	hasStorageFlags := upStorageLVM || upStorageNFS || upStorageNFSProvisioner
@@ -345,12 +323,10 @@ func determinePhases(mode install.InstallMode, cluster *v1alpha1.Cluster) []stri
 	// Build custom phase list based on flags
 	var phases []string
 
-	if upPhaseCheck {
-		phases = append(phases, "check")
+	if hasPhaseFlags {
+		phases = append(phases, "prepare")
 	}
-	if upPhaseOptimize {
-		phases = append(phases, "optimize")
-	}
+
 	if upPhaseRKE2 {
 		phases = append(phases, "rke2")
 	}
@@ -436,13 +412,6 @@ func displayInstallationPlan(cluster *v1alpha1.Cluster, mode install.InstallMode
 
 	fmt.Printf("    - Rainbond: %s\n", cluster.Rainbond.Version)
 	fmt.Println()
-
-	// Show warnings
-	if upSkipProdCheck && mode == install.ModeProduction {
-		fmt.Println("⚠️  WARNING: Production checks will be skipped!")
-		fmt.Println("   This is NOT recommended for production deployments.")
-		fmt.Println()
-	}
 }
 
 // executePhases executes the selected installation phases
@@ -464,12 +433,10 @@ func executePhases(executor *install.Executor, phases []string) error {
 func executePhase(executor *install.Executor, phase string) error {
 	// Map phase names to executor methods
 	switch phase {
-	case "check":
-		return executor.ExecutePhase("check")
+	case "prepare":
+		return executor.ExecutePhase("prepare")
 	case "lvm":
 		return executor.ExecutePhase("lvm")
-	case "optimize":
-		return executor.ExecutePhase("optimize")
 	case "rke2":
 		return executor.ExecutePhase("rke2")
 	case "nfs":

@@ -142,3 +142,79 @@ func TestValidateRegistryRequiresExternalRegistryFields(t *testing.T) {
 		}
 	}
 }
+
+func TestValidateRoleGroupsRejectsEvenEtcdCount(t *testing.T) {
+	cluster := &Cluster{
+		Hosts: []HostConfig{
+			{Name: "node1", Address: "10.0.0.1", InternalAddress: "10.0.0.1", User: "root", Password: "secret"},
+			{Name: "node2", Address: "10.0.0.2", InternalAddress: "10.0.0.2", User: "root", Password: "secret"},
+		},
+		RoleGroups: RoleGroups{
+			Etcd:   []string{"node1", "node2"},
+			Master: []string{"node1"},
+			Worker: []string{"node2"},
+		},
+		Rainbond: RainbondConfig{Version: "v6.6.2"},
+	}
+
+	cluster.ApplyDefaults()
+	err := cluster.Validate()
+	if err == nil {
+		t.Fatal("expected validation to fail when etcd count is even")
+	}
+	if !strings.Contains(err.Error(), "odd number of nodes") {
+		t.Fatalf("expected odd etcd validation error, got %v", err)
+	}
+}
+
+func TestValidateHostsRejectsMissingInternalAddressForMultiNode(t *testing.T) {
+	cluster := &Cluster{
+		Hosts: []HostConfig{
+			{Name: "node1", Address: "10.0.0.1", User: "root", Password: "secret"},
+			{Name: "node2", Address: "10.0.0.2", User: "root", Password: "secret"},
+			{Name: "node3", Address: "10.0.0.3", User: "root", Password: "secret"},
+		},
+		RoleGroups: RoleGroups{
+			Etcd:   []string{"node1", "node2", "node3"},
+			Master: []string{"node1"},
+			Worker: []string{"node2", "node3"},
+		},
+		Kubernetes: KubernetesConfig{Version: "v1.31.6+rke2r1"},
+		Rainbond: RainbondConfig{Version: "v6.6.2"},
+	}
+
+	cluster.ApplyDefaults()
+	err := cluster.Validate()
+	if err == nil {
+		t.Fatal("expected validation to fail when internalAddress is missing for multi-node hosts")
+	}
+	if !strings.Contains(err.Error(), "internalAddress is required") {
+		t.Fatalf("expected missing internalAddress error, got %v", err)
+	}
+}
+
+func TestValidateHostsRejectsDuplicateInternalAddress(t *testing.T) {
+	cluster := &Cluster{
+		Hosts: []HostConfig{
+			{Name: "node1", Address: "10.0.0.1", InternalAddress: "10.0.0.10", User: "root", Password: "secret"},
+			{Name: "node2", Address: "10.0.0.2", InternalAddress: "10.0.0.10", User: "root", Password: "secret"},
+			{Name: "node3", Address: "10.0.0.3", InternalAddress: "10.0.0.30", User: "root", Password: "secret"},
+		},
+		RoleGroups: RoleGroups{
+			Etcd:   []string{"node1", "node2", "node3"},
+			Master: []string{"node1"},
+			Worker: []string{"node2", "node3"},
+		},
+		Kubernetes: KubernetesConfig{Version: "v1.31.6+rke2r1"},
+		Rainbond: RainbondConfig{Version: "v6.6.2"},
+	}
+
+	cluster.ApplyDefaults()
+	err := cluster.Validate()
+	if err == nil {
+		t.Fatal("expected validation to fail when internalAddress values are duplicated")
+	}
+	if !strings.Contains(err.Error(), "duplicate internalAddress") {
+		t.Fatalf("expected duplicate internalAddress error, got %v", err)
+	}
+}

@@ -83,7 +83,7 @@ func (c *Cluster) ApplyDefaults() {
 		if c.Hosts[i].Port == 0 {
 			c.Hosts[i].Port = 22
 		}
-		if c.Hosts[i].InternalAddress == "" {
+		if c.IsSingleNodeMode() && c.Hosts[i].InternalAddress == "" {
 			c.Hosts[i].InternalAddress = c.Hosts[i].Address
 		}
 	}

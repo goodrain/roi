@@ -8,6 +8,18 @@ import (
 	"github.com/rainbond/rainbond-offline-installer/pkg/scope"
 )
 
+const optimizeLimitsScript = `
+cat > /etc/security/limits.d/rainbond.conf << 'EOF'
+# Rainbond system limits
+* soft nofile 1024000
+* hard nofile 1024000
+* soft nproc 1024000
+* hard nproc 1024000
+* soft memlock unlimited
+* hard memlock unlimited
+EOF
+`
+
 // Service 系统优化服务
 type Service struct {
 	cluster         *v1alpha1.Cluster
@@ -56,6 +68,16 @@ func (s *Service) OptimizeAll() error {
 	return nil
 }
 
+// PrepareRemediateAll applies only the remediation steps supported by prepare.
+func (s *Service) PrepareRemediateAll() error {
+	for i := range s.configs {
+		if _, err := s.prepareRemediateHost(&s.configs[i]); err != nil {
+			return fmt.Errorf("failed to remediate host %s: %w", s.configs[i].Host.Name, err)
+		}
+	}
+	return nil
+}
+
 // OptimizeHost optimizes a single host
 func (s *Service) OptimizeHost(hostConfig *HostOptimizeConfig) (*OptimizeResult, error) {
 	result := &OptimizeResult{
@@ -72,6 +94,47 @@ func (s *Service) OptimizeHost(hostConfig *HostOptimizeConfig) (*OptimizeResult,
 	}
 
 	// Execute optimization steps
+	steps := []struct {
+		name     string
+		fn       func(*HostOptimizeConfig) (*StepResult, error)
+		required bool
+	}{
+		{"Disable Firewall", s.optimizeFirewall, true},
+		{"Disable SELinux", s.optimizeSELinux, true},
+		{"Disable Swap", s.optimizeSwap, true},
+		{"Optimize Sysctl", s.sysctlOptimizer.Optimize, true},
+		{"Optimize Limits", s.optimizeLimits, true},
+	}
+
+	for _, step := range steps {
+		stepResult, err := step.fn(hostConfig)
+		if stepResult != nil {
+			result.Steps = append(result.Steps, *stepResult)
+		}
+
+		if err != nil && step.required {
+			result.Success = false
+			result.Error = fmt.Sprintf("%s failed: %v", step.name, err)
+			return result, err
+		}
+	}
+
+	return result, nil
+}
+
+func (s *Service) prepareRemediateHost(hostConfig *HostOptimizeConfig) (*OptimizeResult, error) {
+	result := &OptimizeResult{
+		HostName: hostConfig.Host.Name,
+		HostIP:   hostConfig.Host.Address,
+		Success:  true,
+	}
+
+	if err := s.checkRootPermission(hostConfig); err != nil {
+		result.Success = false
+		result.Error = fmt.Sprintf("permission check failed: %v", err)
+		return result, err
+	}
+
 	steps := []struct {
 		name     string
 		fn       func(*HostOptimizeConfig) (*StepResult, error)
@@ -157,18 +220,7 @@ func (s *Service) optimizeLimits(hostConfig *HostOptimizeConfig) (*StepResult, e
 	result := &StepResult{Name: "Optimize Limits"}
 	conn, _ := s.sshManager.Connect(hostConfig.Host)
 
-	script := `
-cat > /etc/security/limits.d/rainbond.conf << 'EOF'
-# Rainbond system limits
-* soft nofile 1024000
-* hard nofile 1024000
-* soft nproc 1024000
-* hard nproc 1024000
-* soft memlock unlimited
-* hard memlock unlimited
-EOF
-`
-	conn.RunScript(script)
+	conn.RunScript(optimizeLimitsScript)
 
 	result.Success = true
 	result.Message = "System limits optimized"
