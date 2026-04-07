@@ -4,6 +4,8 @@ RBD_VERSION ?= v6.6.2-release
 GIT_COMMIT := $(shell git rev-parse --short HEAD 2>/dev/null || echo "unknown")
 BUILD_TIME := $(shell TZ=Asia/Shanghai date +%Y-%m-%dT%H:%M:%S)
 ARCH ?= $(shell go env GOARCH)
+GO ?= go
+PREPARE_PACKAGES := ./internal/check/preflight/... ./pkg/config/v1alpha1/... ./pkg/install/...
 
 # Go build flags
 LDFLAGS := -s -w \
@@ -12,30 +14,54 @@ LDFLAGS := -s -w \
 	-X github.com/rainbond/rainbond-offline-installer/pkg/version.GitCommit=$(GIT_COMMIT) \
 	-X github.com/rainbond/rainbond-offline-installer/pkg/version.BuildTime=$(BUILD_TIME)
 
-.PHONY: build-amd64 build-arm64 build-all-push clean help
+.PHONY: check check-prepare test test-prepare vet vet-prepare verify-build build-amd64 build-arm64 build-all-push dev clean help
+
+check: test vet verify-build
+
+check-prepare: test-prepare vet-prepare
+
+test:
+	@echo "Running Go tests..."
+	$(GO) test ./...
+
+test-prepare:
+	@echo "Running prepare-focused Go tests..."
+	$(GO) test $(PREPARE_PACKAGES)
+
+vet:
+	@echo "Running go vet..."
+	$(GO) vet ./...
+
+vet-prepare:
+	@echo "Running prepare-focused go vet..."
+	$(GO) vet $(PREPARE_PACKAGES)
+
+verify-build:
+	@echo "Running Go build verification..."
+	$(GO) build ./...
 
 # Build for both architectures
 build-amd64:
 	@echo "Building for Linux amd64..."
-	GOOS=linux GOARCH=amd64 go build -ldflags "$(LDFLAGS)" -o roi-amd64 main.go
+	GOOS=linux GOARCH=amd64 $(GO) build -ldflags "$(LDFLAGS)" -o roi-amd64 main.go
 
 build-arm64:
 	@echo "Building for Linux arm64..."
-	GOOS=linux GOARCH=arm64 go build -ldflags "$(LDFLAGS)" -o roi-arm64 main.go
+	GOOS=linux GOARCH=arm64 $(GO) build -ldflags "$(LDFLAGS)" -o roi-arm64 main.go
 
 # Build for both architectures and push to TOS
 build-all-push:
 	@echo "Building for Linux amd64..."
-	GOOS=linux GOARCH=amd64 go build -ldflags "$(LDFLAGS)" -o roi-amd64 main.go
+	GOOS=linux GOARCH=amd64 $(GO) build -ldflags "$(LDFLAGS)" -o roi-amd64 main.go
 	@echo "Building for Linux arm64..."
-	GOOS=linux GOARCH=arm64 go build -ldflags "$(LDFLAGS)" -o roi-arm64 main.go
+	GOOS=linux GOARCH=arm64 $(GO) build -ldflags "$(LDFLAGS)" -o roi-arm64 main.go
 	@echo "Push the built binaries to the TOS..."
 	./tosutil cp roi-amd64 tos://rainbond-script/roi/roi-amd64
 	./tosutil cp roi-arm64 tos://rainbond-script/roi/roi-arm64
 
 # Development build (no version injection)
 dev:
-	go build -ldflags "$(LDFLAGS)" -o roi main.go
+	$(GO) build -ldflags "$(LDFLAGS)" -o roi main.go
 
 clean:
 	rm -f roi roi-*
@@ -44,12 +70,17 @@ help:
 	@echo "ROI Build System"
 	@echo ""
 	@echo "Usage:"
-	@echo "  make build VERSION=v1.0.1     					Build with specific ROI version"
-	@echo "  make build RBD_VERSION=v6.6.2-release  Build for specific Rainbond version"
-	@echo "  make build-all-push                		Build and push for both amd64 and arm64"
-	@echo "  make dev                      					Quick development build"
-	@echo "  make clean                    					Remove built binaries"
+	@echo "  make check                                   Run tests, go vet, and build verification"
+	@echo "  make check-prepare                           Run prepare-related tests and vet checks"
+	@echo "  make dev VERSION=v1.0.1                      Build local binary with specific ROI version"
+	@echo "  make dev RBD_VERSION=v6.6.2-release          Build local binary for specific Rainbond version"
+	@echo "  make build-amd64                             Build Linux amd64 binary"
+	@echo "  make build-arm64                             Build Linux arm64 binary"
+	@echo "  make build-all-push                          Build and push both architecture binaries"
+	@echo "  make clean                                   Remove built binaries"
 	@echo ""
 	@echo "Examples:"
-	@echo "  make build VERSION=v1.0.1 RBD_VERSION=v6.6.2-release"
-	@echo "  make build-all VERSION=v1.0.1 RBD_VERSION=v6.6.2-release"
+	@echo "  make check"
+	@echo "  make check-prepare"
+	@echo "  make dev VERSION=v1.0.1 RBD_VERSION=v6.6.2-release"
+	@echo "  make build-all-push VERSION=v1.0.1 RBD_VERSION=v6.6.2-release"

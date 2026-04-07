@@ -63,3 +63,4 @@ resources/
 registry-data/
 
 .gocache/
+test-results/

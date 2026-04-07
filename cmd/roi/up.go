@@ -15,6 +15,7 @@ var (
 	upConfig string
 
 	// Phase execution flags
+	upPhasePrepare bool
 	upPhaseRKE2  bool
 	upPhaseMySQL bool
 	// upPhaseHarbor   bool  // TODO: Harbor installation - to be implemented later
@@ -87,10 +88,12 @@ Requirements:
 	cmd.Flags().StringVarP(&upConfig, "file", "f", "cluster.yaml", "Cluster configuration file")
 
 	// Phase execution flags
+	cmd.Flags().BoolVar(&upPhasePrepare, "prepare", false, "Execute prepare phase only")
 	cmd.Flags().BoolVar(&upPhaseRKE2, "rke2", false, "Execute RKE2 installation phase only")
 	cmd.Flags().BoolVar(&upPhaseMySQL, "mysql", false, "Execute MySQL installation phase only")
 	// cmd.Flags().BoolVar(&upPhaseHarbor, "harbor", false, "Execute Harbor installation phase only")  // TODO: Harbor - to be implemented
 	cmd.Flags().BoolVar(&upPhaseRainbond, "rainbond", false, "Execute Rainbond installation phase only")
+	_ = cmd.Flags().MarkHidden("prepare")
 
 	// Storage-specific flags (fine-grained control)
 	cmd.Flags().BoolVar(&upStorageLVM, "storage-lvm", false, "Configure LVM storage only")
@@ -310,7 +313,7 @@ func loadClusterConfig() (*v1alpha1.Cluster, install.InstallMode, error) {
 // determinePhases determines which phases to execute based on flags
 func determinePhases(mode install.InstallMode, cluster *v1alpha1.Cluster) []string {
 	// Check if any phase flag is specified
-	hasPhaseFlags := upPhaseRKE2 || upPhaseMySQL || /* upPhaseHarbor || */ upPhaseRainbond
+	hasPhaseFlags := upPhasePrepare || upPhaseRKE2 || upPhaseMySQL || /* upPhaseHarbor || */ upPhaseRainbond
 
 	// Check if any storage-specific flag is specified
 	hasStorageFlags := upStorageLVM || upStorageNFS || upStorageNFSProvisioner
