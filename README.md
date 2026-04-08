@@ -13,7 +13,7 @@
 
 ROI v2.0 是一个强大的命令行工具，用于在离线环境中自动化部署 Rainbond 及其依赖组件（Kubernetes、MySQL、Harbor 等）。
 
-[![Go Version](https://img.shields.io/badge/Go-1.21+-00ADD8?style=flat&logo=go)](https://golang.org/)
+[![Go Version](https://img.shields.io/badge/Go-1.24+-00ADD8?style=flat&logo=go)](https://golang.org/)
 [![License](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](LICENSE)
 [![Release](https://img.shields.io/badge/Release-v2.0.0-green.svg)](https://github.com/rainbond/rainbond-offline-installer/releases)
 
@@ -59,6 +59,10 @@ ROI v2.0 是一个强大的命令行工具，用于在离线环境中自动化�
 ### 1. 编译 ROI
 
 ```bash
+# 使用 gvm 切换到项目需要的 Go 版本
+source ~/.gvm/scripts/gvm
+gvm use go1.24
+
 # 编译项目
 go build -o roi main.go
 
@@ -67,6 +71,16 @@ go build -o /usr/local/bin/roi main.go
 
 # 验证安装
 roi --version
+```
+
+### 1.1 本地开发验证
+
+```bash
+# 全量校验
+source ~/.gvm/scripts/gvm && gvm use go1.24 >/dev/null && make check
+
+# 只校验 prepare 相关逻辑
+source ~/.gvm/scripts/gvm && gvm use go1.24 >/dev/null && make check-prepare
 ```
 
 ### 2. 单机模式 (开发/测试)
@@ -185,13 +199,7 @@ hosts:
 - `registry.harbor.enabled` 和 `registry.external.enabled` 只能二选一。
 - 如果启用了 `registry.external`，ROI 会为 Rainbond 生成 `Cluster.imageHub` 配置，并覆盖 `rainbond.values.Cluster.imageHub`。
 
-#### 3.3 验证配置
-
-```bash
-roi check config --config cluster.yaml
-```
-
-#### 3.4 执行部署
+#### 3.3 执行部署
 
 ```bash
 # 自动识别当前目录的 cluster.yaml
@@ -203,15 +211,12 @@ roi up -f production.yaml
 
 **安装流程**:
 ```
-[1/9] check              → SSH 连接测试
-[2/9] production-check   → 生产环境检查
-[3/9] lvm                → LVM 存储配置
-[4/9] optimize           → 系统优化
-[5/9] rke2               → Kubernetes 集群安装
-[6/9] nfs                → NFS 存储配置
-[7/9] mysql              → MySQL 主从集群部署
-[8/9] harbor             → Harbor 镜像仓库安装
-[9/9] rainbond           → Rainbond 平台部署
+[1/6] prepare            → 环境校验 + 自动修复 + 修复后验证
+[2/6] lvm                → LVM 存储配置
+[3/6] rke2               → Kubernetes 集群安装
+[4/6] nfs                → NFS 存储配置
+[5/6] mysql              → MySQL 主从集群部署
+[6/6] rainbond           → Rainbond 平台部署
 ```
 
 约 30-40 分钟完成全部安装。
@@ -221,12 +226,6 @@ roi up -f production.yaml
 ROI 支持单独执行任意安装阶段：
 
 ```bash
-# 只执行环境检查
-roi up --check
-
-# 配置 LVM 和优化系统
-roi up --lvm --optimize
-
 # 只安装 RKE2
 roi up --rke2
 
@@ -234,7 +233,11 @@ roi up --rke2
 roi up --rainbond
 ```
 
-可用阶段: `--check`, `--lvm`, `--optimize`, `--rke2`, `--nfs`, `--mysql`, `--harbor`, `--rainbond`
+说明:
+
+- `prepare` 是 `roi up` 的内置阶段，用户不再单独执行环境检查或系统优化。
+- 当使用 `--rke2`、`--mysql`、`--rainbond` 这类安装阶段时，ROI 仍会先执行 `prepare`。
+- 存储类操作仍可单独执行，例如 `--storage-lvm`、`--storage-nfs`、`--storage-nfs-provisioner`。
 
 ## 📚 详细文档
 
@@ -257,57 +260,50 @@ roi up
 roi up -f production.yaml
 
 # 阶段化执行
-roi up --check
-roi up --lvm --optimize
-roi up --rke2 --rainbond
+roi up --rke2
+roi up --rainbond
+roi up --storage-lvm
 ```
 
 **主要Flags**:
 - `--single`: 单机安装模式(无需密码,无需配置)
 - `-f, --file`: 配置文件路径(默认 cluster.yaml)
-- `--skip-production-check`: 跳过生产环境检查
-- `--skip-optimize`: 跳过系统优化
 - `--k8s-version`: Kubernetes 版本(仅单机模式)
 - `--rainbond-version`: Rainbond 版本(仅单机模式)
 
 **阶段Flags**:
-- `--check`: 只执行环境检查
-- `--lvm`: 只执行 LVM 配置
-- `--optimize`: 只执行系统优化
 - `--rke2`: 只执行 RKE2 安装
-- `--nfs`: 只执行 NFS 配置
 - `--mysql`: 只执行 MySQL 安装
-- `--harbor`: 只执行 Harbor 安装
 - `--rainbond`: 只执行 Rainbond 安装
-
-#### roi check - 环境检查
-
-```bash
-# 验证配置文件
-roi check config --config cluster.yaml
-
-# 生产环境检查
-roi check production --config cluster.yaml
-```
+- `--storage-lvm`: 只执行 LVM 存储配置
+- `--storage-nfs`: 只执行 NFS 服务端配置
+- `--storage-nfs-provisioner`: 只执行 NFS Provisioner 安装
 
 ## 🔧 高级功能
 
-### 生产环境检查
+### Prepare 阶段
 
-ROI 会自动检查生产环境是否满足要求：
+ROI 在安装前会自动执行 `prepare` 阶段，包含：
 
-**硬件检查**: CPU、内存、磁盘、操作系统、SELinux/防火墙状态
+**环境校验**: 拓扑、节点可达性、系统前提、安装路径空间、LVM 设备等
 
-**磁盘 I/O 检查**: 顺序读写速度、随机 IOPS、延迟
+**自动修复**: swap、sysctl / kernel modules、limits 等 ROI 可安全托管的系统项
 
-**网络检查**: 节点间延迟、带宽、丢包率
+**修复后验证**: 确认自动修复真正生效，再进入后续安装流程
 
-检查结果保存在 `production-check-report.json`。
+如果你需要在真实 Linux 服务器上补一层 smoke 验证，可以直接从本机执行：
 
-如需跳过检查：
 ```bash
-roi create cluster --config cluster.yaml --skip-production-check
+ssh root@<server-ip> 'bash -s' < script/prepare-smoke.sh
 ```
+
+如果仓库已经在目标机上，也可以直接执行：
+
+```bash
+bash script/prepare-smoke.sh
+```
+
+这个脚本会检查 `prepare` 最关键的落地项：swap、firewalld/ufw、SELinux、sysctl、内核模块、limits 文件和运行时值。
 
 ### MySQL 主从集群
 
@@ -360,7 +356,7 @@ http://<gateway-node-ip>:7070
 ### 常见问题
 
 1. **SSH 连接失败**: 检查 SSH 连通性、防火墙、SSH 服务
-2. **生产环境检查失败**: 查看 `production-check-report.json` 或使用 `--skip-production-check`
+2. **Prepare 阶段失败**: 根据终端输出修复阻断项后重新执行 `roi up`
 3. **RKE2 安装失败**: ROI 会在终端直接输出阶段进度、关键日志摘录、可能原因和详情日志命令
 4. **MySQL 初始化失败**: 查看 MySQL Pod 日志和数据目录权限
 5. **Harbor 安装超时**: 检查 Pod 状态和 Helm release

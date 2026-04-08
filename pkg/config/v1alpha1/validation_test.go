@@ -20,7 +20,7 @@ func newValidClusterForValidation() *Cluster {
 			Master: []string{"master1"},
 		},
 		Rainbond: RainbondConfig{
-			Version: "v6.6.2",
+			Version: "v6.7.0",
 		},
 	}
 }
@@ -91,7 +91,7 @@ func newValidClusterForRegistryValidation() *Cluster {
 			Registry: []string{"registry1"},
 		},
 		Rainbond: RainbondConfig{
-			Version: "v6.6.2",
+			Version: "v6.7.0",
 		},
 	}
 }
@@ -154,7 +154,7 @@ func TestValidateRoleGroupsRejectsEvenEtcdCount(t *testing.T) {
 			Master: []string{"node1"},
 			Worker: []string{"node2"},
 		},
-		Rainbond: RainbondConfig{Version: "v6.6.2"},
+		Rainbond: RainbondConfig{Version: "v6.7.0"},
 	}
 
 	cluster.ApplyDefaults()
@@ -180,7 +180,7 @@ func TestValidateHostsRejectsMissingInternalAddressForMultiNode(t *testing.T) {
 			Worker: []string{"node2", "node3"},
 		},
 		Kubernetes: KubernetesConfig{Version: "v1.31.6+rke2r1"},
-		Rainbond: RainbondConfig{Version: "v6.6.2"},
+		Rainbond:   RainbondConfig{Version: "v6.7.0"},
 	}
 
 	cluster.ApplyDefaults()
@@ -206,7 +206,7 @@ func TestValidateHostsRejectsDuplicateInternalAddress(t *testing.T) {
 			Worker: []string{"node2", "node3"},
 		},
 		Kubernetes: KubernetesConfig{Version: "v1.31.6+rke2r1"},
-		Rainbond: RainbondConfig{Version: "v6.6.2"},
+		Rainbond:   RainbondConfig{Version: "v6.7.0"},
 	}
 
 	cluster.ApplyDefaults()

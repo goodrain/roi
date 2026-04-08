@@ -12,10 +12,10 @@ func NewAddonCmd() *cobra.Command {
 		Long: `Manage optional Rainbond addons and extensions.
 
 Available addons:
-  sourcebuild    Enable offline source code build support
+  sourcebuild    Enable offline CNB source build support
 
 Examples:
-  # Install source build addon
+  # Install offline CNB source build assets
   roi addon sourcebuild
 
   # Install with custom config

@@ -1,9 +1,10 @@
 #!/bin/bash
 
-VERSION=${VERSION:-v6.4.0-release}
+set -euo pipefail
+
+VERSION=${VERSION:-v6.7.0-release}
 IMAGE_DOMAIN=registry.cn-hangzhou.aliyuncs.com
 IMAGE_NAMESPACE=goodrain
-ARCH=${ARCH:-amd64}
 
 SHORT_VERSION=$(echo "$VERSION" | sed 's/^v//' | sed 's/-release$//')
 
@@ -29,28 +30,38 @@ download_image() {
   )
 
   for image in "${image_list[@]}"; do
-    docker pull --platform linux/"${ARCH}" "${image}"
+    docker pull --platform linux/"$1" "${image}"
   done
 
-  docker save "${image_list[@]}" | zstd -T0 -19 -o rainbond-images-"${SHORT_VERSION}"-"${ARCH}".tar.zst
+  docker save "${image_list[@]}" | zstd -T0 -19 -o rainbond-images-"${SHORT_VERSION}"-"$1".tar.zst
 
   for image in "${image_list[@]}"; do
     docker rmi -f "${image}"
   done
 }
 
-# build_roi() {
-#   docker run --rm -v "$(pwd)":/workspace -w /workspace -e GOPROXY=https://goproxy.cn,direct -e GOSUMDB=sum.golang.google.cn \
-#     registry.cn-hangzhou.aliyuncs.com/zqqq/golang:1.24 \
-#     sh -c "go mod tidy && go build -ldflags="-s -w" -o roi main.go"
-# }
-
 upload_tos() {
-  wget https://m645b3e1bb36e-mrap.mrap.accesspoint.tos-global.volces.com/linux/amd64/tosutil && chmod +x tosutil
+  if [ ! -f tosutil ]; then
+    wget -q https://m645b3e1bb36e-mrap.mrap.accesspoint.tos-global.volces.com/linux/amd64/tosutil  -O tosutil
+    chmod +x tosutil
+  fi
   ./tosutil config -i "$TOS_ACCESS_KEY" -k "$TOS_SECRET_KEY" -e tos-cn-beijing.volces.com -re cn-beijing
-  ./tosutil cp rainbond-images-"${SHORT_VERSION}"-"${ARCH}".tar.zst tos://rainbond-pkg/roi/rainbond-images-"${SHORT_VERSION}"-"${ARCH}".tar.zst
+  ./tosutil cp rainbond-images-"${SHORT_VERSION}"-"$1".tar.zst tos://rainbond-pkg/roi/rainbond-images-"${SHORT_VERSION}"-"$1".tar.zst
 }
 
-download_image
+amd64(){
+  download_image amd64
+  upload_tos amd64
+}
 
-upload_tos
+arm64(){
+  download_image arm64
+  upload_tos arm64
+}
+
+main() {
+  amd64
+  arm64
+}
+
+main "$@"

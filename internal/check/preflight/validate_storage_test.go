@@ -72,8 +72,8 @@ func TestStorageValidatorAddsLVMDeviceBlockerWhenDeviceIsMissing(t *testing.T) {
 			"node1": {
 				alive: true,
 				results: map[string]fakeCommandResult{
-					availableSpaceCommand("/var/lib/rancher/rke2"): {stdout: "50\n"},
-					availableSpaceCommand("/opt/rainbond"):         {stdout: "80\n"},
+					availableSpaceCommand("/var/lib/rancher/rke2"):        {stdout: "50\n"},
+					availableSpaceCommand("/opt/rainbond"):                {stdout: "80\n"},
 					"test -e /dev/vdb && echo 'exists' || echo 'missing'": {stdout: "missing\n"},
 				},
 			},
@@ -131,7 +131,7 @@ func TestStorageValidatorChecksHarborAndNFSPathsWhenEnabled(t *testing.T) {
 				DataDir: "/mnt/registry",
 			},
 		},
-		Rainbond: v1alpha1.RainbondConfig{Version: "v6.6.2"},
+		Rainbond: v1alpha1.RainbondConfig{Version: "v6.7.0"},
 	}
 
 	manager := &fakeSSHManager{

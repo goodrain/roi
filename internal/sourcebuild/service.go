@@ -31,7 +31,6 @@ type Service struct {
 	config     *Config
 	sshManager scope.SSHManager
 	checker    *Checker
-	deployer   *Deployer
 }
 
 // NewService creates a new source build service
@@ -45,7 +44,6 @@ func NewService(config *Config) *Service {
 		config:     config,
 		sshManager: scope.NewSSHManager(),
 		checker:    NewChecker(kubeconfigPath),
-		deployer:   NewDeployer(kubeconfigPath),
 	}
 }
 
@@ -54,7 +52,7 @@ func (s *Service) Setup() error {
 	logger.Log.Info("🔧 Rainbond Source Build Setup")
 	logger.Log.Info(strings.Repeat("=", 50))
 
-	totalSteps := 11
+	totalSteps := 5
 
 	logger.Log.Info(renderStepHeader(1, totalSteps, "check-cluster"))
 	chaosNodes, err := s.checkCluster()
@@ -64,78 +62,30 @@ func (s *Service) Setup() error {
 	}
 	logger.Log.Info(renderStepSuccess(1, totalSteps, "check-cluster"))
 
-	logger.Log.Info(renderStepHeader(2, totalSteps, "check-package"))
-	packagePath, err := s.ensurePackage()
-	if err != nil {
-		logger.Log.Error(renderStepFailure(2, totalSteps, "check-package", err.Error()))
-		return fmt.Errorf("failed to ensure package: %w", err)
-	}
-	logger.Log.Info(renderStepSuccess(2, totalSteps, "check-package"))
-
-	logger.Log.Info(renderStepHeader(3, totalSteps, "distribute-package"))
-	if err := s.distributePackage(packagePath, chaosNodes); err != nil {
-		logger.Log.Error(renderStepFailure(3, totalSteps, "distribute-package", err.Error()))
-		return fmt.Errorf("failed to distribute package: %w", err)
-	}
-	logger.Log.Info(renderStepSuccess(3, totalSteps, "distribute-package"))
-
-	logger.Log.Info(renderStepHeader(4, totalSteps, "load-images"))
-	if err := s.loadImages(chaosNodes); err != nil {
-		logger.Log.Error(renderStepFailure(4, totalSteps, "load-images", err.Error()))
-		return fmt.Errorf("failed to load images: %w", err)
-	}
-	logger.Log.Info(renderStepSuccess(4, totalSteps, "load-images"))
-
-	logger.Log.Info(renderStepHeader(5, totalSteps, "push-images"))
-	if err := s.pushImages(chaosNodes); err != nil {
-		logger.Log.Error(renderStepFailure(5, totalSteps, "push-images", err.Error()))
-		return fmt.Errorf("failed to push images: %w", err)
-	}
-	logger.Log.Info(renderStepSuccess(5, totalSteps, "push-images"))
-
-	logger.Log.Info(renderStepHeader(6, totalSteps, "setup-cnb"))
+	logger.Log.Info(renderStepHeader(2, totalSteps, "setup-cnb"))
 	if err := s.setupCNB(chaosNodes); err != nil {
-		logger.Log.Error(renderStepFailure(6, totalSteps, "setup-cnb", err.Error()))
+		logger.Log.Error(renderStepFailure(2, totalSteps, "setup-cnb", err.Error()))
 		return fmt.Errorf("failed to setup CNB packages: %w", err)
 	}
-	logger.Log.Info(renderStepSuccess(6, totalSteps, "setup-cnb"))
+	logger.Log.Info(renderStepSuccess(2, totalSteps, "setup-cnb"))
 
-	logger.Log.Info(renderStepHeader(7, totalSteps, "distribute-cnb-images"))
+	logger.Log.Info(renderStepHeader(3, totalSteps, "distribute-cnb-images"))
 	if err := s.distributeCNBImages(chaosNodes); err != nil {
-		logger.Log.Error(renderStepFailure(7, totalSteps, "distribute-cnb-images", err.Error()))
+		logger.Log.Error(renderStepFailure(3, totalSteps, "distribute-cnb-images", err.Error()))
 		return fmt.Errorf("failed to distribute CNB images: %w", err)
 	}
-	logger.Log.Info(renderStepSuccess(7, totalSteps, "distribute-cnb-images"))
+	logger.Log.Info(renderStepSuccess(3, totalSteps, "distribute-cnb-images"))
 
-	logger.Log.Info(renderStepHeader(8, totalSteps, "load-cnb-images"))
+	logger.Log.Info(renderStepHeader(4, totalSteps, "load-cnb-images"))
 	if err := s.loadCNBImages(chaosNodes); err != nil {
-		logger.Log.Error(renderStepFailure(8, totalSteps, "load-cnb-images", err.Error()))
+		logger.Log.Error(renderStepFailure(4, totalSteps, "load-cnb-images", err.Error()))
 		return fmt.Errorf("failed to load CNB images: %w", err)
 	}
-	logger.Log.Info(renderStepSuccess(8, totalSteps, "load-cnb-images"))
+	logger.Log.Info(renderStepSuccess(4, totalSteps, "load-cnb-images"))
 
-	logger.Log.Info(renderStepHeader(9, totalSteps, "deploy-resource-proxy"))
-	// Get chaos node names for node affinity
-	chaosNodeNames := make([]string, len(chaosNodes))
-	for i, node := range chaosNodes {
-		chaosNodeNames[i] = node.Name
-	}
-	if err := s.deployer.DeployResourceProxy(chaosNodeNames); err != nil {
-		logger.Log.Error(renderStepFailure(9, totalSteps, "deploy-resource-proxy", err.Error()))
-		return fmt.Errorf("failed to deploy rbd-resource-proxy: %w", err)
-	}
-	logger.Log.Info(renderStepSuccess(9, totalSteps, "deploy-resource-proxy"))
-
-	logger.Log.Info(renderStepHeader(10, totalSteps, "configure-apisix"))
-	if err := s.deployer.ConfigureAPISIX(); err != nil {
-		logger.Log.Error(renderStepFailure(10, totalSteps, "configure-apisix", err.Error()))
-		return fmt.Errorf("failed to configure APISIX: %w", err)
-	}
-	logger.Log.Info(renderStepSuccess(10, totalSteps, "configure-apisix"))
-
-	logger.Log.Info(renderStepHeader(11, totalSteps, "verify-cnb"))
+	logger.Log.Info(renderStepHeader(5, totalSteps, "verify-cnb"))
 	s.verifyCNB(chaosNodes)
-	logger.Log.Info(renderStepSuccess(11, totalSteps, "verify-cnb"))
+	logger.Log.Info(renderStepSuccess(5, totalSteps, "verify-cnb"))
 
 	// Success summary
 	logger.Log.Info(strings.Repeat("=", 50))
@@ -172,13 +122,17 @@ func (s *Service) checkCluster() ([]*v1alpha1.HostConfig, error) {
 	}
 	logger.Log.Infof("  ✓ Found %d chaos node(s): %v", len(chaosNodes), nodeNames)
 
+	if err := s.checkChaosNodePrerequisites(chaosNodes); err != nil {
+		return nil, err
+	}
+
 	return chaosNodes, nil
 }
 
 // getChaosNodes returns the chaos nodes from cluster configuration
 func (s *Service) getChaosNodes() []*v1alpha1.HostConfig {
 	// First try to get nodes with chaos role
-	chaosNodes := s.config.Cluster.GetHostsByRole("chaos")
+	chaosNodes := s.config.Cluster.GetChaosHosts()
 	if len(chaosNodes) > 0 {
 		return chaosNodes
 	}
@@ -187,60 +141,21 @@ func (s *Service) getChaosNodes() []*v1alpha1.HostConfig {
 	return s.config.Cluster.GetHostsByRole("master")
 }
 
-// ensurePackage ensures the sourcebuild package is available
-func (s *Service) ensurePackage() (string, error) {
-	packagePath := filepath.Join("./offline-packages",
-		fmt.Sprintf("rainbond-images-sourcebuild-%s.tar.zst", s.config.Arch))
-
-	// Check if package exists
-	pkg := packages.Package{
-		Name:      fmt.Sprintf("rainbond-images-sourcebuild-%s.tar.zst", s.config.Arch),
-		LocalPath: packagePath,
-	}
-
-	if pkg.Exists() {
-		logger.Log.Infof("  ✓ Package found: %s", packagePath)
-		return packagePath, nil
-	}
-
-	return "", fmt.Errorf("package not found: %s, please run 'roi download' first", packagePath)
-}
-
-// distributePackage distributes the package to chaos nodes with progress display
-func (s *Service) distributePackage(packagePath string, chaosNodes []*v1alpha1.HostConfig) error {
-	remotePath := "/tmp/rainbond-sourcebuild.tar.zst"
-
-	// Get local file size for progress display and verification
-	fileInfo, err := os.Stat(packagePath)
-	if err != nil {
-		return fmt.Errorf("failed to stat package file: %w", err)
-	}
-	localFileSize := fileInfo.Size()
-
+func (s *Service) checkChaosNodePrerequisites(chaosNodes []*v1alpha1.HostConfig) error {
 	for _, node := range chaosNodes {
 		conn, err := s.sshManager.Connect(node)
 		if err != nil {
 			return fmt.Errorf("failed to connect to %s: %w", node.Name, err)
 		}
 
-		// Check if file already exists on remote node with same size
-		sizeCmd := fmt.Sprintf("stat -c %%s %s 2>/dev/null || echo 0", remotePath)
-		sizeOut, _, _ := conn.RunCommand(sizeCmd)
-		remoteFileSize := strings.TrimSpace(sizeOut)
-
-		if remoteFileSize == fmt.Sprintf("%d", localFileSize) {
-			logger.Log.Infof("  ✓ %s: package already exists (skipped)", node.Name)
-			continue
+		if _, stderr, err := conn.RunCommand("command -v zstd >/dev/null 2>&1"); err != nil {
+			if strings.TrimSpace(stderr) != "" {
+				return fmt.Errorf("zstd is required on chaos node %s: %s", node.Name, strings.TrimSpace(stderr))
+			}
+			return fmt.Errorf("zstd is required on chaos node %s, please install it before running 'roi addon sourcebuild'", node.Name)
 		}
 
-		// Transfer file with progress
-		logger.Log.Infof("  Transferring to %s (%s)...", node.Name, humanizeBytes(localFileSize))
-
-		if err := s.uploadWithProgress(node, packagePath, remotePath, localFileSize); err != nil {
-			return fmt.Errorf("failed to upload to %s: %w", node.Name, err)
-		}
-
-		logger.Log.Infof("  ✓ %s: transferred", node.Name)
+		logger.Log.Infof("  ✓ %s: zstd is installed", node.Name)
 	}
 
 	return nil
@@ -437,212 +352,6 @@ func humanizeBytes(bytes int64) string {
 	return fmt.Sprintf("%.1f %s", float64(bytes)/float64(div), units[exp])
 }
 
-// loadImages loads images on chaos nodes using ctr (containerd CLI)
-func (s *Service) loadImages(chaosNodes []*v1alpha1.HostConfig) error {
-	remotePath := "/tmp/rainbond-sourcebuild.tar.zst"
-
-	// RKE2 ctr binary and containerd socket paths
-	const (
-		ctrBin         = "/var/lib/rancher/rke2/bin/ctr"
-		containerdSock = "/run/k3s/containerd/containerd.sock"
-	)
-
-	// Get expected images list
-	expectedImages := packages.GetSourceBuildImages(s.config.Arch)
-
-	for _, node := range chaosNodes {
-		conn, err := s.sshManager.Connect(node)
-		if err != nil {
-			return fmt.Errorf("failed to connect to %s: %w", node.Name, err)
-		}
-
-		// Check if all images already exist
-		allExist := true
-		var missingImages []string
-		for _, img := range expectedImages {
-			// Check if image exists and has content
-			checkCmd := fmt.Sprintf("%s -a %s -n k8s.io images ls -q name==%s 2>/dev/null | head -1",
-				ctrBin, containerdSock, img)
-			digest, _, _ := conn.RunCommand(checkCmd)
-			digest = strings.TrimSpace(digest)
-
-			if digest == "" {
-				allExist = false
-				missingImages = append(missingImages, img)
-			}
-		}
-
-		if allExist {
-			logger.Log.Infof("  ✓ %s: all %d images already exist (skipped)", node.Name, len(expectedImages))
-			continue
-		}
-
-		// Some images missing, need to import
-		spinnerMsg := fmt.Sprintf("  Importing images on %s (%d missing)...", node.Name, len(missingImages))
-		spinner := logger.NewSpinner(spinnerMsg)
-		spinner.Start()
-
-		// Import images using zstd pipe to ctr
-		importCmd := fmt.Sprintf("zstd -d -c %s | %s -a %s -n k8s.io images import - 2>&1",
-			remotePath, ctrBin, containerdSock)
-
-		stdout, stderr, err := conn.RunCommand(importCmd)
-		spinner.Stop()
-
-		if err != nil {
-			// Show error output for debugging
-			logger.Log.Errorf("  ✗ %s: failed to import images", node.Name)
-			if stderr != "" {
-				logger.Log.Errorf("    Error: %s", stderr)
-			}
-			if stdout != "" {
-				logger.Log.Errorf("    Output: %s", stdout)
-			}
-			return fmt.Errorf("failed to import images on %s: %w", node.Name, err)
-		}
-
-		logger.Log.Infof("  ✓ %s: images imported", node.Name)
-	}
-
-	return nil
-}
-
-// pushImages pushes images to goodrain.me registry and tags them on all chaos nodes
-func (s *Service) pushImages(chaosNodes []*v1alpha1.HostConfig) error {
-	if len(chaosNodes) == 0 {
-		return fmt.Errorf("no chaos nodes available")
-	}
-
-	// RKE2 ctr binary and containerd socket paths
-	const (
-		ctrBin         = "/var/lib/rancher/rke2/bin/ctr"
-		containerdSock = "/run/k3s/containerd/containerd.sock"
-		registryUser   = "admin"
-		registryPass   = "admin1234"
-	)
-
-	mappings := packages.GetSourceBuildImageMappings(s.config.Arch)
-	total := len(mappings)
-
-	// Use the first chaos node to check registry and push images
-	firstNode := chaosNodes[0]
-	firstConn, err := s.sshManager.Connect(firstNode)
-	if err != nil {
-		return fmt.Errorf("failed to connect to %s: %w", firstNode.Name, err)
-	}
-
-	for i, mapping := range mappings {
-		progress := fmt.Sprintf("[%d/%d]", i+1, total)
-
-		// Check if source image exists in containerd on first node
-		srcCheckCmd := fmt.Sprintf("%s -a %s -n k8s.io images ls -q name==%s 2>/dev/null | head -1",
-			ctrBin, containerdSock, mapping.SourceImage)
-		srcExists, _, _ := firstConn.RunCommand(srcCheckCmd)
-		srcExists = strings.TrimSpace(srcExists)
-
-		if srcExists == "" {
-			return fmt.Errorf("source image %s not found, please re-run to load images", mapping.SourceImage)
-		}
-
-		// Check if target image exists in registry
-		registryCheckCmd := fmt.Sprintf(
-			"curl -s -o /dev/null -w '%%{http_code}' --user %s:%s http://goodrain.me/v2/%s/manifests/%s 2>/dev/null",
-			registryUser, registryPass,
-			extractImageName(mapping.TargetImage),
-			extractImageTag(mapping.TargetImage))
-		httpCode, _, _ := firstConn.RunCommand(registryCheckCmd)
-		httpCode = strings.TrimSpace(httpCode)
-
-		needPush := httpCode != "200"
-
-		if needPush {
-			// Tag and push on first node
-			logger.Log.Infof("  %s Tagging %s", progress, mapping.TargetImage)
-
-			// Remove local tag if exists (to ensure fresh tag)
-			rmCmd := fmt.Sprintf("%s -a %s -n k8s.io images rm %s 2>/dev/null",
-				ctrBin, containerdSock, mapping.TargetImage)
-			firstConn.RunCommand(rmCmd)
-
-			// Tag image
-			tagCmd := fmt.Sprintf("%s -a %s -n k8s.io images tag %s %s",
-				ctrBin, containerdSock, mapping.SourceImage, mapping.TargetImage)
-			if _, stderr, err := firstConn.RunCommand(tagCmd); err != nil {
-				return fmt.Errorf("failed to tag %s: %s, %w", mapping.SourceImage, stderr, err)
-			}
-
-			// Push image to goodrain.me
-			spinnerMsg := fmt.Sprintf("  %s Pushing %s...", progress, mapping.TargetImage)
-			spinner := logger.NewSpinner(spinnerMsg)
-			spinner.Start()
-
-			pushCmd := fmt.Sprintf("%s -a %s -n k8s.io images push --plain-http --user %s:%s %s 2>&1",
-				ctrBin, containerdSock, registryUser, registryPass, mapping.TargetImage)
-
-			stdout, stderr, err := firstConn.RunCommand(pushCmd)
-			spinner.Stop()
-
-			if err != nil {
-				logger.Log.Errorf("  %s ✗ %s failed to push", progress, mapping.TargetImage)
-				if stderr != "" {
-					logger.Log.Errorf("    Error: %s", stderr)
-				}
-				if stdout != "" {
-					logger.Log.Errorf("    Output: %s", stdout)
-				}
-				return fmt.Errorf("failed to push %s: %w", mapping.TargetImage, err)
-			}
-
-			logger.Log.Infof("  %s ✓ %s pushed", progress, mapping.TargetImage)
-		} else {
-			logger.Log.Infof("  %s ✓ %s already in registry", progress, mapping.TargetImage)
-		}
-
-		// Tag image on ALL chaos nodes (including first node if not already tagged)
-		// This ensures local containerd has the goodrain.me tag for Rainbond to use
-		for _, node := range chaosNodes {
-			conn, err := s.sshManager.Connect(node)
-			if err != nil {
-				return fmt.Errorf("failed to connect to %s: %w", node.Name, err)
-			}
-
-			// Check if target image already exists locally
-			localCheckCmd := fmt.Sprintf("%s -a %s -n k8s.io images ls -q name==%s 2>/dev/null | head -1",
-				ctrBin, containerdSock, mapping.TargetImage)
-			localExists, _, _ := conn.RunCommand(localCheckCmd)
-			localExists = strings.TrimSpace(localExists)
-
-			if localExists != "" {
-				// Already tagged on this node
-				continue
-			}
-
-			// Check if source image exists on this node
-			srcCheckCmd := fmt.Sprintf("%s -a %s -n k8s.io images ls -q name==%s 2>/dev/null | head -1",
-				ctrBin, containerdSock, mapping.SourceImage)
-			srcExists, _, _ := conn.RunCommand(srcCheckCmd)
-			srcExists = strings.TrimSpace(srcExists)
-
-			if srcExists == "" {
-				logger.Log.Warnf("  %s: source image %s not found, skipping tag", node.Name, mapping.SourceImage)
-				continue
-			}
-
-			// Tag image on this node
-			tagCmd := fmt.Sprintf("%s -a %s -n k8s.io images tag %s %s",
-				ctrBin, containerdSock, mapping.SourceImage, mapping.TargetImage)
-			if _, stderr, err := conn.RunCommand(tagCmd); err != nil {
-				logger.Log.Warnf("  %s: failed to tag %s: %s", node.Name, mapping.TargetImage, stderr)
-			}
-		}
-	}
-
-	// Log summary of local tags
-	logger.Log.Infof("  ✓ Images tagged on all %d chaos nodes", len(chaosNodes))
-
-	return nil
-}
-
 // distributeCNBImages downloads and distributes CNB image package to chaos nodes
 func (s *Service) distributeCNBImages(chaosNodes []*v1alpha1.HostConfig) error {
 	const cnbImagesRemotePath = "/tmp/cnb-images.tar.zst"
@@ -714,7 +423,7 @@ func (s *Service) loadCNBImages(chaosNodes []*v1alpha1.HostConfig) error {
 		registryPass        = "admin1234"
 	)
 
-	expectedImages := packages.GetCNBImages()
+	expectedImages := packages.GetCNBImages(s.config.Arch)
 
 	// Load images on all chaos nodes
 	for _, node := range chaosNodes {
@@ -742,7 +451,10 @@ func (s *Service) loadCNBImages(chaosNodes []*v1alpha1.HostConfig) error {
 			spinner := logger.NewSpinner(spinnerMsg)
 			spinner.Start()
 
-			importCmd := fmt.Sprintf("zstd -d -c %s | %s -a %s -n k8s.io images import - 2>&1",
+			// Import image content into containerd without eagerly unpacking layers.
+			// The sourcebuild flow only needs tag/push here, and unpacking is the
+			// most CPU/IO intensive part on single-node installs.
+			importCmd := fmt.Sprintf("zstd -d -c %s | %s -a %s -n k8s.io images import --no-unpack - 2>&1",
 				cnbImagesRemotePath, ctrBin, containerdSock)
 			stdout, stderr, err := conn.RunCommand(importCmd)
 			spinner.Stop()
@@ -772,7 +484,7 @@ func (s *Service) loadCNBImages(chaosNodes []*v1alpha1.HostConfig) error {
 		return fmt.Errorf("failed to connect to %s: %w", firstNode.Name, err)
 	}
 
-	mappings := packages.GetCNBImageMappings()
+	mappings := packages.GetCNBImageMappings(s.config.Arch)
 	for i, mapping := range mappings {
 		progress := fmt.Sprintf("[%d/%d]", i+1, len(mappings))
 
@@ -882,7 +594,7 @@ func (s *Service) setupCNB(chaosNodes []*v1alpha1.HostConfig) error {
 
 		// Step 3: Extract CNB package
 		logger.Log.Infof("  Extracting CNB package on %s...", node.Name)
-		extractCmd := fmt.Sprintf("mkdir -p %s && tar --zstd -xf %s -C %s", cnbDir, cnbRemotePath, cnbDir)
+		extractCmd := fmt.Sprintf("mkdir -p %s && zstd -d -c %s | tar -xf - -C %s", cnbDir, cnbRemotePath, cnbDir)
 		if _, stderr, err := conn.RunCommand(extractCmd); err != nil {
 			return fmt.Errorf("failed to extract CNB package on %s: %s, %w", node.Name, stderr, err)
 		}

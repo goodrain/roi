@@ -20,16 +20,14 @@ func NewSourceBuildCmd() *cobra.Command {
 
 	cmd := &cobra.Command{
 		Use:   "sourcebuild",
-		Short: "Setup offline source code build service",
-		Long: `Setup the offline source code build service for Rainbond.
+		Short: "Setup offline CNB source build assets",
+		Long: `Setup the offline CNB source build assets for Rainbond.
 
-This command installs all components needed for source code building in offline environments:
-  - Distributes images to chaos (builder) nodes
-  - Loads images into containerd
-  - Pushes images to goodrain.me registry
+This command installs the CNB resources needed for source code building in offline environments:
   - Sets up CNB offline packages
-  - Deploys rbd-resource-proxy service
-  - Configures APISIX routes
+  - Distributes CNB images to chaos nodes
+  - Loads CNB images into containerd
+  - Publishes CNB images for Rainbond builds
 
 Prerequisites:
   - Rainbond cluster must be installed and running
@@ -37,10 +35,10 @@ Prerequisites:
   - Offline packages must be downloaded first (roi download)
 
 Examples:
-  # Setup source build with auto-detected architecture
+  # Setup CNB source build with auto-detected architecture
   roi addon sourcebuild
 
-  # Setup source build for specific architecture
+  # Setup CNB source build for specific architecture
   roi addon sourcebuild --arch arm64`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return runSourceBuild(configPath, arch)

@@ -82,11 +82,8 @@ func (a *Analyzer) Analyze() (*PackageManifest, error) {
 	rainbondPkgs := GetRainbondPackages(a.cluster.Rainbond.Version, a.arch)
 	manifest.AddPackages(rainbondPkgs)
 
-	// 6. SourceBuild 包（离线源码构建，可选）
+	// 6. SourceBuild 包（仅保留 CNB 离线资源，可选）
 	if !a.excludeSourceBuild {
-		sourcebuildPkgs := GetSourceBuildPackages(a.arch)
-		manifest.AddPackages(sourcebuildPkgs)
-
 		// CNB 包（离线 buildpack 依赖 + 镜像）
 		cnbPkgs := GetCNBPackages(a.arch)
 		manifest.AddPackages(cnbPkgs)
@@ -153,11 +150,8 @@ func (a *Analyzer) AnalyzeComponents(components []string) (*PackageManifest, err
 		manifest.AddPackages(rainbondPkgs)
 	}
 
-	// SourceBuild (离线源码构建)
+	// SourceBuild (仅保留 CNB 离线资源)
 	if componentMap["sourcebuild"] {
-		sourcebuildPkgs := GetSourceBuildPackages(a.arch)
-		manifest.AddPackages(sourcebuildPkgs)
-
 		cnbPkgs := GetCNBPackages(a.arch)
 		manifest.AddPackages(cnbPkgs)
 		cnbImagePkgs := GetCNBImagePackages(a.arch)
