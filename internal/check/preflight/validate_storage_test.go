@@ -131,7 +131,7 @@ func TestStorageValidatorChecksHarborAndNFSPathsWhenEnabled(t *testing.T) {
 				DataDir: "/mnt/registry",
 			},
 		},
-		Rainbond: v1alpha1.RainbondConfig{Version: "v6.7.0"},
+		Rainbond: v1alpha1.RainbondConfig{Version: "v6.7.1"},
 	}
 
 	manager := &fakeSSHManager{

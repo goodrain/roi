@@ -1,6 +1,6 @@
 # ROI Build Configuration
 VERSION ?= v1.1.0
-RBD_VERSION ?= v6.7.0-release
+RBD_VERSION ?= v6.7.1-release
 GIT_COMMIT := $(shell git rev-parse --short HEAD 2>/dev/null || echo "unknown")
 BUILD_TIME := $(shell TZ=Asia/Shanghai date +%Y-%m-%dT%H:%M:%S)
 ARCH ?= $(shell go env GOARCH)
@@ -73,7 +73,7 @@ help:
 	@echo "  make check                                   Run tests, go vet, and build verification"
 	@echo "  make check-prepare                           Run prepare-related tests and vet checks"
 	@echo "  make dev VERSION=v1.1.0                      Build local binary with specific ROI version"
-	@echo "  make dev RBD_VERSION=v6.7.0-release          Build local binary for specific Rainbond version"
+	@echo "  make dev RBD_VERSION=v6.7.1-release          Build local binary for specific Rainbond version"
 	@echo "  make build-amd64                             Build Linux amd64 binary"
 	@echo "  make build-arm64                             Build Linux arm64 binary"
 	@echo "  make build-all-push                          Build and push both architecture binaries"
@@ -82,5 +82,5 @@ help:
 	@echo "Examples:"
 	@echo "  make check"
 	@echo "  make check-prepare"
-	@echo "  make dev VERSION=v1.1.0 RBD_VERSION=v6.7.0-release"
-	@echo "  make build-all-push VERSION=v1.1.0 RBD_VERSION=v6.7.0-release"
+	@echo "  make dev VERSION=v1.1.0 RBD_VERSION=v6.7.1-release"
+	@echo "  make build-all-push VERSION=v1.1.0 RBD_VERSION=v6.7.1-release"
