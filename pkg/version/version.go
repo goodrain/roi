@@ -27,9 +27,6 @@ var (
 const (
 	// DefaultRKE2Version is the default Kubernetes (RKE2) version
 	DefaultRKE2Version = "v1.30.4+rke2r1"
-
-	// DefaultHarborVersion is the default Harbor version
-	DefaultHarborVersion = "v2.11.0"
 )
 
 // GetShortVersion returns version info in short format

@@ -55,29 +55,6 @@ func (c *Cluster) ApplyDefaults() {
 	// StorageClass.Enabled defaults to true if not specified
 	// Other StorageClass settings use fixed defaults in the provisioner
 
-	// Default Harbor settings
-	if c.Registry.Harbor.Enabled {
-		if c.Registry.Harbor.Version == "" {
-			c.Registry.Harbor.Version = version.DefaultHarborVersion
-		}
-		if c.Registry.Harbor.Protocol == "" {
-			c.Registry.Harbor.Protocol = "http" // Default to HTTP for simplicity
-		}
-		if c.Registry.Harbor.AdminPassword == "" {
-			c.Registry.Harbor.AdminPassword = "Harbor12345"
-		}
-		if c.Registry.Harbor.DataDir == "" {
-			c.Registry.Harbor.DataDir = "/mnt/registry"
-		}
-		// Default domain to first registry node IP if not specified
-		if c.Registry.Harbor.Domain == "" {
-			registryHosts := c.GetRegistryHosts()
-			if len(registryHosts) > 0 {
-				c.Registry.Harbor.Domain = registryHosts[0].Address
-			}
-		}
-	}
-
 	// Default host settings
 	for i := range c.Hosts {
 		if c.Hosts[i].Port == 0 {
@@ -105,13 +82,6 @@ func (c *Cluster) AutoInfer() {
 		}
 	}
 
-	// Infer registry nodes if Harbor is enabled but no registry role specified
-	if c.Registry.Harbor.Enabled && len(c.RoleGroups.Registry) == 0 {
-		if len(c.RoleGroups.Master) > 0 {
-			c.RoleGroups.Registry = []string{c.RoleGroups.Master[0]}
-		}
-	}
-
 	// Infer NFS server if NFS is enabled but no server specified (internal mode only)
 	if c.Storage.NFS.Enabled && !c.Storage.NFS.IsExternalNFS() && len(c.RoleGroups.NFSServer) == 0 {
 		// Use the first master node as NFS server
@@ -120,29 +90,10 @@ func (c *Cluster) AutoInfer() {
 		}
 	}
 
-	// TODO: Harbor installation - to be implemented later
-	// Harbor image hub configuration inference removed
-
 	// Infer StorageClass for MySQL if shared storage is enabled
 	if c.Database.MySQL.Enabled && c.HasSharedStorageClass() {
 		if c.Database.MySQL.Persistence.StorageClass == "" {
 			c.Database.MySQL.Persistence.StorageClass = c.DefaultStorageClassName()
-		}
-	}
-
-	// Infer StorageClass for Harbor if NFS is enabled
-	if c.Registry.Harbor.Enabled && c.Storage.NFS.Enabled {
-		if persistence, ok := c.Registry.Harbor.HelmChart.Values["persistence"].(map[string]interface{}); ok {
-			if pvc, ok := persistence["persistentVolumeClaim"].(map[string]interface{}); ok {
-				// Set StorageClass for all Harbor components if not specified
-				for _, component := range []string{"registry", "database", "redis", "trivy"} {
-					if compConfig, ok := pvc[component].(map[string]interface{}); ok {
-						if _, hasStorageClass := compConfig["storageClass"]; !hasStorageClass {
-							compConfig["storageClass"] = "nfs-storage" // Fixed NFS SC name
-						}
-					}
-				}
-			}
 		}
 	}
 }

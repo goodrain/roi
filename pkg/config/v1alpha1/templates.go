@@ -30,20 +30,20 @@ func GenerateConfigTemplate(templateType string) (*Cluster, error) {
 func generateSingleNodeTemplate() *Cluster {
 	return &Cluster{
 		Hosts: []HostConfig{
-		{
-			Name:            "node1",
-			Address:         "192.168.1.10", // CHANGEME
-			InternalAddress: "192.168.1.10", // CHANGEME
-			User:            "root",
-			Password:        "changeme",      // CHANGEME
-			Port:            22,
-	},
-	},
+			{
+				Name:            "node1",
+				Address:         "192.168.1.10", // CHANGEME
+				InternalAddress: "192.168.1.10", // CHANGEME
+				User:            "root",
+				Password:        "changeme", // CHANGEME
+				Port:            22,
+			},
+		},
 		RoleGroups: RoleGroups{
 			Etcd:   []string{"node1"},
 			Master: []string{"node1"},
 			Worker: []string{"node1"},
-	},
+		},
 		Kubernetes: KubernetesConfig{
 			Version: version.DefaultRKE2Version,
 			Mirror:  "cn",
@@ -51,13 +51,11 @@ func generateSingleNodeTemplate() *Cluster {
 		Storage: StorageConfig{
 			LVM: LVMConfig{Enabled: false},
 			NFS: NFSConfig{Enabled: false},
-	},
-		Registry: RegistryConfig{
-			Harbor: HarborConfig{Enabled: false},
-	},
+		},
+		Registry: RegistryConfig{},
 		Database: DatabaseConfig{
 			MySQL: MySQLConfig{Enabled: false},
-	},
+		},
 		Rainbond: RainbondConfig{
 			Version: version.RainbondVersion,
 		},
@@ -73,23 +71,23 @@ func generateThreeNodesTemplate() *Cluster {
 				Address:         "192.168.1.10", // CHANGEME
 				InternalAddress: "192.168.1.10", // CHANGEME
 				User:            "root",
-				Password:        "changeme",      // CHANGEME
-		},
+				Password:        "changeme", // CHANGEME
+			},
 			{
 				Name:            "node2",
 				Address:         "192.168.1.11", // CHANGEME
 				InternalAddress: "192.168.1.11", // CHANGEME
 				User:            "root",
-				Password:        "changeme",      // CHANGEME
-		},
+				Password:        "changeme", // CHANGEME
+			},
 			{
 				Name:            "node3",
 				Address:         "192.168.1.12", // CHANGEME
 				InternalAddress: "192.168.1.12", // CHANGEME
 				User:            "root",
-				Password:        "changeme",      // CHANGEME
+				Password:        "changeme", // CHANGEME
+			},
 		},
-	},
 		RoleGroups: RoleGroups{
 			Etcd:       []string{"node1", "node2", "node3"},
 			Master:     []string{"node1", "node2", "node3"},
@@ -116,13 +114,11 @@ func generateThreeNodesTemplate() *Cluster {
 					Enabled: true,
 				},
 			},
-	},
-		Registry: RegistryConfig{
-			Harbor: HarborConfig{Enabled: false}, // Use built-in for simplicity
-	},
+		},
+		Registry: RegistryConfig{},
 		Database: DatabaseConfig{
 			MySQL: MySQLConfig{Enabled: false}, // Use built-in for simplicity
-	},
+		},
 		Rainbond: RainbondConfig{
 			Version: version.RainbondVersion,
 		},
@@ -131,47 +127,6 @@ func generateThreeNodesTemplate() *Cluster {
 
 // generateProductionTemplate generates a full production configuration template
 func generateProductionTemplate() *Cluster {
-	harborValues := make(map[string]interface{})
-	harborValues["expose"] = map[string]interface{}{
-		"type": "nodePort",
-		"tls": map[string]interface{}{
-		"enabled":    true,
-		"certSource": "auto",
-	},
-		"nodePort": map[string]interface{}{
-		"ports": map[string]interface{}{
-			"http":  30002,
-			"https": 30003,
-	},
-	},
-	}
-	harborValues["externalURL"] = "https://harbor.example.com:30003" // CHANGEME
-	harborValues["persistence"] = map[string]interface{}{
-		"enabled": true,
-		"persistentVolumeClaim": map[string]interface{}{
-		"registry": map[string]interface{}{
-			"storageClass": "nfs-storage",
-			"size":         "200Gi",
-	},
-		"database": map[string]interface{}{
-			"storageClass": "nfs-storage",
-			"size":         "10Gi",
-	},
-		"redis": map[string]interface{}{
-			"storageClass": "nfs-storage",
-			"size":         "10Gi",
-	},
-		"trivy": map[string]interface{}{
-			"storageClass": "nfs-storage",
-			"size":         "20Gi",
-	},
-	},
-	}
-	harborValues["harborAdminPassword"] = "Harbor12345" // CHANGEME
-	harborValues["trivy"] = map[string]interface{}{
-		"enabled": true,
-	}
-
 	return &Cluster{
 		Hosts: []HostConfig{
 			{
@@ -217,7 +172,6 @@ func generateProductionTemplate() *Cluster {
 			NFSServer:  []string{"master2"},
 			RbdGateway: []string{"master1", "master2"},
 			RbdChaos:   []string{"worker1"},
-			Registry:   []string{"master1"},
 		},
 		Kubernetes: KubernetesConfig{
 			Version: version.DefaultRKE2Version,
@@ -240,29 +194,20 @@ func generateProductionTemplate() *Cluster {
 					Enabled: true,
 				},
 			},
-	},
-		Registry: RegistryConfig{
-			Harbor: HarborConfig{
-				Enabled: true,
-				Version: version.DefaultHarborVersion,
-				HelmChart: HarborHelmConfig{
-				Version: "1.14.0",
-				Values:  harborValues,
-			},
 		},
-	},
+		Registry: RegistryConfig{},
 		Database: DatabaseConfig{
 			MySQL: MySQLConfig{
 				Enabled:             true,
 				MasterPassword:      "RootPassword123!", // CHANGEME
 				ReplicationPassword: "ReplPassword123!", // CHANGEME
 				Persistence: MySQLPersistence{
-				Enabled:      boolPtr(true),
-				StorageClass: "nfs-storage",
-				Size:         "50Gi",
+					Enabled:      boolPtr(true),
+					StorageClass: "nfs-storage",
+					Size:         "50Gi",
+				},
 			},
 		},
-	},
 		Rainbond: RainbondConfig{
 			Version: version.RainbondVersion,
 		},

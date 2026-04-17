@@ -19,7 +19,7 @@ type PackageManifest struct {
 // Package 定义单个离线包
 type Package struct {
 	Name      string   `yaml:"name"`      // 包名称，例如: docker-24.0.9.tgz
-	Component string   `yaml:"component"` // 所属组件: harbor, rke2, storage, rainbond
+	Component string   `yaml:"component"` // 所属组件: rke2, storage, mysql, rainbond, sourcebuild
 	Version   string   `yaml:"version"`   // 版本号
 	Arch      string   `yaml:"arch"`      // 架构: amd64, arm64
 	URLs      []string `yaml:"urls"`      // 下载地址列表（镜像源）

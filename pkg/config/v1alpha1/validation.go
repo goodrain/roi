@@ -179,11 +179,6 @@ func (c *Cluster) validateRoleGroups() error {
 		}
 	}
 
-	// Validate registry nodes
-	if len(c.RoleGroups.Registry) > 0 {
-		validateRole("registry", c.RoleGroups.Registry)
-	}
-
 	// Validate etcd and master relationship
 	// At least one node must be in both etcd and master groups (full-server node)
 	if len(c.RoleGroups.Etcd) > 0 && len(c.RoleGroups.Master) > 0 {
@@ -318,10 +313,6 @@ func (c *Cluster) validateStorage() error {
 func (c *Cluster) validateRegistry() error {
 	var errs []string
 
-	if c.Registry.Harbor.Enabled && c.Registry.External.Enabled {
-		errs = append(errs, "spec.registry.harbor.enabled and spec.registry.external.enabled cannot both be enabled")
-	}
-
 	if c.Registry.External.Enabled {
 		if c.Registry.External.Domain == "" {
 			errs = append(errs, "spec.registry.external.domain is required when external registry is enabled")
@@ -334,63 +325,6 @@ func (c *Cluster) validateRegistry() error {
 		}
 		if c.Registry.External.Password == "" {
 			errs = append(errs, "spec.registry.external.password is required when external registry is enabled")
-		}
-	}
-
-	// Validate Harbor config
-	if c.Registry.Harbor.Enabled {
-		// Single node mode cannot use external Harbor
-		if c.IsSingleNodeMode() {
-			errs = append(errs, "spec.registry.harbor: Harbor cannot be enabled in single-node mode (use built-in registry instead)")
-		}
-
-		if c.Registry.Harbor.Version == "" {
-			errs = append(errs, "spec.registry.harbor.version is required when Harbor is enabled")
-		}
-
-		// Check if registry nodes are specified
-		if len(c.RoleGroups.Registry) == 0 {
-			errs = append(errs, "spec.registry.harbor: at least one dedicated registry node is required")
-		}
-
-		// Validate registry nodes are standalone (not used for other roles)
-		// Registry nodes must be dedicated for Harbor (Docker Compose deployment)
-		for _, registryNode := range c.RoleGroups.Registry {
-			// Check if this node has any other role
-			hasOtherRole := false
-			otherRoles := []string{}
-
-			if contains(c.RoleGroups.Etcd, registryNode) {
-				hasOtherRole = true
-				otherRoles = append(otherRoles, "etcd")
-			}
-			if contains(c.RoleGroups.Master, registryNode) {
-				hasOtherRole = true
-				otherRoles = append(otherRoles, "master")
-			}
-			if contains(c.RoleGroups.Worker, registryNode) {
-				hasOtherRole = true
-				otherRoles = append(otherRoles, "worker")
-			}
-			if contains(c.RoleGroups.RbdGateway, registryNode) {
-				hasOtherRole = true
-				otherRoles = append(otherRoles, "rbd-gateway")
-			}
-			if contains(c.RoleGroups.RbdChaos, registryNode) {
-				hasOtherRole = true
-				otherRoles = append(otherRoles, "rbd-chaos")
-			}
-			if contains(c.RoleGroups.NFSServer, registryNode) {
-				hasOtherRole = true
-				otherRoles = append(otherRoles, "nfs-server")
-			}
-
-			if hasOtherRole {
-				errs = append(errs, fmt.Sprintf(
-					"spec.roleGroups.registry: node '%s' cannot be a registry node and also have other roles (%s). "+
-						"Harbor requires dedicated nodes (Docker Compose deployment is incompatible with Kubernetes nodes)",
-					registryNode, strings.Join(otherRoles, ", ")))
-			}
 		}
 	}
 
@@ -481,9 +415,6 @@ func (c *Cluster) validateRainbond() error {
 	if c.Rainbond.Version == "" {
 		errs = append(errs, "spec.rainbond.version is required")
 	}
-
-	// TODO: Harbor installation - to be implemented later
-	// Image hub validation removed as Harbor is not yet implemented
 
 	if len(errs) > 0 {
 		return fmt.Errorf("%s", strings.Join(errs, "; "))

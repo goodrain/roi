@@ -18,7 +18,7 @@ func DetermineMode(cluster *v1alpha1.Cluster) InstallMode {
 		return ModeProduction
 	}
 
-	// Multi-node but not full production (e.g., 3-node without Harbor/MySQL)
+	// Multi-node but not full production (e.g., 3-node without external MySQL)
 	// Treat as production mode
 	return ModeProduction
 }
@@ -53,7 +53,7 @@ func GetModeDescription(mode InstallMode) string {
 	case ModeSingleNode:
 		return "Single Node (All-in-One): Rainbond with built-in registry and database (NFS optional)"
 	case ModeProduction:
-		return "Production (Multi-Node): Full cluster with external Harbor, MySQL, and NFS"
+		return "Production (Multi-Node): Full cluster with optional external registry, MySQL, and NFS"
 	case ModeAuto:
 		return "Auto: Automatically determine mode based on configuration"
 	default:
@@ -104,12 +104,6 @@ func GetRequiredPhases(mode InstallMode, cluster *v1alpha1.Cluster) []string {
 		if cluster.Database.MySQL.Enabled {
 			phases = append(phases, "mysql")
 		}
-
-		// TODO: Harbor installation - to be implemented later
-		// Add Harbor if enabled
-		// if cluster.Registry.Harbor.Enabled {
-		// 	phases = append(phases, "harbor")
-		// }
 
 		phases = append(phases, "rainbond")
 

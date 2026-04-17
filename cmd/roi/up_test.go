@@ -1,6 +1,10 @@
 package roi
 
 import (
+	"bytes"
+	"io"
+	"os"
+	"strings"
 	"testing"
 
 	"github.com/rainbond/rainbond-offline-installer/pkg/config/v1alpha1"
@@ -61,6 +65,26 @@ func TestNewUpCommandHidesPrepareFlag(t *testing.T) {
 	}
 }
 
+func TestDisplayInstallationPlanShowsExternalRegistryWhenConfigured(t *testing.T) {
+	cluster := v1alpha1.GenerateSingleNodeConfig("172.16.0.169", "root", "node1")
+	cluster.Registry.External = v1alpha1.ExternalRegistryConfig{
+		Enabled:   true,
+		Domain:    "registry.example.com",
+		Namespace: "rainbond",
+		Username:  "admin",
+		Password:  "secret",
+	}
+	cluster.ApplyDefaults()
+
+	output := captureStdout(t, func() {
+		displayInstallationPlan(cluster, install.ModeSingleNode, []string{"prepare", "rke2", "rainbond"})
+	})
+
+	if !strings.Contains(output, "Registry: External (registry.example.com/rainbond)") {
+		t.Fatalf("expected external registry plan output, got:\n%s", output)
+	}
+}
+
 func snapshotUpFlags() func() {
 	phasePrepare := upPhasePrepare
 	phaseRKE2 := upPhaseRKE2
@@ -79,4 +103,31 @@ func snapshotUpFlags() func() {
 		upStorageNFS = storageNFS
 		upStorageNFSProvisioner = storageNFSProvisioner
 	}
+}
+
+func captureStdout(t *testing.T, fn func()) string {
+	t.Helper()
+
+	oldStdout := os.Stdout
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatalf("os.Pipe() error = %v", err)
+	}
+
+	os.Stdout = w
+	defer func() {
+		os.Stdout = oldStdout
+	}()
+
+	outputCh := make(chan string, 1)
+	go func() {
+		var buf bytes.Buffer
+		_, _ = io.Copy(&buf, r)
+		outputCh <- buf.String()
+	}()
+
+	fn()
+
+	_ = w.Close()
+	return <-outputCh
 }

@@ -103,9 +103,6 @@ func (e *Executor) executePhase(phase string) error {
 		return e.phaseNFS()
 	case "mysql":
 		return e.phaseMySQL()
-	// TODO: Harbor installation - to be implemented later
-	// case "harbor":
-	// 	return e.phaseHarbor()
 	case "rainbond":
 		return e.phaseRainbond()
 	// Storage-specific phases
@@ -368,29 +365,6 @@ func (e *Executor) phaseMySQL() error {
 	}
 
 	logger.Log.Success("MySQL cluster installed successfully")
-
-	return nil
-}
-
-// phaseHarbor installs Harbor registry
-func (e *Executor) phaseHarbor() error {
-	logger.Log.Info("Installing Harbor registry...")
-
-	cluster := e.clusterScope.Cluster
-	if !cluster.Registry.Harbor.Enabled {
-		logger.Log.Step("Harbor is disabled, using Rainbond built-in")
-		return nil
-	}
-
-	// Create component service
-	componentService := service.NewComponentService(e.clusterScope)
-
-	// Install Harbor only (using standalone Docker Compose deployment)
-	if err := componentService.InstallHarborStandalone(); err != nil {
-		return fmt.Errorf("failed to install Harbor: %w", err)
-	}
-
-	logger.Log.Success("Harbor registry installed successfully")
 
 	return nil
 }

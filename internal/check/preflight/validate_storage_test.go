@@ -94,7 +94,7 @@ func TestStorageValidatorAddsLVMDeviceBlockerWhenDeviceIsMissing(t *testing.T) {
 	}
 }
 
-func TestStorageValidatorChecksHarborAndNFSPathsWhenEnabled(t *testing.T) {
+func TestStorageValidatorChecksNFSPathWhenEnabled(t *testing.T) {
 	cluster := &v1alpha1.Cluster{
 		Hosts: []v1alpha1.HostConfig{
 			{
@@ -104,31 +104,17 @@ func TestStorageValidatorChecksHarborAndNFSPathsWhenEnabled(t *testing.T) {
 				User:            "root",
 				Password:        "secret",
 			},
-			{
-				Name:            "registry1",
-				Address:         "10.0.0.2",
-				InternalAddress: "10.0.0.2",
-				User:            "root",
-				Password:        "secret",
-			},
 		},
 		RoleGroups: v1alpha1.RoleGroups{
 			Etcd:      []string{"master1"},
 			Master:    []string{"master1"},
 			NFSServer: []string{"master1"},
-			Registry:  []string{"registry1"},
 		},
 		Kubernetes: v1alpha1.KubernetesConfig{Version: "v1.31.6+rke2r1"},
 		Storage: v1alpha1.StorageConfig{
 			NFS: v1alpha1.NFSConfig{
 				Enabled:   true,
 				SharePath: "/nfs-data/k8s",
-			},
-		},
-		Registry: v1alpha1.RegistryConfig{
-			Harbor: v1alpha1.HarborConfig{
-				Enabled: true,
-				DataDir: "/mnt/registry",
 			},
 		},
 		Rainbond: v1alpha1.RainbondConfig{Version: "v6.7.1"},
@@ -144,12 +130,6 @@ func TestStorageValidatorChecksHarborAndNFSPathsWhenEnabled(t *testing.T) {
 					availableSpaceCommand("/nfs-data/k8s"):         {stdout: "20\n"},
 				},
 			},
-			"registry1": {
-				alive: true,
-				results: map[string]fakeCommandResult{
-					availableSpaceCommand("/mnt/registry"): {stdout: "20\n"},
-				},
-			},
 		},
 	}
 
@@ -159,7 +139,7 @@ func TestStorageValidatorChecksHarborAndNFSPathsWhenEnabled(t *testing.T) {
 	if err := validator.Validate(report); err != nil {
 		t.Fatalf("Validate() error = %v", err)
 	}
-	if len(report.Blockers) < 2 {
-		t.Fatalf("expected both harbor and nfs blockers, got %#v", report.Blockers)
+	if len(report.Blockers) != 1 {
+		t.Fatalf("expected one nfs blocker, got %#v", report.Blockers)
 	}
 }

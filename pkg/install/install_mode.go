@@ -202,11 +202,6 @@ func GetMirrorURL(cluster *v1alpha1.Cluster, component string) string {
 			return mirrors.Helm
 		}
 		return "https://get.helm.sh" // Default
-	case "harbor":
-		if mirrors.Harbor != "" {
-			return mirrors.Harbor
-		}
-		return "https://helm.goharbor.io" // Default
 	case "rainbond":
 		if mirrors.Rainbond != "" {
 			return mirrors.Rainbond

@@ -9,4 +9,3 @@ func TestChartFileNameNormalizesVersion(t *testing.T) {
 		t.Fatalf("chartFileName() = %s, want %s", got, want)
 	}
 }
-6.7.16.7.16.7.16.7.16.7.1

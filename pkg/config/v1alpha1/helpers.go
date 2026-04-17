@@ -33,8 +33,6 @@ func (c *Cluster) GetHostsByRole(role string) []*HostConfig {
 		hostNames = c.RoleGroups.RbdChaos
 	case "nfs-server":
 		hostNames = c.RoleGroups.NFSServer
-	case "registry":
-		hostNames = c.RoleGroups.Registry
 	default:
 		return nil
 	}
@@ -74,11 +72,6 @@ func (c *Cluster) GetNFSServerHost() *HostConfig {
 		return hosts[0]
 	}
 	return nil
-}
-
-// GetRegistryHosts returns Harbor registry nodes
-func (c *Cluster) GetRegistryHosts() []*HostConfig {
-	return c.GetHostsByRole("registry")
 }
 
 // GetAllHosts returns all hosts
@@ -198,12 +191,11 @@ func (c *Cluster) GetFirstServer() *HostConfig {
 	return nil
 }
 
-// IsProductionMode checks if this is a production deployment
-// Production mode: multi-node cluster with external MySQL and Harbor
+// IsProductionMode checks if this is a production deployment.
+// Multi-node clusters with external MySQL are treated as production deployments.
 func (c *Cluster) IsProductionMode() bool {
 	return !c.IsSingleNodeMode() &&
-		c.Database.MySQL.Enabled &&
-		c.Registry.Harbor.Enabled
+		c.Database.MySQL.Enabled
 }
 
 // GetNFSServerIP returns the NFS server IP address
@@ -219,28 +211,6 @@ func (c *Cluster) GetNFSServerIP() string {
 	}
 	// Use internal address for NFS server
 	return nfsHost.InternalAddress
-}
-
-// GetHarborExternalURL returns the Harbor external URL from Helm values
-func (c *Cluster) GetHarborExternalURL() string {
-	if !c.Registry.Harbor.Enabled {
-		return ""
-	}
-	if externalURL, ok := c.Registry.Harbor.HelmChart.Values["externalURL"].(string); ok {
-		return externalURL
-	}
-	return ""
-}
-
-// GetHarborAdminPassword returns the Harbor admin password from Helm values
-func (c *Cluster) GetHarborAdminPassword() string {
-	if !c.Registry.Harbor.Enabled {
-		return ""
-	}
-	if password, ok := c.Registry.Harbor.HelmChart.Values["harborAdminPassword"].(string); ok {
-		return password
-	}
-	return "Harbor12345" // Default password
 }
 
 // findHostsByNames is a helper function to find hosts by their names
@@ -347,13 +317,6 @@ func (c *Cluster) GetHostRoles(hostName string) []string {
 	for _, nfsNode := range c.RoleGroups.NFSServer {
 		if nfsNode == hostName {
 			roles = append(roles, "nfs-server")
-			break
-		}
-	}
-
-	for _, registryNode := range c.RoleGroups.Registry {
-		if registryNode == hostName {
-			roles = append(roles, "registry")
 			break
 		}
 	}

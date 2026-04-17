@@ -15,10 +15,9 @@ var (
 	upConfig string
 
 	// Phase execution flags
-	upPhasePrepare bool
-	upPhaseRKE2  bool
-	upPhaseMySQL bool
-	// upPhaseHarbor   bool  // TODO: Harbor installation - to be implemented later
+	upPhasePrepare  bool
+	upPhaseRKE2     bool
+	upPhaseMySQL    bool
 	upPhaseRainbond bool
 
 	// Storage-specific flags (fine-grained control)
@@ -91,7 +90,6 @@ Requirements:
 	cmd.Flags().BoolVar(&upPhasePrepare, "prepare", false, "Execute prepare phase only")
 	cmd.Flags().BoolVar(&upPhaseRKE2, "rke2", false, "Execute RKE2 installation phase only")
 	cmd.Flags().BoolVar(&upPhaseMySQL, "mysql", false, "Execute MySQL installation phase only")
-	// cmd.Flags().BoolVar(&upPhaseHarbor, "harbor", false, "Execute Harbor installation phase only")  // TODO: Harbor - to be implemented
 	cmd.Flags().BoolVar(&upPhaseRainbond, "rainbond", false, "Execute Rainbond installation phase only")
 	_ = cmd.Flags().MarkHidden("prepare")
 
@@ -313,7 +311,7 @@ func loadClusterConfig() (*v1alpha1.Cluster, install.InstallMode, error) {
 // determinePhases determines which phases to execute based on flags
 func determinePhases(mode install.InstallMode, cluster *v1alpha1.Cluster) []string {
 	// Check if any phase flag is specified
-	hasPhaseFlags := upPhasePrepare || upPhaseRKE2 || upPhaseMySQL || /* upPhaseHarbor || */ upPhaseRainbond
+	hasPhaseFlags := upPhasePrepare || upPhaseRKE2 || upPhaseMySQL || upPhaseRainbond
 
 	// Check if any storage-specific flag is specified
 	hasStorageFlags := upStorageLVM || upStorageNFS || upStorageNFSProvisioner
@@ -340,14 +338,6 @@ func determinePhases(mode install.InstallMode, cluster *v1alpha1.Cluster) []stri
 			fmt.Println("⚠️  Warning: --mysql specified but MySQL is not enabled in config")
 		}
 	}
-	// TODO: Harbor installation - to be implemented later
-	// if upPhaseHarbor {
-	// 	if cluster.Registry.Harbor.Enabled {
-	// 		phases = append(phases, "harbor")
-	// 	} else {
-	// 		fmt.Println("⚠️  Warning: --harbor specified but Harbor is not enabled in config")
-	// 	}
-	// }
 	if upPhaseRainbond {
 		phases = append(phases, "rainbond")
 	}
@@ -407,8 +397,8 @@ func displayInstallationPlan(cluster *v1alpha1.Cluster, mode install.InstallMode
 		fmt.Println("    - Database: Rainbond built-in")
 	}
 
-	if cluster.Registry.Harbor.Enabled {
-		fmt.Printf("    - Registry: Harbor %s\n", cluster.Registry.Harbor.Version)
+	if cluster.Registry.External.Enabled {
+		fmt.Printf("    - Registry: External (%s/%s)\n", cluster.Registry.External.Domain, cluster.Registry.External.Namespace)
 	} else {
 		fmt.Println("    - Registry: Rainbond built-in")
 	}
@@ -446,8 +436,6 @@ func executePhase(executor *install.Executor, phase string) error {
 		return executor.ExecutePhase("nfs")
 	case "mysql":
 		return executor.ExecutePhase("mysql")
-	case "harbor":
-		return executor.ExecutePhase("harbor")
 	case "rainbond":
 		return executor.ExecutePhase("rainbond")
 	// Storage-specific phases

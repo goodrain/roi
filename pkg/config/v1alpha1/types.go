@@ -31,7 +31,6 @@ type RoleGroups struct {
 	NFSServer  []string `yaml:"nfs-server,omitempty"`  // NFS server node (only one allowed)
 	RbdGateway []string `yaml:"rbd-gateway,omitempty"` // Rainbond gateway nodes
 	RbdChaos   []string `yaml:"rbd-chaos,omitempty"`   // Rainbond chaos nodes
-	Registry   []string `yaml:"registry,omitempty"`    // Harbor registry nodes
 }
 
 // InstallModeConfig defines installation mode configuration
@@ -44,7 +43,6 @@ type InstallModeConfig struct {
 type MirrorsConfig struct {
 	RKE2     string `yaml:"rke2,omitempty"`     // RKE2 mirror (default: https://github.com/rancher/rke2)
 	Helm     string `yaml:"helm,omitempty"`     // Helm mirror (default: https://get.helm.sh)
-	Harbor   string `yaml:"harbor,omitempty"`   // Harbor Helm repo (default: https://helm.goharbor.io)
 	Rainbond string `yaml:"rainbond,omitempty"` // Rainbond repo (default: registry.cn-hangzhou.aliyuncs.com/goodrain)
 }
 
@@ -118,7 +116,6 @@ type ExistingStorageClassConfig struct {
 
 // RegistryConfig defines image registry configuration
 type RegistryConfig struct {
-	Harbor             HarborConfig            `yaml:"harbor,omitempty"`
 	External           ExternalRegistryConfig  `yaml:"external,omitempty"`
 	PrivateRegistry    string                  `yaml:"privateRegistry,omitempty"`    // External private registry
 	InsecureRegistries []string                `yaml:"insecureRegistries,omitempty"` // Insecure registries
@@ -129,27 +126,6 @@ type RegistryConfig struct {
 type RegistryAuth struct {
 	Username string `yaml:"username"`
 	Password string `yaml:"password"`
-}
-
-// HarborConfig defines Harbor registry configuration
-// Harbor is deployed using Docker Compose on dedicated registry nodes
-type HarborConfig struct {
-	Enabled       bool   `yaml:"enabled"`
-	Version       string `yaml:"version,omitempty"`       // Harbor version (default: v2.11.0)
-	Protocol      string `yaml:"protocol,omitempty"`      // Protocol: http or https (default: http)
-	Domain        string `yaml:"domain,omitempty"`        // Custom domain (optional, default: registry node IP)
-	AdminPassword string `yaml:"adminPassword,omitempty"` // Harbor admin password (default: Harbor12345)
-	DataDir       string `yaml:"dataDir,omitempty"`       // Harbor data directory (default: /mnt/registry)
-
-	// DEPRECATED: HelmChart is kept for backward compatibility but not used for Docker Compose deployment
-	HelmChart HarborHelmConfig `yaml:"helmChart,omitempty"`
-}
-
-// HarborHelmConfig defines Harbor Helm chart configuration (DEPRECATED)
-// This is kept for backward compatibility with old configurations
-type HarborHelmConfig struct {
-	Version string                 `yaml:"version,omitempty"` // Helm chart version (deprecated)
-	Values  map[string]interface{} `yaml:"values,omitempty"`  // Helm values (deprecated)
 }
 
 // ExternalRegistryConfig defines an external image registry for Rainbond imageHub.

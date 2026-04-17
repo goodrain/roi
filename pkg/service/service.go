@@ -54,18 +54,12 @@ type KubernetesService interface {
 	WaitForReady() error
 }
 
-// ComponentService handles component installation (Harbor, MySQL, Rainbond)
+// ComponentService handles component installation (MySQL, Rainbond)
 type ComponentService interface {
 	Service
 
 	// InstallHelm installs Helm
 	InstallHelm() error
-
-	// InstallHarbor installs Harbor via Helm (DEPRECATED)
-	InstallHarbor() error
-
-	// InstallHarborStandalone installs Harbor on dedicated nodes using Docker Compose
-	InstallHarborStandalone() error
 
 	// InstallMySQL installs MySQL cluster
 	InstallMySQL() error

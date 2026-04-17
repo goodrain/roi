@@ -12,7 +12,6 @@ import (
 const (
 	minAvailableRKE2GB   = 40
 	minAvailableRainbond = 40
-	minAvailableHarborGB = 50
 	minAvailableNFSGB    = 50
 )
 
@@ -60,16 +59,6 @@ func (v *StorageValidator) Validate(report *Report) error {
 
 		if v.cluster.Storage.NFS.Enabled && !v.cluster.Storage.NFS.IsExternalNFS() && v.cluster.HasRole(host.Name, "nfs-server") {
 			if err := v.checkPathAvailableSpace(conn, host.Name, v.cluster.Storage.NFS.SharePath, minAvailableNFSGB, report); err != nil {
-				return err
-			}
-		}
-
-		if v.cluster.Registry.Harbor.Enabled && v.cluster.HasRole(host.Name, "registry") {
-			dataDir := v.cluster.Registry.Harbor.DataDir
-			if dataDir == "" {
-				dataDir = "/mnt/registry"
-			}
-			if err := v.checkPathAvailableSpace(conn, host.Name, dataDir, minAvailableHarborGB, report); err != nil {
 				return err
 			}
 		}
