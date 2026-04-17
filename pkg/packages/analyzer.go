@@ -46,24 +46,11 @@ func (a *Analyzer) Analyze() (*PackageManifest, error) {
 	manifest.AddPackages(rke2Pkgs)
 
 	// 2. 存储包
-	// TODO: NFS/LVM 包安装已禁用，用户需要手动安装
-	// NFS Server packages (commented out - manual installation required)
-	// if a.cluster.Storage.NFS.Enabled {
-	// 	nfsPkgs := GetNFSPackages()
-	// 	manifest.AddPackages(nfsPkgs)
-	// }
-
 	// NFS Client Provisioner Chart（需要下载）
 	if a.cluster.Storage.NFS.Enabled && a.cluster.Storage.NFS.StorageClass.Enabled {
 		nfsClientPkgs := GetNFSClientPackages("")
 		manifest.AddPackages(nfsClientPkgs)
 	}
-
-	// LVM packages (commented out - manual installation required)
-	// if a.cluster.Storage.LVM.Enabled {
-	// 	lvmPkgs := GetLVMPackages()
-	// 	manifest.AddPackages(lvmPkgs)
-	// }
 
 	// 3. MySQL 包（如果启用）
 	if a.cluster.Database.MySQL.Enabled {
@@ -104,24 +91,11 @@ func (a *Analyzer) AnalyzeComponents(components []string) (*PackageManifest, err
 
 	// Storage
 	if componentMap["storage"] {
-		// TODO: NFS/LVM 包安装已禁用，用户需要手动安装
-		// NFS Server packages (commented out - manual installation required)
-		// if a.cluster.Storage.NFS.Enabled {
-		// 	nfsPkgs := GetNFSPackages()
-		// 	manifest.AddPackages(nfsPkgs)
-		// }
-
 		// NFS Client Provisioner Chart（需要下载）
 		if a.cluster.Storage.NFS.Enabled && a.cluster.Storage.NFS.StorageClass.Enabled {
 			nfsClientPkgs := GetNFSClientPackages("")
 			manifest.AddPackages(nfsClientPkgs)
 		}
-
-		// LVM packages (commented out - manual installation required)
-		// if a.cluster.Storage.LVM.Enabled {
-		// 	lvmPkgs := GetLVMPackages()
-		// 	manifest.AddPackages(lvmPkgs)
-		// }
 	}
 
 	// MySQL

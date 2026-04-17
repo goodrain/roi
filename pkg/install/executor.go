@@ -95,8 +95,6 @@ func (e *Executor) executePhase(phase string) error {
 	switch phase {
 	case "prepare":
 		return e.phasePrepare()
-	case "lvm":
-		return e.phaseLVM()
 	case "rke2":
 		return e.phaseRKE2()
 	case "nfs":
@@ -106,8 +104,6 @@ func (e *Executor) executePhase(phase string) error {
 	case "rainbond":
 		return e.phaseRainbond()
 	// Storage-specific phases
-	case "storage-lvm":
-		return e.phaseStorageLVM()
 	case "storage-nfs":
 		return e.phaseStorageNFS()
 	case "storage-nfs-provisioner":
@@ -165,48 +161,6 @@ func (e *Executor) logPrepareReport(report *preflight.Report) {
 			logger.Log.Info(line.Text)
 		}
 	}
-}
-
-// phaseLVM configures LVM storage
-func (e *Executor) phaseLVM() error {
-	logger.Log.Info("Configuring LVM storage...")
-
-	cluster := e.clusterScope.Cluster
-	if !cluster.Storage.LVM.Enabled {
-		logger.Log.Step("LVM is disabled, skipping")
-		return nil
-	}
-
-	// Process all hosts (LVM auto-config applies to all hosts)
-	for i := range cluster.Hosts {
-		host := &cluster.Hosts[i]
-		logger.Log.Step("Configuring LVM on %s...", host.Name)
-
-		// Create machine scope
-		machineScope, err := scope.NewMachineScope(e.clusterScope, host)
-		if err != nil {
-			return fmt.Errorf("failed to create machine scope: %w", err)
-		}
-
-		// Connect to host
-		conn, err := e.clusterScope.SSHManager.Connect(host)
-		if err != nil {
-			return fmt.Errorf("failed to connect to %s: %w", host.Name, err)
-		}
-		machineScope.Connection = conn
-
-		// Create storage service
-		storageService := service.NewStorageService(machineScope)
-
-		// Configure LVM using auto-config
-		if err := storageService.ConfigureLVM(); err != nil {
-			return fmt.Errorf("failed to configure LVM on %s: %w", host.Name, err)
-		}
-
-		logger.Log.SubStep("LVM auto-configuration completed on %s", host.Name)
-	}
-
-	return nil
 }
 
 // phaseRKE2 installs RKE2 Kubernetes
@@ -384,49 +338,6 @@ func (e *Executor) phaseRainbond() error {
 
 	logger.Log.Success("Rainbond platform installed successfully")
 
-	return nil
-}
-
-// phaseStorageLVM configures LVM storage only
-func (e *Executor) phaseStorageLVM() error {
-	logger.Log.Info("Configuring LVM storage...")
-
-	cluster := e.clusterScope.Cluster
-	if !cluster.Storage.LVM.Enabled {
-		logger.Log.Warn("LVM is disabled in configuration, skipping")
-		return nil
-	}
-
-	// Process all hosts (LVM auto-config applies to all hosts)
-	for i := range cluster.Hosts {
-		host := &cluster.Hosts[i]
-		logger.Log.Step("Configuring LVM on %s...", host.Name)
-
-		// Create machine scope
-		machineScope, err := scope.NewMachineScope(e.clusterScope, host)
-		if err != nil {
-			return fmt.Errorf("failed to create machine scope: %w", err)
-		}
-
-		// Connect to host
-		conn, err := e.clusterScope.SSHManager.Connect(host)
-		if err != nil {
-			return fmt.Errorf("failed to connect to %s: %w", host.Name, err)
-		}
-		machineScope.Connection = conn
-
-		// Create storage service
-		storageService := service.NewStorageService(machineScope)
-
-		// Configure LVM using auto-config
-		if err := storageService.ConfigureLVM(); err != nil {
-			return fmt.Errorf("failed to configure LVM on %s: %w", host.Name, err)
-		}
-
-		logger.Log.SubStep("LVM auto-configuration completed on %s", host.Name)
-	}
-
-	logger.Log.Success("LVM storage configured successfully")
 	return nil
 }
 

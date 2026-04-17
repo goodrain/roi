@@ -60,40 +60,6 @@ func TestStorageValidatorUsesFortyGBMinimumForRKE2AndRainbondPaths(t *testing.T)
 	}
 }
 
-func TestStorageValidatorAddsLVMDeviceBlockerWhenDeviceIsMissing(t *testing.T) {
-	cluster := validPreflightCluster()
-	cluster.Storage.LVM.Enabled = true
-	cluster.Storage.LVM.NodeDevices = map[string][]string{
-		"node1": {"/dev/vdb"},
-	}
-
-	manager := &fakeSSHManager{
-		connections: map[string]*fakeSSHConnection{
-			"node1": {
-				alive: true,
-				results: map[string]fakeCommandResult{
-					availableSpaceCommand("/var/lib/rancher/rke2"):        {stdout: "50\n"},
-					availableSpaceCommand("/opt/rainbond"):                {stdout: "80\n"},
-					"test -e /dev/vdb && echo 'exists' || echo 'missing'": {stdout: "missing\n"},
-				},
-			},
-		},
-	}
-
-	report := NewReport()
-	validator := NewStorageValidator(cluster, manager)
-
-	if err := validator.Validate(report); err != nil {
-		t.Fatalf("Validate() error = %v", err)
-	}
-	if len(report.Blockers) == 0 {
-		t.Fatal("expected LVM device blocker, got none")
-	}
-	if !strings.Contains(report.Blockers[len(report.Blockers)-1].Message, "/dev/vdb") {
-		t.Fatalf("expected device blocker, got %#v", report.Blockers)
-	}
-}
-
 func TestStorageValidatorChecksNFSPathWhenEnabled(t *testing.T) {
 	cluster := &v1alpha1.Cluster{
 		Hosts: []v1alpha1.HostConfig{

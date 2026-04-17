@@ -49,7 +49,6 @@ func generateSingleNodeTemplate() *Cluster {
 			Mirror:  "cn",
 		},
 		Storage: StorageConfig{
-			LVM: LVMConfig{Enabled: false},
 			NFS: NFSConfig{Enabled: false},
 		},
 		Registry: RegistryConfig{},
@@ -101,12 +100,6 @@ func generateThreeNodesTemplate() *Cluster {
 			Mirror:  "cn",
 		},
 		Storage: StorageConfig{
-			LVM: LVMConfig{
-				Enabled:            true,
-				NodeDevices:        nil, // nil for auto-scan, or specify per-node devices
-				RKE2Percentage:     70,  // 70% for RKE2
-				RainbondPercentage: 30,  // 30% for Rainbond
-			},
 			NFS: NFSConfig{
 				Enabled:   true,
 				SharePath: "/nfs-data/k8s",
@@ -178,15 +171,6 @@ func generateProductionTemplate() *Cluster {
 			Mirror:  "cn",
 		},
 		Storage: StorageConfig{
-			LVM: LVMConfig{
-				Enabled:            true,
-				NodeDevices:        nil, // nil for auto-scan, or specify per-node devices
-				RKE2Percentage:     70,  // 70% for RKE2
-				RainbondPercentage: 30,  // 30% for Rainbond
-				// Or use fixed sizes:
-				// RKE2Size:     "200G",
-				// RainbondSize: "100G",
-			},
 			NFS: NFSConfig{
 				Enabled:   true,
 				SharePath: "/nfs-data/k8s",

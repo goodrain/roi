@@ -33,7 +33,7 @@ These packages can then be used for offline installation without internet connec
 
 Packages include:
   - RKE2 binaries and images
-  - Storage provisioners (NFS, LVM)
+  - Storage provisioners (NFS)
   - Rainbond components
 
 The downloaded packages are cached locally and can be reused across
@@ -92,10 +92,9 @@ func runDownload(outputDir string, components []string, dryRun, autoConfirm bool
 		cluster.Rainbond.Version = rbdVersion
 	}
 
-	// Enable all storage options by default (download all packages)
+	// Enable storage options by default (download all packages)
 	cluster.Storage.NFS.Enabled = true
 	cluster.Storage.NFS.StorageClass.Enabled = true
-	cluster.Storage.LVM.Enabled = true
 
 	// Enable MySQL by default (download MySQL chart)
 	cluster.Database.MySQL.Enabled = true

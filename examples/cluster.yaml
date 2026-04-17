@@ -68,20 +68,6 @@ storage:
     #   centos: "/root/offline-packages/centos-7-x86_64-rpms.iso"
     #   debian: "/root/offline-packages/debian-11-amd64-debs.iso"
 
-  # LVM auto-configuration
-  lvm:
-    enabled: false
-    devices: []  # Empty for auto-scan all available disks
-                 # Or specify devices: ["/dev/sdb", "/dev/sdc"]
-
-    # Option 1: Percentage-based allocation (default)
-    rke2Percentage: 70      # 70% for RKE2 storage
-    rainbondPercentage: 30  # 30% for Rainbond storage
-
-    # Option 2: Fixed size allocation (commented out by default)
-    # rke2Size: "200G"      # Fixed size for RKE2 storage
-    # rainbondSize: "100G"  # Fixed size for Rainbond storage
-
   # NFS configuration
   nfs:
     enabled: true

@@ -65,6 +65,14 @@ func TestNewUpCommandHidesPrepareFlag(t *testing.T) {
 	}
 }
 
+func TestNewUpCommandDoesNotRegisterStorageLVMFlag(t *testing.T) {
+	cmd := NewUpCommand()
+
+	if flag := cmd.Flags().Lookup("storage-lvm"); flag != nil {
+		t.Fatalf("storage-lvm flag should be removed, got %#v", flag)
+	}
+}
+
 func TestDisplayInstallationPlanShowsExternalRegistryWhenConfigured(t *testing.T) {
 	cluster := v1alpha1.GenerateSingleNodeConfig("172.16.0.169", "root", "node1")
 	cluster.Registry.External = v1alpha1.ExternalRegistryConfig{
@@ -90,7 +98,6 @@ func snapshotUpFlags() func() {
 	phaseRKE2 := upPhaseRKE2
 	phaseMySQL := upPhaseMySQL
 	phaseRainbond := upPhaseRainbond
-	storageLVM := upStorageLVM
 	storageNFS := upStorageNFS
 	storageNFSProvisioner := upStorageNFSProvisioner
 
@@ -99,7 +106,6 @@ func snapshotUpFlags() func() {
 		upPhaseRKE2 = phaseRKE2
 		upPhaseMySQL = phaseMySQL
 		upPhaseRainbond = phaseRainbond
-		upStorageLVM = storageLVM
 		upStorageNFS = storageNFS
 		upStorageNFSProvisioner = storageNFSProvisioner
 	}

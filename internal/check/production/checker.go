@@ -54,7 +54,7 @@ func (p *ProductionCheckerImpl) RunChecks() (*ProductionCheckReport, error) {
 		return nil, fmt.Errorf("hardware checks failed: %w", err)
 	}
 
-	// 2. Disk IO checks (nodes with LVM config)
+	// 2. Disk IO checks
 	// TODO: Re-enable disk IO checks after reimplementation
 	// if err := p.runDiskIOChecks(report); err != nil {
 	// 	return nil, fmt.Errorf("disk IO checks failed: %w", err)
@@ -189,29 +189,11 @@ func (p *ProductionCheckerImpl) runDiskIOChecks(report *ProductionCheckReport) e
 	}
 
 	// Determine what to test
-	var devicesToTest map[string][]string // map[nodeName][]devices
-
-	if p.cluster.Storage.LVM.Enabled && len(p.cluster.Storage.LVM.NodeDevices) > 0 {
-		// LVM enabled with specified nodeDevices - test those devices
-		devicesToTest = make(map[string][]string)
-		for _, host := range p.cluster.Hosts {
-			if devices, ok := p.cluster.Storage.LVM.NodeDevices[host.Name]; ok && len(devices) > 0 {
-				devicesToTest[host.Name] = devices
-				p.logger.Info("Testing LVM devices for %s: %v", host.Name, devices)
-			} else {
-				// No devices specified for this node - test root partition
-				devicesToTest[host.Name] = []string{"/"}
-			}
-		}
-	} else {
-		// No LVM or auto-scan mode - test root partition
-		devicesToTest = make(map[string][]string)
-		for _, host := range p.cluster.Hosts {
-			// Use root partition (/) for testing
-			devicesToTest[host.Name] = []string{"/"}
-		}
-		p.logger.Info("Testing root partition (/) on all nodes")
+	devicesToTest := make(map[string][]string)
+	for _, host := range p.cluster.Hosts {
+		devicesToTest[host.Name] = []string{"/"}
 	}
+	p.logger.Info("Testing root partition (/) on all nodes")
 
 	// Test disk IO on all hosts
 	for _, host := range p.cluster.Hosts {

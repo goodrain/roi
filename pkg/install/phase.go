@@ -11,8 +11,6 @@ func describePhase(phase string) phaseDescriptor {
 	switch phase {
 	case "prepare":
 		return phaseDescriptor{Module: "PrepareEnvironment", Title: "Prepare environment"}
-	case "lvm":
-		return phaseDescriptor{Module: "ConfigureLVM", Title: "Configure LVM"}
 	case "rke2":
 		return phaseDescriptor{Module: "InstallRKE2", Title: "Install Kubernetes"}
 	case "nfs":
@@ -21,8 +19,6 @@ func describePhase(phase string) phaseDescriptor {
 		return phaseDescriptor{Module: "InstallMySQL", Title: "Install MySQL"}
 	case "rainbond":
 		return phaseDescriptor{Module: "InstallRainbond", Title: "Install Rainbond"}
-	case "storage-lvm":
-		return phaseDescriptor{Module: "ConfigureLVMStorage", Title: "Configure LVM storage"}
 	case "storage-nfs":
 		return phaseDescriptor{Module: "InstallNFSServer", Title: "Install NFS server"}
 	case "storage-nfs-provisioner":

@@ -21,7 +21,6 @@ var (
 	upPhaseRainbond bool
 
 	// Storage-specific flags (fine-grained control)
-	upStorageLVM            bool
 	upStorageNFS            bool
 	upStorageNFSProvisioner bool
 
@@ -68,12 +67,10 @@ Storage Operations:
   Execute storage-specific operations independently.
 
   Examples:
-    roi up --storage-lvm               # Configure LVM storage
     roi up --storage-nfs               # Setup NFS server
     roi up --storage-nfs-provisioner   # Install NFS provisioner
 
   Available storage operations:
-    --storage-lvm               : Auto-configure LVM (scan disks, create VG/LV)
     --storage-nfs               : Setup NFS server
     --storage-nfs-provisioner   : Install NFS CSI provisioner
 
@@ -94,7 +91,6 @@ Requirements:
 	_ = cmd.Flags().MarkHidden("prepare")
 
 	// Storage-specific flags (fine-grained control)
-	cmd.Flags().BoolVar(&upStorageLVM, "storage-lvm", false, "Configure LVM storage only")
 	cmd.Flags().BoolVar(&upStorageNFS, "storage-nfs", false, "Setup NFS server only")
 	cmd.Flags().BoolVar(&upStorageNFSProvisioner, "storage-nfs-provisioner", false, "Install NFS provisioner in Kubernetes only")
 
@@ -314,7 +310,7 @@ func determinePhases(mode install.InstallMode, cluster *v1alpha1.Cluster) []stri
 	hasPhaseFlags := upPhasePrepare || upPhaseRKE2 || upPhaseMySQL || upPhaseRainbond
 
 	// Check if any storage-specific flag is specified
-	hasStorageFlags := upStorageLVM || upStorageNFS || upStorageNFSProvisioner
+	hasStorageFlags := upStorageNFS || upStorageNFSProvisioner
 
 	// If no flags specified, execute all required phases
 	if !hasPhaseFlags && !hasStorageFlags {
@@ -343,13 +339,6 @@ func determinePhases(mode install.InstallMode, cluster *v1alpha1.Cluster) []stri
 	}
 
 	// Handle storage-specific flags
-	if upStorageLVM {
-		if cluster.Storage.LVM.Enabled {
-			phases = append(phases, "storage-lvm")
-		} else {
-			fmt.Println("⚠️  Warning: --storage-lvm specified but LVM is not enabled in config")
-		}
-	}
 	if upStorageNFS {
 		if cluster.Storage.NFS.Enabled {
 			phases = append(phases, "storage-nfs")
@@ -428,8 +417,6 @@ func executePhase(executor *install.Executor, phase string) error {
 	switch phase {
 	case "prepare":
 		return executor.ExecutePhase("prepare")
-	case "lvm":
-		return executor.ExecutePhase("lvm")
 	case "rke2":
 		return executor.ExecutePhase("rke2")
 	case "nfs":
@@ -439,8 +426,6 @@ func executePhase(executor *install.Executor, phase string) error {
 	case "rainbond":
 		return executor.ExecutePhase("rainbond")
 	// Storage-specific phases
-	case "storage-lvm":
-		return executor.ExecutePhase("storage-lvm")
 	case "storage-nfs":
 		return executor.ExecutePhase("storage-nfs")
 	case "storage-nfs-provisioner":

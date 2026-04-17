@@ -20,12 +20,9 @@ type Service interface {
 	PostCheck() error
 }
 
-// StorageService handles storage configuration (LVM, NFS)
+// StorageService handles storage configuration (NFS).
 type StorageService interface {
 	Service
-
-	// ConfigureLVM configures LVM on the host
-	ConfigureLVM() error
 
 	// SetupNFSServer sets up NFS server
 	SetupNFSServer() error

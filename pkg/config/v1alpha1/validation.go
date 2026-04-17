@@ -240,52 +240,6 @@ func (c *Cluster) validateStorage() error {
 		errs = append(errs, "spec.storage.existingStorageClass.name is required when existingStorageClass is enabled")
 	}
 
-	// Validate LVM config (simplified auto-config)
-	if c.Storage.LVM.Enabled {
-		// nodeDevices is required when LVM is enabled
-		if len(c.Storage.LVM.NodeDevices) == 0 {
-			errs = append(errs, "spec.storage.lvm.nodeDevices is required when LVM is enabled")
-		} else {
-			// Build a set of valid host names
-			validHosts := make(map[string]bool)
-			for _, host := range c.Hosts {
-				validHosts[host.Name] = true
-			}
-
-			// Validate each node in nodeDevices
-			for nodeName, devices := range c.Storage.LVM.NodeDevices {
-				// Check if node exists in hosts
-				if !validHosts[nodeName] {
-					errs = append(errs, fmt.Sprintf("spec.storage.lvm.nodeDevices: node '%s' not found in hosts", nodeName))
-				}
-				// Check if devices list is not empty
-				if len(devices) == 0 {
-					errs = append(errs, fmt.Sprintf("spec.storage.lvm.nodeDevices.%s: devices list cannot be empty", nodeName))
-				}
-			}
-		}
-
-		// Check if using percentage-based allocation
-		if c.Storage.LVM.RKE2Size == "" && c.Storage.LVM.RainbondSize == "" {
-			// Using percentages
-			if c.Storage.LVM.RKE2Percentage == 0 && c.Storage.LVM.RainbondPercentage == 0 {
-				// Use defaults (70/30) - no error
-			} else {
-				// Validate percentages sum to 100
-				total := c.Storage.LVM.RKE2Percentage + c.Storage.LVM.RainbondPercentage
-				if total != 100 {
-					errs = append(errs, fmt.Sprintf("spec.storage.lvm: RKE2Percentage + RainbondPercentage must equal 100 (got %d)", total))
-				}
-				if c.Storage.LVM.RKE2Percentage < 0 || c.Storage.LVM.RKE2Percentage > 100 {
-					errs = append(errs, "spec.storage.lvm.rke2Percentage must be between 0 and 100")
-				}
-				if c.Storage.LVM.RainbondPercentage < 0 || c.Storage.LVM.RainbondPercentage > 100 {
-					errs = append(errs, "spec.storage.lvm.rainbondPercentage must be between 0 and 100")
-				}
-			}
-		}
-	}
-
 	// Validate NFS config
 	if c.Storage.NFS.Enabled {
 		if c.Storage.NFS.SharePath == "" {

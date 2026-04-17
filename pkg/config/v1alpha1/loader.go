@@ -15,6 +15,10 @@ func LoadConfig(path string) (*Cluster, error) {
 		return nil, fmt.Errorf("failed to read config file: %w", err)
 	}
 
+	if legacyLVMConfigured(data) {
+		return nil, fmt.Errorf("storage.lvm is no longer supported; please remove it from the configuration and use NFS or existingStorageClass instead")
+	}
+
 	var cluster Cluster
 	if err := yaml.Unmarshal(data, &cluster); err != nil {
 		return nil, fmt.Errorf("failed to parse config file: %w", err)
@@ -32,6 +36,21 @@ func LoadConfig(path string) (*Cluster, error) {
 	}
 
 	return &cluster, nil
+}
+
+func legacyLVMConfigured(data []byte) bool {
+	var raw map[string]interface{}
+	if err := yaml.Unmarshal(data, &raw); err != nil {
+		return false
+	}
+
+	storage, ok := raw["storage"].(map[string]interface{})
+	if !ok {
+		return false
+	}
+
+	_, exists := storage["lvm"]
+	return exists
 }
 
 // ApplyDefaults sets default values for unspecified fields

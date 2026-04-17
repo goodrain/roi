@@ -54,14 +54,12 @@ type KubernetesConfig struct {
 
 // StorageConfig defines storage configurations
 type StorageConfig struct {
-	Offline              StorageOfflineConfig       `yaml:"offline,omitempty"` // Offline repository configuration (shared by LVM and NFS)
-	LVM                  LVMConfig                  `yaml:"lvm,omitempty"`
+	Offline              StorageOfflineConfig       `yaml:"offline,omitempty"` // Offline repository configuration for storage dependencies
 	NFS                  NFSConfig                  `yaml:"nfs,omitempty"`
 	ExistingStorageClass ExistingStorageClassConfig `yaml:"existingStorageClass,omitempty"`
 }
 
-// StorageOfflineConfig defines offline repository configuration
-// Used by both LVM and NFS components for package installation
+// StorageOfflineConfig defines offline repository configuration.
 type StorageOfflineConfig struct {
 	// ISO file path on remote host (absolute path)
 	// Empty: online mode, Non-empty: offline mode
@@ -78,16 +76,6 @@ type StorageOfflineConfig struct {
 // IsOfflineMode returns true if offline mode is configured
 func (c *StorageOfflineConfig) IsOfflineMode() bool {
 	return c.ISOPath != "" || len(c.ISOPaths) > 0
-}
-
-// LVMConfig defines LVM storage configuration (simplified auto-config)
-type LVMConfig struct {
-	Enabled            bool                `yaml:"enabled"`
-	NodeDevices        map[string][]string `yaml:"nodeDevices,omitempty"`        // Per-node device configuration (node name -> devices), empty for auto-scan
-	RKE2Percentage     int                 `yaml:"rke2Percentage,omitempty"`     // Percentage for RKE2 (default: 70)
-	RainbondPercentage int                 `yaml:"rainbondPercentage,omitempty"` // Percentage for Rainbond (default: 30)
-	RKE2Size           string              `yaml:"rke2Size,omitempty"`           // Fixed size for RKE2 (e.g., "100G", overrides percentage)
-	RainbondSize       string              `yaml:"rainbondSize,omitempty"`       // Fixed size for Rainbond (e.g., "200G", overrides percentage)
 }
 
 // NFSConfig defines NFS storage configuration

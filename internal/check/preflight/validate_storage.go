@@ -15,7 +15,7 @@ const (
 	minAvailableNFSGB    = 50
 )
 
-// StorageValidator validates install target paths and LVM devices.
+// StorageValidator validates install target paths.
 type StorageValidator struct {
 	cluster    *v1alpha1.Cluster
 	sshManager scope.SSHManager
@@ -34,7 +34,7 @@ func (v *StorageValidator) Name() string {
 	return "storage"
 }
 
-// Validate validates install paths and configured LVM devices.
+// Validate validates install paths.
 func (v *StorageValidator) Validate(report *Report) error {
 	if v == nil || v.cluster == nil || v.sshManager == nil {
 		return nil
@@ -59,12 +59,6 @@ func (v *StorageValidator) Validate(report *Report) error {
 
 		if v.cluster.Storage.NFS.Enabled && !v.cluster.Storage.NFS.IsExternalNFS() && v.cluster.HasRole(host.Name, "nfs-server") {
 			if err := v.checkPathAvailableSpace(conn, host.Name, v.cluster.Storage.NFS.SharePath, minAvailableNFSGB, report); err != nil {
-				return err
-			}
-		}
-
-		if v.cluster.Storage.LVM.Enabled {
-			if err := v.validateLVMDevices(conn, host.Name, report); err != nil {
 				return err
 			}
 		}
@@ -94,30 +88,6 @@ func (v *StorageValidator) checkPathAvailableSpace(conn scope.SSHConnection, hos
 
 	if availableGB < minGB {
 		report.AddBlocker("storage.path.capacity", hostName, fmt.Sprintf("insufficient available space on %s: %dGB (minimum required: %dGB)", path, availableGB, minGB))
-	}
-
-	return nil
-}
-
-func (v *StorageValidator) validateLVMDevices(conn scope.SSHConnection, hostName string, report *Report) error {
-	devices := v.cluster.Storage.LVM.NodeDevices[hostName]
-	for _, device := range devices {
-		stdout, _, err := conn.RunCommand(fmt.Sprintf("test -e %s && echo 'exists' || echo 'missing'", device))
-		if err != nil {
-			return err
-		}
-		if strings.TrimSpace(stdout) != "exists" {
-			report.AddBlocker("storage.lvm.device.missing", hostName, fmt.Sprintf("LVM device %s not found", device))
-			continue
-		}
-
-		stdout, _, err = conn.RunCommand(fmt.Sprintf("test -b %s && echo 'block' || echo 'not-block'", device))
-		if err != nil {
-			return err
-		}
-		if strings.TrimSpace(stdout) != "block" {
-			report.AddBlocker("storage.lvm.device.invalid", hostName, fmt.Sprintf("LVM device %s is not a block device", device))
-		}
 	}
 
 	return nil

@@ -250,9 +250,6 @@ func GenerateSingleNodeConfig(hostIP, user, nodeName string) *Cluster {
 			RbdChaos:   []string{nodeName},
 		},
 		Storage: StorageConfig{
-			LVM: LVMConfig{
-				Enabled: false,
-			},
 			NFS: NFSConfig{
 				Enabled:   true,
 				SharePath: "/nfs-data/k8s", // Default NFS share path for single-node
