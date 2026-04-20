@@ -42,7 +42,7 @@ func renderReportLines(report *Report) []logLine {
 		lines = append(lines, logLine{level: "warning", text: formatFinding("warning", finding)})
 	}
 	for _, finding := range report.AutoRemediated {
-		lines = append(lines, logLine{level: "message", text: formatFinding("message", finding)})
+		lines = append(lines, logLine{level: "message", text: formatAutoRemediatedFinding(finding)})
 	}
 	for _, finding := range report.VerificationFailures {
 		lines = append(lines, logLine{level: "error", text: formatFinding("error", finding)})
@@ -57,6 +57,38 @@ func formatFinding(level string, finding Finding) string {
 		host = "prepare"
 	}
 	return fmt.Sprintf("%s: [%s] %s", level, host, finding.Message)
+}
+
+func formatAutoRemediatedFinding(finding Finding) string {
+	host := finding.Host
+	if host == "" {
+		host = "prepare"
+	}
+	return fmt.Sprintf("message: [%s] auto-remediated: %s", host, autoRemediatedMessage(finding))
+}
+
+func autoRemediatedMessage(finding Finding) string {
+	switch finding.Code {
+	case "host.swap.enabled":
+		return "swap was enabled and has been disabled"
+	case "host.firewalld.active":
+		return "firewalld was active and has been disabled"
+	case "host.ufw.active":
+		return "ufw was active and has been disabled"
+	case "host.selinux.enforcing":
+		return "SELinux was Enforcing and has been adjusted"
+	case "host.sysctl.missing":
+		return "system sysctl configuration was missing and has been configured"
+	case "host.modules.missing":
+		return "kernel module autoload configuration was missing and has been configured"
+	case "host.limits.missing":
+		return "system limits configuration was missing and has been configured"
+	default:
+		if finding.Code != "" {
+			return fmt.Sprintf("resolved finding %s", finding.Code)
+		}
+		return "resolved finding"
+	}
 }
 
 // RenderLogLines renders report lines for external callers.
