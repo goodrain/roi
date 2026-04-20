@@ -55,10 +55,10 @@ func NewHelmClient(kubeconfig, namespace string) (*HelmClient, error) {
 
 // InstallOrUpgrade 安装或升级Chart
 func (c *HelmClient) InstallOrUpgrade(releaseName, chartPath string, values map[string]interface{}, wait bool, timeout time.Duration) (*release.Release, error) {
-	logger.Log.Infof("Installing/Upgrading Helm chart: %s", releaseName)
-	logger.Log.Infof("  Chart path: %s", chartPath)
-	logger.Log.Infof("  Namespace: %s", c.namespace)
-	logger.Log.Infof("  Wait: %v, Timeout: %s", wait, timeout)
+	logger.Log.Debugf("Installing/Upgrading Helm chart: %s", releaseName)
+	logger.Log.Debugf("  Chart path: %s", chartPath)
+	logger.Log.Debugf("  Namespace: %s", c.namespace)
+	logger.Log.Debugf("  Wait: %v, Timeout: %s", wait, timeout)
 
 	// 检查Release是否已存在
 	histClient := action.NewHistory(c.actionConfig)
@@ -105,23 +105,23 @@ func (c *HelmClient) InstallOrUpgrade(releaseName, chartPath string, values map[
 
 		// 如果已经是 deployed 状态，执行升级
 		if status == release.StatusDeployed {
-			logger.Log.Infof("Release %s already deployed, upgrading...", releaseName)
+			logger.Log.Debugf("Release %s already deployed, upgrading...", releaseName)
 			return c.upgrade(releaseName, chartPath, values, wait, timeout)
 		}
 
 		// 其他状态（如 superseded, uninstalled），尝试全新安装
-		logger.Log.Infof("Release %s has status %s, attempting fresh install...", releaseName, status.String())
+		logger.Log.Debugf("Release %s has status %s, attempting fresh install...", releaseName, status.String())
 		return c.install(releaseName, chartPath, values, wait, timeout)
 	}
 
 	// Release已存在，执行升级
-	logger.Log.Infof("Release %s already exists, upgrading...", releaseName)
+	logger.Log.Debugf("Release %s already exists, upgrading...", releaseName)
 	return c.upgrade(releaseName, chartPath, values, wait, timeout)
 }
 
 // install 执行Helm安装
 func (c *HelmClient) install(releaseName, chartPath string, values map[string]interface{}, wait bool, timeout time.Duration) (*release.Release, error) {
-	logger.Log.Infof("Installing new release: %s", releaseName)
+	logger.Log.Debugf("Installing new release: %s", releaseName)
 
 	client := action.NewInstall(c.actionConfig)
 	client.Namespace = c.namespace
@@ -143,7 +143,7 @@ func (c *HelmClient) install(releaseName, chartPath string, values map[string]in
 		return nil, fmt.Errorf("failed to load chart from %s: %w", chartPath, err)
 	}
 
-	logger.Log.Infof("Loaded chart: %s-%s", chart.Metadata.Name, chart.Metadata.Version)
+	logger.Log.Debugf("Loaded chart: %s-%s", chart.Metadata.Name, chart.Metadata.Version)
 
 	// 检查Chart是否可安装
 	if err := checkChartInstallable(chart); err != nil {
@@ -151,13 +151,12 @@ func (c *HelmClient) install(releaseName, chartPath string, values map[string]in
 	}
 
 	// 执行安装
-	logger.Log.Infof("Installing release: %s", releaseName)
+	logger.Log.Debugf("Installing release: %s", releaseName)
 	rel, err := client.Run(chart, values)
 	if err != nil {
 		return nil, fmt.Errorf("helm install failed: %w", err)
 	}
 
-	logger.Log.Infof("✓ Successfully installed release: %s", releaseName)
 	printReleaseInfo(rel)
 
 	return rel, nil
@@ -178,16 +177,15 @@ func (c *HelmClient) upgrade(releaseName, chartPath string, values map[string]in
 		return nil, fmt.Errorf("failed to load chart from %s: %w", chartPath, err)
 	}
 
-	logger.Log.Infof("Loaded chart: %s-%s", chart.Metadata.Name, chart.Metadata.Version)
+	logger.Log.Debugf("Loaded chart: %s-%s", chart.Metadata.Name, chart.Metadata.Version)
 
 	// 执行升级
-	logger.Log.Infof("Upgrading release: %s", releaseName)
+	logger.Log.Debugf("Upgrading release: %s", releaseName)
 	rel, err := client.Run(releaseName, chart, values)
 	if err != nil {
 		return nil, fmt.Errorf("helm upgrade failed: %w", err)
 	}
 
-	logger.Log.Infof("✓ Successfully upgraded release: %s", releaseName)
 	printReleaseInfo(rel)
 
 	return rel, nil
@@ -251,16 +249,18 @@ func checkChartInstallable(ch *chart.Chart) error {
 
 // printReleaseInfo 打印Release信息
 func printReleaseInfo(rel *release.Release) {
-	logger.Log.Info("=== Helm Release Info ===")
-	logger.Log.Infof("  Name: %s", rel.Name)
-	logger.Log.Infof("  Namespace: %s", rel.Namespace)
-	logger.Log.Infof("  Status: %s", rel.Info.Status.String())
-	logger.Log.Infof("  Revision: %d", rel.Version)
-	logger.Log.Infof("  Chart: %s-%s", rel.Chart.Metadata.Name, rel.Chart.Metadata.Version)
-	if !rel.Info.LastDeployed.IsZero() {
-		logger.Log.Infof("  Last Deployed: %s", rel.Info.LastDeployed.Format(time.RFC3339))
+	logger.Log.Infof(
+		"Helm release deployed: %s (namespace=%s, status=%s, chart=%s-%s, revision=%d)",
+		rel.Name,
+		rel.Namespace,
+		rel.Info.Status.String(),
+		rel.Chart.Metadata.Name,
+		rel.Chart.Metadata.Version,
+		rel.Version,
+	)
+	if logger.Log.IsDebug() && !rel.Info.LastDeployed.IsZero() {
+		logger.Log.Debugf("  Last Deployed: %s", rel.Info.LastDeployed.Format(time.RFC3339))
 	}
-	logger.Log.Info("========================")
 }
 
 // debugLog Helm调试日志函数

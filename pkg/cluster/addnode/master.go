@@ -20,7 +20,7 @@ func installMasterNode(clusterScope *scope.ClusterScope, host *v1alpha1.HostConf
 	}
 
 	// Create RKE2 service
-	rke2Service := rke2.NewService(cluster)
+	rke2Service := rke2.NewService(cluster, "")
 
 	// Server URL for joining existing cluster
 	serverURL := clusterStatus.APIServerEndpoint
@@ -53,7 +53,7 @@ func installEtcdNode(clusterScope *scope.ClusterScope, host *v1alpha1.HostConfig
 	}
 
 	// Create RKE2 service
-	rke2Service := rke2.NewService(cluster)
+	rke2Service := rke2.NewService(cluster, "")
 
 	// Server URL for joining existing cluster
 	serverURL := clusterStatus.APIServerEndpoint

@@ -40,7 +40,7 @@ func PrepareSystemDependencies(clusterScope *scope.ClusterScope, nodes []*v1alph
 // installNFSClient installs NFS client packages on nodes
 func installNFSClient(clusterScope *scope.ClusterScope, nodes []*v1alpha1.HostConfig) error {
 	cluster := clusterScope.Cluster
-	nfsService := nfs.NewService(cluster, clusterScope.SSHManager)
+	nfsService := nfs.NewService(cluster, clusterScope.SSHManager, "")
 
 	for _, host := range nodes {
 		logger.Log.Infof("  Installing NFS client on %s...", host.Name)

@@ -39,12 +39,12 @@ func (s *Service) PreCheckServer(conn scope.SSHConnection) error {
 func (s *Service) InstallServer(conn scope.SSHConnection) error {
 	sharePath := s.config.SharePath
 
-	logger.Log.Info("Installing NFS server...")
+	logger.Log.Debug("Installing NFS server...")
 
 	// Step 0: Check if NFS server is already installed and running
 	stdout, _, _ := conn.RunCommand("systemctl is-active nfs-server 2>/dev/null || systemctl is-active nfs-kernel-server 2>/dev/null")
 	if stdout == "active\n" {
-		logger.Log.Info("NFS server is already running, checking configuration...")
+		logger.Log.Debug("NFS server is already running, checking configuration...")
 
 		// Check if export already exists
 		exportExists, _, _ := conn.RunCommand(fmt.Sprintf("exportfs | grep -q '%s' && echo 'exists' || echo 'not found'", sharePath))
@@ -63,11 +63,11 @@ func (s *Service) InstallServer(conn scope.SSHConnection) error {
 			logger.Log.Warnf("Directory %s exists but NFS export not configured, will update exports", sharePath)
 		}
 
-		logger.Log.Info("NFS server is running but share path not fully configured, updating configuration...")
+		logger.Log.Debug("NFS server is running but share path not fully configured, updating configuration...")
 	}
 
 	// Step 1: Try to install NFS packages automatically
-	logger.Log.Info("Installing NFS packages...")
+	logger.Log.Debug("Installing NFS packages...")
 	installScript := `
 # Try yum (RHEL/CentOS)
 if command -v yum &>/dev/null; then
@@ -86,7 +86,7 @@ fi
 	}
 
 	// Step 2: Start and enable rpcbind
-	logger.Log.Info("Starting rpcbind service...")
+	logger.Log.Debug("Starting rpcbind service...")
 	_, stderr, err := conn.RunCommand("systemctl start rpcbind && systemctl enable rpcbind")
 	if err != nil {
 		logger.Log.Errorf("Failed to start rpcbind - stderr: %s", stderr)
@@ -98,10 +98,10 @@ fi
 	if err != nil || stdout != "active\n" {
 		return fmt.Errorf("rpcbind service is not active")
 	}
-	logger.Log.Info("✓ rpcbind service started")
+	logger.Log.Debug("rpcbind service started")
 
 	// Step 3: Start and enable NFS server
-	logger.Log.Info("Starting NFS server service...")
+	logger.Log.Debug("Starting NFS server service...")
 	script := `
 set -e
 
@@ -149,19 +149,19 @@ fi
 		logger.Log.Errorf("NFS server service is not active\nnfs-server status:\n%s\nnfs-kernel-server status:\n%s", status1, status2)
 		return fmt.Errorf("NFS server service is not active (see logs above for details)")
 	}
-	logger.Log.Info("✓ NFS server service started")
+	logger.Log.Debug("NFS server service started")
 
 	// Step 4: Create share directory
-	logger.Log.Infof("Creating NFS share directory: %s", sharePath)
+	logger.Log.Debugf("Creating NFS share directory: %s", sharePath)
 	_, stderr, err = conn.RunCommand(fmt.Sprintf("mkdir -p %s && chmod 777 %s", sharePath, sharePath))
 	if err != nil {
 		logger.Log.Errorf("Failed to create share directory - stderr: %s", stderr)
 		return fmt.Errorf("failed to create share directory: %w", err)
 	}
-	logger.Log.Info("✓ Share directory created")
+	logger.Log.Debug("Share directory created")
 
 	// Step 5: Configure NFS exports
-	logger.Log.Infof("Configuring NFS exports for %s", sharePath)
+	logger.Log.Debugf("Configuring NFS exports for %s", sharePath)
 	exportEntry := fmt.Sprintf("%s *(rw,sync,no_root_squash,no_subtree_check)", sharePath)
 	script = fmt.Sprintf(`
 set -e
@@ -189,7 +189,7 @@ fi
 		logger.Log.Errorf("Failed to configure NFS exports - stdout: %s, stderr: %s", stdout, stderr)
 		return fmt.Errorf("failed to configure NFS exports: %w", err)
 	}
-	logger.Log.Info("✓ NFS exports configured")
+	logger.Log.Debug("NFS exports configured")
 
 	logger.Log.Infof("✓ NFS server setup completed - share path: %s", sharePath)
 	return nil

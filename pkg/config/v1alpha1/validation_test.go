@@ -136,6 +136,32 @@ func TestValidateRoleGroupsRejectsEvenEtcdCount(t *testing.T) {
 	}
 }
 
+func TestValidateRoleGroupsRejectsDuplicateGatewayNode(t *testing.T) {
+	cluster := &Cluster{
+		Hosts: []HostConfig{
+			{Name: "node1", Address: "10.0.0.1", InternalAddress: "10.0.0.1", User: "root", Password: "secret"},
+			{Name: "node2", Address: "10.0.0.2", InternalAddress: "10.0.0.2", User: "root", Password: "secret"},
+			{Name: "node3", Address: "10.0.0.3", InternalAddress: "10.0.0.3", User: "root", Password: "secret"},
+		},
+		RoleGroups: RoleGroups{
+			Etcd:       []string{"node1", "node2", "node3"},
+			Master:     []string{"node1", "node2", "node3"},
+			Worker:     []string{"node1", "node2", "node3"},
+			RbdGateway: []string{"node1", "node1", "node2"},
+		},
+		Rainbond: RainbondConfig{Version: "v6.7.1"},
+	}
+
+	cluster.ApplyDefaults()
+	err := cluster.Validate()
+	if err == nil {
+		t.Fatal("expected validation to fail when roleGroups.rbd-gateway contains duplicate nodes")
+	}
+	if !strings.Contains(err.Error(), "spec.roleGroups.rbd-gateway: duplicate node 'node1'") {
+		t.Fatalf("expected duplicate gateway node error, got %v", err)
+	}
+}
+
 func TestValidateHostsRejectsMissingInternalAddressForMultiNode(t *testing.T) {
 	cluster := &Cluster{
 		Hosts: []HostConfig{
@@ -185,5 +211,52 @@ func TestValidateHostsRejectsDuplicateInternalAddress(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "duplicate internalAddress") {
 		t.Fatalf("expected duplicate internalAddress error, got %v", err)
+	}
+}
+
+func TestValidateHostsRejectsMultipleBootstrapNodes(t *testing.T) {
+	cluster := &Cluster{
+		Hosts: []HostConfig{
+			{Name: "node1", Address: "10.0.0.1", User: "root", Password: "secret", Bootstrap: true},
+			{Name: "node2", Address: "10.0.0.2", User: "root", Password: "secret", Bootstrap: true},
+		},
+		RoleGroups: RoleGroups{
+			Etcd:   []string{"node1"},
+			Master: []string{"node1"},
+			Worker: []string{"node2"},
+		},
+		Rainbond: RainbondConfig{Version: "v6.7.1"},
+	}
+
+	cluster.ApplyDefaults()
+	err := cluster.Validate()
+	if err == nil {
+		t.Fatal("expected validation to fail when multiple bootstrap hosts are configured")
+	}
+	if !strings.Contains(err.Error(), "only one host may set bootstrap: true") {
+		t.Fatalf("expected bootstrap multiplicity error, got %v", err)
+	}
+}
+
+func TestValidateRoleGroupsRejectsBootstrapHostWithoutFullRoles(t *testing.T) {
+	cluster := &Cluster{
+		Hosts: []HostConfig{
+			{Name: "node1", Address: "10.0.0.1", User: "root", Password: "secret", Bootstrap: true},
+			{Name: "node2", Address: "10.0.0.2", User: "root", Password: "secret"},
+		},
+		RoleGroups: RoleGroups{
+			Etcd:   []string{"node2"},
+			Master: []string{"node1"},
+		},
+		Rainbond: RainbondConfig{Version: "v6.7.1"},
+	}
+
+	cluster.ApplyDefaults()
+	err := cluster.Validate()
+	if err == nil {
+		t.Fatal("expected validation to fail when bootstrap host is not full-role")
+	}
+	if !strings.Contains(err.Error(), "bootstrap host must belong to both roleGroups.etcd and roleGroups.master") {
+		t.Fatalf("expected bootstrap full-role error, got %v", err)
 	}
 }

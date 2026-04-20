@@ -2,21 +2,30 @@ package rke2
 
 import (
 	"fmt"
+	"net"
+	"os"
+	"strings"
 
 	"github.com/rainbond/rainbond-offline-installer/pkg/config/v1alpha1"
 	"github.com/rainbond/rainbond-offline-installer/pkg/logger"
+	"github.com/rainbond/rainbond-offline-installer/pkg/packages"
 	"github.com/rainbond/rainbond-offline-installer/pkg/scope"
 	"github.com/rainbond/rainbond-offline-installer/pkg/version"
 )
 
 // Service provides RKE2 installation service using the new implementation
 type Service struct {
-	cluster   *v1alpha1.Cluster
-	installer *Installer
+	cluster            *v1alpha1.Cluster
+	installer          *Installer
+	packageMode        string
+	onlineBootstrapDir string
+	downloadPackage    func(*packages.Package, string) error
+	installServer      func(Connection, bool, string, string, string) error
+	copyKubeconfig     func(Connection) error
 }
 
 // NewService creates a new RKE2 service
-func NewService(cluster *v1alpha1.Cluster) *Service {
+func NewService(cluster *v1alpha1.Cluster, packageMode string) *Service {
 	rke2Version := cluster.Kubernetes.Version
 	if rke2Version == "" {
 		rke2Version = version.DefaultRKE2Version
@@ -26,10 +35,16 @@ func NewService(cluster *v1alpha1.Cluster) *Service {
 	mirrorBaseURL := getMirrorURL(cluster.Kubernetes.Mirror)
 
 	installer := NewInstallerWithMirror(rke2Version, RKE2DefaultToken, mirrorBaseURL)
+	installer.SetPackageMode(packageMode)
 
 	return &Service{
-		cluster:   cluster,
-		installer: installer,
+		cluster:            cluster,
+		installer:          installer,
+		packageMode:        normalizePackageMode(packageMode),
+		onlineBootstrapDir: RKE2AgentImagesDir,
+		downloadPackage:    downloadBootstrapPackage,
+		installServer:      installer.InstallServer,
+		copyKubeconfig:     installer.CopyKubeconfig,
 	}
 }
 
@@ -49,6 +64,9 @@ func getMirrorURL(mirror string) string {
 // PrepareLocal prepares local files
 func (s *Service) PrepareLocal() error {
 	logger.Log.Info("Preparing RKE2 installation files...")
+	if s.packageMode == "online" {
+		return s.prepareOnlineBootstrapImages()
+	}
 	return s.installer.PrepareLocal()
 }
 
@@ -62,27 +80,156 @@ func (s *Service) InstallFirstServer(conn scope.SSHConnection, hostConfig *v1alp
 		return fmt.Errorf("connection is not *scope.SSHConnectionImpl")
 	}
 
-	// Configure server based on node role
-	s.configureServerRole(hostConfig.Name)
-
 	// Create adapter
 	adapter := NewConnection(connImpl, hostConfig.Name)
 
+	return s.installFirstServerWithConnection(adapter, hostConfig)
+}
+
+func (s *Service) installFirstServerWithConnection(conn Connection, hostConfig *v1alpha1.HostConfig) error {
+	// Configure server based on node role
+	s.configureServerRole(hostConfig.Name)
+
 	// Install
-	if err := s.installer.InstallServer(adapter, true, hostConfig.Name, hostConfig.InternalAddress, hostConfig.Address); err != nil {
+	if err := s.installServer(conn, true, hostConfig.Name, hostConfig.InternalAddress, hostConfig.Address); err != nil {
 		return fmt.Errorf("failed to install first server: %w", err)
 	}
 
 	// Copy kubeconfig (only for nodes with control-plane)
 	if !s.cluster.IsEtcdOnlyNode(hostConfig.Name) {
-		if err := s.installer.CopyKubeconfig(adapter); err != nil {
+		if err := s.copyKubeconfig(conn); err != nil {
 			logger.Log.Warnf("Failed to copy kubeconfig: %v", err)
 			// Not fatal
+		}
+		if err := s.installKubectl(conn); err != nil {
+			return fmt.Errorf("failed to install kubectl on first server: %w", err)
 		}
 	}
 
 	logger.Log.Info("First server installed successfully")
 	return nil
+}
+
+func (s *Service) installKubectl(conn Connection) error {
+	logger.Log.Debugf("[%s] Installing kubectl to %s...", conn.GetHost(), SystemKubectlBinary)
+
+	commands := []string{
+		"mkdir -p /usr/local/bin",
+		fmt.Sprintf("cp %s %s", RKE2KubectlBinary, SystemKubectlBinary),
+		fmt.Sprintf("chmod 755 %s", SystemKubectlBinary),
+	}
+
+	for _, cmd := range commands {
+		if _, _, err := conn.RunCommand(cmd); err != nil {
+			return fmt.Errorf("failed to execute '%s': %w", cmd, err)
+		}
+	}
+
+	return nil
+}
+
+func normalizePackageMode(mode string) string {
+	mode = strings.TrimSpace(strings.ToLower(mode))
+	if mode == "" {
+		return "offline"
+	}
+	return mode
+}
+
+func downloadBootstrapPackage(pkg *packages.Package, outputDir string) error {
+	downloader := packages.NewDownloader(outputDir)
+	return downloader.DownloadPackage(pkg)
+}
+
+func (s *Service) prepareOnlineBootstrapImages() error {
+	firstServer := s.cluster.GetFirstServer()
+	if firstServer == nil {
+		return fmt.Errorf("no server node found for online bootstrap preparation")
+	}
+
+	if !isLocalClusterHost(firstServer) {
+		return fmt.Errorf("online mode requires roi to run on the first server (%s)", firstServer.Name)
+	}
+
+	arch := detectLocalArch()
+	imagePkg, err := selectOnlineBootstrapImagePackage(s.installer.version, arch)
+	if err != nil {
+		return err
+	}
+
+	logger.Log.Infof("Preparing online RKE2 bootstrap image on first server: %s", firstServer.Name)
+	logger.Log.Infof("  - Bootstrap image: %s", imagePkg.Name)
+	logger.Log.Infof("  - Target directory: %s", s.onlineBootstrapDir)
+
+	if err := os.MkdirAll(s.onlineBootstrapDir, 0755); err != nil {
+		return fmt.Errorf("failed to create online bootstrap directory %s: %w", s.onlineBootstrapDir, err)
+	}
+
+	if err := s.downloadPackage(imagePkg, s.onlineBootstrapDir); err != nil {
+		return fmt.Errorf("failed to prepare online bootstrap image %s: %w", imagePkg.Name, err)
+	}
+
+	return nil
+}
+
+func selectOnlineBootstrapImagePackage(rke2Version, arch string) (*packages.Package, error) {
+	for _, pkg := range packages.GetRKE2Packages(rke2Version, arch) {
+		if pkg.Name == fmt.Sprintf("rke2-images.linux-%s.tar.zst", arch) {
+			copy := pkg
+			return &copy, nil
+		}
+	}
+
+	return nil, fmt.Errorf("rke2 bootstrap image package not found for version %s arch %s", rke2Version, arch)
+}
+
+func isLocalClusterHost(host *v1alpha1.HostConfig) bool {
+	if host == nil {
+		return false
+	}
+
+	for _, candidate := range []string{host.Name, host.Address, host.InternalAddress} {
+		if isLocalHostAddress(candidate) {
+			return true
+		}
+	}
+
+	return false
+}
+
+func isLocalHostAddress(address string) bool {
+	if address == "" {
+		return false
+	}
+	if address == "127.0.0.1" || address == "localhost" || address == "::1" {
+		return true
+	}
+
+	currentHostname, err := os.Hostname()
+	if err == nil && address == currentHostname {
+		return true
+	}
+
+	targetIP := net.ParseIP(address)
+	if targetIP == nil {
+		return false
+	}
+
+	addrs, err := net.InterfaceAddrs()
+	if err != nil {
+		return false
+	}
+	for _, addr := range addrs {
+		ipNet, ok := addr.(*net.IPNet)
+		if !ok || ipNet.IP == nil {
+			continue
+		}
+		if ipNet.IP.Equal(targetIP) {
+			return true
+		}
+	}
+
+	return false
 }
 
 // InstallAdditionalServer installs RKE2 on additional server nodes
@@ -366,6 +513,25 @@ func (s *Service) InstallCluster(sshManager scope.SSHManager) error {
 
 		if err := s.InstallAdditionalServer(conn, server, serverURL); err != nil {
 			return err
+		}
+
+		logger.Log.Infof("Waiting for server %s to join cluster...", server.Name)
+		serverConnImpl, ok := conn.(*scope.SSHConnectionImpl)
+		if !ok {
+			return fmt.Errorf("connection is not *scope.SSHConnectionImpl")
+		}
+		firstServerConnImpl, ok := firstServerConn.(*scope.SSHConnectionImpl)
+		if !ok {
+			return fmt.Errorf("connection is not *scope.SSHConnectionImpl")
+		}
+		if err := WaitForAdditionalServerReady(
+			NewConnection(serverConnImpl, server.Name),
+			NewConnection(firstServerConnImpl, firstServer.Name),
+			server.Name,
+			server.Address,
+			300,
+		); err != nil {
+			return fmt.Errorf("failed waiting for additional server %s: %w", server.Name, err)
 		}
 	}
 

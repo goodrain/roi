@@ -6,10 +6,13 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/rainbond/rainbond-offline-installer/pkg/logger"
 	"github.com/rainbond/rainbond-offline-installer/pkg/version"
+	"helm.sh/helm/v3/pkg/action"
+	"helm.sh/helm/v3/pkg/cli"
 )
 
 const (
@@ -19,6 +22,15 @@ const (
 	// 默认 Chart 版本
 	DefaultChartVersion = "1.0.0"
 )
+
+var locateRainbondChart = func(chartName, chartVersion string) (string, error) {
+	settings := cli.New()
+	options := action.ChartPathOptions{
+		RepoURL: ChartRepoURL,
+		Version: chartVersion,
+	}
+	return options.LocateChart(chartName, settings)
+}
 
 // ChartDownloader Chart下载器
 type ChartDownloader struct {
@@ -163,9 +175,31 @@ func chartFileName(ver string) string {
 }
 
 // GetChartPath 获取Chart文件路径（从本地离线包）
-func GetChartPath(config *InstallConfig) (string, error) {
+func GetChartPath(config *InstallConfig, packageMode string) (string, error) {
 	// 使用配置的Chart路径
 	chartPath := config.ChartPath
+	isOnline := strings.EqualFold(strings.TrimSpace(packageMode), "online")
+	if chartPath != "" && (!isOnline || chartPath != DefaultChartPath) {
+		if _, err := os.Stat(chartPath); err == nil {
+			logger.Log.Infof("Using Rainbond chart: %s", chartPath)
+			return chartPath, nil
+		}
+		return "", fmt.Errorf("chart file not found at %s", chartPath)
+	}
+
+	if isOnline {
+		chartVersion := version.NormalizeRainbondArtifactVersion(config.Version)
+		if chartVersion == "" {
+			chartVersion = version.NormalizeRainbondArtifactVersion(DefaultVersion)
+		}
+		locatedPath, err := locateRainbondChart(DefaultChartName, chartVersion)
+		if err != nil {
+			return "", fmt.Errorf("failed to locate rainbond chart from repo: %w", err)
+		}
+		logger.Log.Infof("Resolved Rainbond chart from Helm repo cache: %s", locatedPath)
+		return locatedPath, nil
+	}
+
 	if chartPath == "" {
 		chartPath = DefaultChartPath
 	}

@@ -25,10 +25,11 @@ type Service struct {
 	config         *InstallConfig
 	kubeClient     kubernetes.Interface
 	kubeconfigPath string
+	packageMode    string
 }
 
 // NewService 创建Rainbond安装服务
-func NewService(cluster *v1alpha1.Cluster, sshManager scope.SSHManager) (*Service, error) {
+func NewService(cluster *v1alpha1.Cluster, sshManager scope.SSHManager, packageMode string) (*Service, error) {
 	config := ConvertClusterToInstallConfig(cluster)
 	SetDefaults(config)
 
@@ -46,15 +47,16 @@ func NewService(cluster *v1alpha1.Cluster, sshManager scope.SSHManager) (*Servic
 		config:         config,
 		kubeClient:     kubeClient,
 		kubeconfigPath: kubeconfigPath,
+		packageMode:    packageMode,
 	}, nil
 }
 
 // Install 安装Rainbond
 func (s *Service) Install() error {
-	logger.Log.Info("=== Starting Rainbond Installation ===")
+	logger.Log.Info("Preparing Rainbond installation...")
 
 	// 1. 获取或下载Chart
-	chartPath, err := GetChartPath(s.config)
+	chartPath, err := GetChartPath(s.config, s.packageMode)
 	if err != nil {
 		return fmt.Errorf("failed to get chart: %w", err)
 	}
@@ -118,13 +120,13 @@ func (s *Service) Install() error {
 		return fmt.Errorf("deployment verification failed: %w", err)
 	}
 
-	logger.Log.Info("=== Rainbond Installation Completed ===")
+	logger.Log.Info("Rainbond installation flow completed")
 	return nil
 }
 
 // checkKubernetesReady 检查Kubernetes集群是否就绪
 func (s *Service) checkKubernetesReady() error {
-	logger.Log.Info("Checking Kubernetes cluster status...")
+	logger.Log.Debug("Checking Kubernetes cluster status...")
 
 	// 获取节点列表
 	nodes, err := s.kubeClient.CoreV1().Nodes().List(context.TODO(), metav1.ListOptions{})
@@ -147,7 +149,7 @@ func (s *Service) checkKubernetesReady() error {
 		}
 	}
 
-	logger.Log.Infof("Cluster nodes: %d (ready: %d)", len(nodes.Items), readyNodes)
+	logger.Log.Debugf("Cluster nodes: %d (ready: %d)", len(nodes.Items), readyNodes)
 
 	if readyNodes == 0 {
 		return fmt.Errorf("no ready nodes in cluster")
@@ -158,7 +160,7 @@ func (s *Service) checkKubernetesReady() error {
 
 // checkExistingDeployment 检查是否已有部署
 func (s *Service) checkExistingDeployment() (bool, error) {
-	logger.Log.Info("Checking existing Rainbond deployment...")
+	logger.Log.Debug("Checking existing Rainbond deployment...")
 
 	// 检查命名空间是否存在
 	_, err := s.kubeClient.CoreV1().Namespaces().Get(context.TODO(), s.config.Namespace, metav1.GetOptions{})
@@ -179,7 +181,7 @@ func (s *Service) checkExistingDeployment() (bool, error) {
 
 // createNamespace 创建命名空间
 func (s *Service) createNamespace() error {
-	logger.Log.Infof("Creating namespace: %s", s.config.Namespace)
+	logger.Log.Debugf("Ensuring namespace exists: %s", s.config.Namespace)
 
 	ns := &corev1.Namespace{
 		ObjectMeta: metav1.ObjectMeta{
@@ -197,7 +199,7 @@ func (s *Service) createNamespace() error {
 		logger.Log.Debugf("Namespace creation: %v", err)
 	}
 
-	logger.Log.Infof("✓ Namespace %s is ready", s.config.Namespace)
+	logger.Log.Debugf("Namespace %s is ready", s.config.Namespace)
 	return nil
 }
 
@@ -212,7 +214,7 @@ func (s *Service) loadChart() (*chart.Chart, error) {
 		return nil, fmt.Errorf("chart file not found at %s: %w", chartPath, err)
 	}
 
-	logger.Log.Infof("Loading chart: %s", chartPath)
+	logger.Log.Debugf("Loading chart: %s", chartPath)
 
 	// 使用 helm loader 加载 chart
 	loadedChart, err := loader.Load(chartPath)
@@ -220,13 +222,13 @@ func (s *Service) loadChart() (*chart.Chart, error) {
 		return nil, fmt.Errorf("failed to load chart: %w", err)
 	}
 
-	logger.Log.Infof("✓ Chart loaded: %s-%s", loadedChart.Metadata.Name, loadedChart.Metadata.Version)
+	logger.Log.Debugf("Chart loaded: %s-%s", loadedChart.Metadata.Name, loadedChart.Metadata.Version)
 	return loadedChart, nil
 }
 
 // installHelmChart 安装Helm Chart
 func (s *Service) installHelmChart(_ *chart.Chart, values map[string]interface{}) error {
-	logger.Log.Info("Installing Rainbond Helm Chart...")
+	logger.Log.Info("Installing Rainbond Helm release...")
 
 	// 创建Helm客户端
 	helmClient, err := NewHelmClient(s.kubeconfigPath, s.config.Namespace)
@@ -239,7 +241,7 @@ func (s *Service) installHelmChart(_ *chart.Chart, values map[string]interface{}
 		chartPath = DefaultChartPath
 	}
 
-	logger.Log.Infof("Installing chart from: %s", chartPath)
+	logger.Log.Debugf("Installing chart from: %s", chartPath)
 
 	// 执行安装或升级
 	// 注意：不要在 Helm 安装时等待（wait=false）
@@ -257,7 +259,7 @@ func (s *Service) installHelmChart(_ *chart.Chart, values map[string]interface{}
 		return fmt.Errorf("failed to install/upgrade chart: %w", err)
 	}
 
-	logger.Log.Infof("✓ Helm Chart installation completed (Release: %s, Status: %s)", rel.Name, rel.Info.Status.String())
+	logger.Log.Infof("✓ Rainbond Helm release deployed (release: %s, status: %s)", rel.Name, rel.Info.Status.String())
 	return nil
 }
 
@@ -566,7 +568,7 @@ func PrintDeploymentStatus(status *DeploymentStatus) {
 	logger.Log.Infof("Version: %s", status.Version)
 	logger.Log.Infof("Status: %s", status.Message)
 
-	if len(status.Pods) > 0 {
+	if len(status.Pods) > 0 && (!status.Ready || logger.Log.IsDebug()) {
 		logger.Log.Info("\nPods Status:")
 		for _, pod := range status.Pods {
 			statusStr := "✗"

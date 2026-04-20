@@ -1,19 +1,20 @@
 package rke2
 
-import (
-	"time"
-)
+import "time"
 
 // Constants for RKE2
 const (
 	RKE2DefaultToken = "9L1wA2hTP3DmqYf3eDSeWB4J"
 
 	// Directories
-	RKE2ConfigDir      = "/etc/rancher/rke2"
+	RKE2ConfigDir       = "/etc/rancher/rke2"
 	RKE2ConfigDropinDir = "/etc/rancher/rke2/config.yaml.d"
-	RKE2DataDir        = "/var/lib/rancher/rke2"
-	RKE2BinDir         = "/var/lib/rancher/rke2/bin"
-	RKE2ManifestsDir   = "/var/lib/rancher/rke2/server/manifests"
+	RKE2DataDir         = "/var/lib/rancher/rke2"
+	RKE2BinDir          = "/var/lib/rancher/rke2/bin"
+	RKE2KubectlBinary   = "/var/lib/rancher/rke2/bin/kubectl"
+	RKE2AgentImagesDir  = "/var/lib/rancher/rke2/agent/images"
+	RKE2ManifestsDir    = "/var/lib/rancher/rke2/server/manifests"
+	SystemKubectlBinary = "/usr/local/bin/kubectl"
 
 	// Files
 	RKE2ConfigFile         = "/etc/rancher/rke2/config.yaml"
@@ -66,6 +67,9 @@ type ServerConfig struct {
 	Token  string
 	Server string // Server URL to join (for additional server nodes)
 
+	Snapshotter      string
+	EmbeddedRegistry bool
+
 	// Node configuration
 	NodeName       string // Node name (hostname)
 	NodeIP         string // Node internal IP
@@ -83,10 +87,12 @@ type ServerConfig struct {
 
 // AgentConfig represents RKE2 agent configuration
 type AgentConfig struct {
-	Server     string
-	Token      string
-	NodeLabels []string
-	NodeTaints []string
+	Server           string
+	Token            string
+	Snapshotter      string
+	EmbeddedRegistry bool
+	NodeLabels       []string
+	NodeTaints       []string
 
 	// Node configuration
 	NodeName       string // Node name (hostname)

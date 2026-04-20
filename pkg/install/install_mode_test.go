@@ -72,6 +72,66 @@ func TestValidatePackageModeRejectsIncompleteOfflinePackages(t *testing.T) {
 	}
 }
 
+func TestNewExecutorHonorsExplicitOnlinePackageMode(t *testing.T) {
+	logger.InitForTest()
+
+	cluster := v1alpha1.GenerateSingleNodeConfig("172.16.0.169", "root", "node1")
+	cluster.ApplyDefaults()
+	cluster.InstallMode.OfflinePkgDir = t.TempDir()
+
+	createOfflinePackageFixtures(t, cluster.InstallMode.OfflinePkgDir, []string{
+		"install.sh",
+		fmt.Sprintf("rke2.linux-%s.tar.gz", detectLocalArch()),
+		fmt.Sprintf("rke2-images.linux-%s.tar.zst", detectLocalArch()),
+		fmt.Sprintf("rainbond-images-%s.tar.zst", detectLocalArch()),
+		"rainbond.tgz",
+		fmt.Sprintf("nfs-subdir-external-provisioner-%s.tgz", packages.DefaultNFSProvisionerVersion),
+	})
+
+	executor, err := NewExecutor(cluster, &InstallOptions{
+		Mode:        ModeSingleNode,
+		PackageMode: string(PackageModeOnline),
+	})
+	if err != nil {
+		t.Fatalf("NewExecutor() error = %v, want nil", err)
+	}
+	defer executor.Cleanup()
+
+	if executor.packageMode != PackageModeOnline {
+		t.Fatalf("executor.packageMode = %s, want %s", executor.packageMode, PackageModeOnline)
+	}
+}
+
+func TestNewExecutorHonorsExplicitOfflinePackageMode(t *testing.T) {
+	logger.InitForTest()
+
+	cluster := v1alpha1.GenerateSingleNodeConfig("172.16.0.169", "root", "node1")
+	cluster.ApplyDefaults()
+	cluster.InstallMode.OfflinePkgDir = t.TempDir()
+
+	createOfflinePackageFixtures(t, cluster.InstallMode.OfflinePkgDir, []string{
+		"install.sh",
+		fmt.Sprintf("rke2.linux-%s.tar.gz", detectLocalArch()),
+		fmt.Sprintf("rke2-images.linux-%s.tar.zst", detectLocalArch()),
+		fmt.Sprintf("rainbond-images-%s.tar.zst", detectLocalArch()),
+		"rainbond.tgz",
+		fmt.Sprintf("nfs-subdir-external-provisioner-%s.tgz", packages.DefaultNFSProvisionerVersion),
+	})
+
+	executor, err := NewExecutor(cluster, &InstallOptions{
+		Mode:        ModeSingleNode,
+		PackageMode: string(PackageModeOffline),
+	})
+	if err != nil {
+		t.Fatalf("NewExecutor() error = %v, want nil", err)
+	}
+	defer executor.Cleanup()
+
+	if executor.packageMode != PackageModeOffline {
+		t.Fatalf("executor.packageMode = %s, want %s", executor.packageMode, PackageModeOffline)
+	}
+}
+
 func TestGetRequiredPhasesSingleNodeUsesPrepare(t *testing.T) {
 	logger.InitForTest()
 

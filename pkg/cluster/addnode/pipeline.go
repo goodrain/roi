@@ -98,7 +98,7 @@ func AddAllNodes(clusterScope *scope.ClusterScope, skipConfirm bool) error {
 	// Step 5: Prepare RKE2 offline artifacts
 	logger.Log.Info("")
 	logger.Log.Info("=== Installing RKE2 ===")
-	rke2Service := rke2.NewService(cluster)
+	rke2Service := rke2.NewService(cluster, "")
 	if err := rke2Service.PrepareLocal(); err != nil {
 		return fmt.Errorf("failed to prepare RKE2 artifacts: %w", err)
 	}

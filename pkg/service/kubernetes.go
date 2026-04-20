@@ -58,7 +58,7 @@ func (s *KubernetesServiceImpl) InstallClusterWide() error {
 	sshManager := s.machineScope.ClusterScope.SSHManager
 
 	// Create new RKE2 service
-	rke2Service := rke2.NewService(cluster)
+	rke2Service := rke2.NewService(cluster, s.machineScope.ClusterScope.Options.PackageMode)
 
 	// Run cluster installation
 	if err := rke2Service.InstallCluster(sshManager); err != nil {

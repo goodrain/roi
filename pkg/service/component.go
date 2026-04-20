@@ -80,8 +80,6 @@ func (s *ComponentServiceImpl) PostCheck() error {
 
 // InstallHelm installs Helm
 func (s *ComponentServiceImpl) InstallHelm() error {
-	logger.Log.Info(renderComponentHeader("InstallHelm", "Install Helm"))
-
 	firstMaster := s.clusterScope.Cluster.GetFirstMaster()
 	if firstMaster == nil {
 		return fmt.Errorf("no master node found")
@@ -95,7 +93,7 @@ func (s *ComponentServiceImpl) InstallHelm() error {
 	// Check if Helm is already installed
 	stdout, _, err := conn.RunCommand("helm version 2>/dev/null")
 	if err == nil && strings.Contains(stdout, "version") {
-		logger.Log.Info(renderComponentMessage("InstallHelm", "Helm already installed"))
+		logger.Log.Debug(renderComponentMessage("InstallHelm", "Helm already installed"))
 		return nil
 	}
 
@@ -129,8 +127,6 @@ helm version
 
 // InstallMySQL installs MySQL cluster
 func (s *ComponentServiceImpl) InstallMySQL() error {
-	logger.Log.Info(renderComponentHeader("InstallMySQL", "Install MySQL cluster"))
-
 	cluster := s.clusterScope.Cluster
 	if !cluster.Database.MySQL.Enabled {
 		logger.Log.Info(renderComponentMessage("InstallMySQL", "MySQL is disabled, skipping"))
@@ -138,7 +134,7 @@ func (s *ComponentServiceImpl) InstallMySQL() error {
 	}
 
 	// Create MySQL service using new modular implementation
-	mysqlService, err := mysql.NewService(cluster)
+	mysqlService, err := mysql.NewService(cluster, s.clusterScope.Options.PackageMode)
 	if err != nil {
 		return fmt.Errorf("failed to create MySQL service: %w", err)
 	}
@@ -148,14 +144,11 @@ func (s *ComponentServiceImpl) InstallMySQL() error {
 		return fmt.Errorf("MySQL installation failed: %w", err)
 	}
 
-	logger.Log.Info(renderComponentSuccess("InstallMySQL", "MySQL cluster installed successfully"))
 	return nil
 }
 
 // InstallRainbond installs Rainbond platform
 func (s *ComponentServiceImpl) InstallRainbond() error {
-	logger.Log.Info(renderComponentHeader("InstallRainbond", "Install Rainbond platform"))
-
 	cluster := s.clusterScope.Cluster
 	if cluster.Rainbond.Version == "" {
 		logger.Log.Info(renderComponentMessage("InstallRainbond", "Rainbond is not configured, skipping"))
@@ -163,7 +156,7 @@ func (s *ComponentServiceImpl) InstallRainbond() error {
 	}
 
 	// Create Rainbond service using new modular implementation
-	rainbondService, err := rainbond.NewService(cluster, s.clusterScope.SSHManager)
+	rainbondService, err := rainbond.NewService(cluster, s.clusterScope.SSHManager, s.clusterScope.Options.PackageMode)
 	if err != nil {
 		return fmt.Errorf("failed to create Rainbond service: %w", err)
 	}
@@ -173,6 +166,5 @@ func (s *ComponentServiceImpl) InstallRainbond() error {
 		return fmt.Errorf("Rainbond installation failed: %w", err)
 	}
 
-	logger.Log.Info(renderComponentSuccess("InstallRainbond", "Rainbond platform installed successfully"))
 	return nil
 }

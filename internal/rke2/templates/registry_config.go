@@ -12,9 +12,11 @@ var RegistryConfigTemplate = template.Must(template.New("registry-config").Parse
 mirrors:
 {{- range $registry, $mirror := .Mirrors }}
   "{{ $registry }}":
+{{- if $mirror.Endpoint }}
     endpoint:
 {{- range $mirror.Endpoint }}
       - "{{ . }}"
+{{- end }}
 {{- end }}
 {{- end }}
 {{- end }}

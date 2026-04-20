@@ -62,6 +62,7 @@ func (c *Cluster) validateHosts() error {
 	addresses := make(map[string]bool)
 	internalAddresses := make(map[string]bool)
 	requireInternalAddress := len(c.Hosts) > 1
+	bootstrapCount := 0
 
 	for i, host := range c.Hosts {
 		// Check name uniqueness
@@ -105,6 +106,14 @@ func (c *Cluster) validateHosts() error {
 		if host.Password == "" {
 			errs = append(errs, fmt.Sprintf("spec.hosts[%d].password is required", i))
 		}
+
+		if host.Bootstrap {
+			bootstrapCount++
+		}
+	}
+
+	if bootstrapCount > 1 {
+		errs = append(errs, "spec.hosts: only one host may set bootstrap: true")
 	}
 
 	if len(errs) > 0 {
@@ -124,11 +133,16 @@ func (c *Cluster) validateRoleGroups() error {
 
 	// Helper function to validate role group
 	validateRole := func(roleName string, nodes []string) {
+		seenNodes := make(map[string]bool)
 		for _, nodeName := range nodes {
 			// 检查节点名不包含大写字母
 			if nodeName != strings.ToLower(nodeName) {
 				errs = append(errs, fmt.Sprintf("spec.roleGroups.%s: node name '%s' contains uppercase letters. Please use '%s' instead", roleName, nodeName, strings.ToLower(nodeName)))
 			}
+			if seenNodes[nodeName] {
+				errs = append(errs, fmt.Sprintf("spec.roleGroups.%s: duplicate node '%s'", roleName, nodeName))
+			}
+			seenNodes[nodeName] = true
 			if !hostMap[nodeName] {
 				errs = append(errs, fmt.Sprintf("spec.roleGroups.%s: node '%s' not found in hosts", roleName, nodeName))
 			}
@@ -200,6 +214,10 @@ func (c *Cluster) validateRoleGroups() error {
 				"Pure etcd-only and control-plane-only separation is not supported. "+
 				"Example: roleGroups.etcd=[node1,node2] and roleGroups.master=[node1,node3] where node1 is a full-server node")
 		}
+	}
+
+	if bootstrap := c.GetBootstrapHost(); bootstrap != nil && !c.IsFullServerNode(bootstrap.Name) {
+		errs = append(errs, fmt.Sprintf("spec.hosts[%s].bootstrap: bootstrap host must belong to both roleGroups.etcd and roleGroups.master", bootstrap.Name))
 	}
 
 	if len(errs) > 0 {

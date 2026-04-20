@@ -110,6 +110,7 @@ type ServiceStatus struct {
 const (
 	DefaultNamespace      = "rbd-system"
 	DefaultReleaseName    = "rainbond"
+	DefaultChartName      = "rainbond"
 	DefaultChartPath      = "./offline-packages/rainbond.tgz"
 	DefaultVersion        = "6.3.4"
 	DefaultImageRegistry  = "registry.cn-hangzhou.aliyuncs.com"

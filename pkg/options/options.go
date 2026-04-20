@@ -19,6 +19,9 @@ type InstallOptions struct {
 	// Installation mode
 	Mode InstallMode
 
+	// Package mode for installation assets (online/offline)
+	PackageMode string
+
 	// Path to the configuration file
 	ConfigPath string
 

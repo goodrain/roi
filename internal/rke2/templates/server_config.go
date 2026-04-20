@@ -11,6 +11,13 @@ var ServerConfigTemplate = template.Must(template.New("server-config").Parse(`# 
 # Server token for cluster authentication
 token: "{{ .Token }}"
 
+{{- if .Snapshotter }}
+snapshotter: "{{ .Snapshotter }}"
+{{- end }}
+{{- if .EmbeddedRegistry }}
+embedded-registry: true
+{{- end }}
+
 {{- if .Server }}
 
 # Join to existing cluster

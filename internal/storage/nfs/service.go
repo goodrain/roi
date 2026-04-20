@@ -7,13 +7,14 @@ import (
 
 // Service handles NFS operations
 type Service struct {
-	cluster    *v1alpha1.Cluster
-	sshManager scope.SSHManager
-	config     *Config
+	cluster     *v1alpha1.Cluster
+	sshManager  scope.SSHManager
+	config      *Config
+	packageMode string
 }
 
 // NewService creates a new NFS service
-func NewService(cluster *v1alpha1.Cluster, sshManager scope.SSHManager) *Service {
+func NewService(cluster *v1alpha1.Cluster, sshManager scope.SSHManager, packageMode string) *Service {
 	config := &Config{
 		SharePath:        cluster.Storage.NFS.SharePath,
 		StorageClassName: "nfs-storage", // Fixed default name
@@ -26,9 +27,10 @@ func NewService(cluster *v1alpha1.Cluster, sshManager scope.SSHManager) *Service
 	}
 
 	return &Service{
-		cluster:    cluster,
-		sshManager: sshManager,
-		config:     config,
+		cluster:     cluster,
+		sshManager:  sshManager,
+		config:      config,
+		packageMode: packageMode,
 	}
 }
 

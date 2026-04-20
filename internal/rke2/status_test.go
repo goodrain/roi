@@ -95,3 +95,121 @@ func TestWaitForNodesWithReporterShowsClusterProgressAndFailure(t *testing.T) {
 		t.Fatalf("got output=%q, want Kubekey-style failure output", joined)
 	}
 }
+
+func TestWaitForAdditionalServerReadyWithReporterShowsProgressAndSuccess(t *testing.T) {
+	t.Parallel()
+	logger.InitForTest()
+
+	nodeConn := &scriptedConnection{
+		host: "node-180",
+		responses: map[string][]scriptedResponse{
+			"systemctl is-active rke2-server": {
+				{stdout: "inactive\n"},
+				{stdout: "active\n"},
+				{stdout: "active\n"},
+				{stdout: "active\n"},
+			},
+			"grep -q ':9345 '": {
+				{stdout: "no\n"},
+				{stdout: "yes\n"},
+				{stdout: "yes\n"},
+				{stdout: "yes\n"},
+			},
+		},
+	}
+	clusterConn := &scriptedConnection{
+		host: "node-181",
+		responses: map[string][]scriptedResponse{
+			"/var/lib/rancher/rke2/bin/kubectl --kubeconfig /etc/rancher/rke2/rke2.yaml get nodes --no-headers": {
+				{stdout: "node-181 Ready control-plane 1m v1.30.0\n"},
+				{stdout: "node-181 Ready control-plane 1m v1.30.0\n"},
+				{stdout: "node-181 Ready control-plane 1m v1.30.0\nnode-180 NotReady control-plane 5s v1.30.0\n"},
+				{stdout: "node-181 Ready control-plane 1m v1.30.0\nnode-180 Ready control-plane 10s v1.30.0\n"},
+			},
+		},
+	}
+
+	var outputs []string
+	err := waitForAdditionalServerReadyWithReporter(
+		nodeConn,
+		clusterConn,
+		"node-180",
+		"172.16.0.180",
+		5*time.Second,
+		time.Millisecond,
+		func(msg string) {
+			outputs = append(outputs, msg)
+		},
+	)
+	if err != nil {
+		t.Fatalf("waitForAdditionalServerReadyWithReporter() error = %v", err)
+	}
+
+	joined := strings.Join(outputs, "\n")
+	for _, want := range []string{
+		"[WaitAdditionalServerJoin] Wait additional server join",
+		"message: [node-180] waiting for rke2-server startup: service inactive, supervisor port :9345 down",
+		"message: [node-180] waiting for node registration: service active, supervisor port :9345 up, node registration pending",
+		"message: [node-180] waiting for node readiness: node registered yes, node ready no",
+		"success: [node-180] server joined cluster",
+	} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("got output=%q, want substring %q", joined, want)
+		}
+	}
+}
+
+func TestWaitForAdditionalServerReadyWithReporterShowsFailureCommands(t *testing.T) {
+	t.Parallel()
+	logger.InitForTest()
+
+	nodeConn := &scriptedConnection{
+		host: "node-180",
+		responses: map[string][]scriptedResponse{
+			"systemctl is-active rke2-server": {
+				{stdout: "active\n"},
+				{stdout: "active\n"},
+			},
+			"grep -q ':9345 '": {
+				{stdout: "yes\n"},
+				{stdout: "yes\n"},
+			},
+		},
+	}
+	clusterConn := &scriptedConnection{
+		host: "node-181",
+		responses: map[string][]scriptedResponse{
+			"/var/lib/rancher/rke2/bin/kubectl --kubeconfig /etc/rancher/rke2/rke2.yaml get nodes --no-headers": {
+				{stdout: "node-181 Ready control-plane 1m v1.30.0\n"},
+				{stdout: "node-181 Ready control-plane 1m v1.30.0\n"},
+			},
+		},
+	}
+
+	var outputs []string
+	err := waitForAdditionalServerReadyWithReporter(
+		nodeConn,
+		clusterConn,
+		"node-180",
+		"172.16.0.180",
+		3*time.Millisecond,
+		time.Millisecond,
+		func(msg string) {
+			outputs = append(outputs, msg)
+		},
+	)
+	if err == nil {
+		t.Fatal("expected timeout error")
+	}
+
+	joined := strings.Join(outputs, "\n")
+	for _, want := range []string{
+		"failed: [node-180] Wait additional server join timed out",
+		`command: [node-180] ssh root@172.16.0.180 "systemctl status rke2-server --no-pager -l"`,
+		`command: [node-180] ssh root@172.16.0.180 "journalctl -u rke2-server -n 200 --no-pager"`,
+	} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("got output=%q, want substring %q", joined, want)
+		}
+	}
+}

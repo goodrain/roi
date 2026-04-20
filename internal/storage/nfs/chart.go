@@ -6,9 +6,12 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/rainbond/rainbond-offline-installer/pkg/logger"
+	"helm.sh/helm/v3/pkg/action"
+	"helm.sh/helm/v3/pkg/cli"
 )
 
 const (
@@ -27,6 +30,15 @@ type ChartDownloader struct {
 	repoURL string
 	version string
 	destDir string
+}
+
+var locateNFSChart = func(chartName, chartVersion string) (string, error) {
+	settings := cli.New()
+	options := action.ChartPathOptions{
+		RepoURL: ChartRepoURL,
+		Version: chartVersion,
+	}
+	return options.LocateChart(chartName, settings)
 }
 
 // NewChartDownloader creates a new chart downloader
@@ -161,7 +173,7 @@ func (d *ChartDownloader) downloadFile(url, destPath string) error {
 }
 
 // GetChartPath gets or downloads the chart file path
-func GetChartPath(version string) (string, error) {
+func GetChartPath(version, packageMode string) (string, error) {
 	chartVersion := DefaultChartVersion
 	if version != "" {
 		chartVersion = version
@@ -181,8 +193,14 @@ func GetChartPath(version string) (string, error) {
 		return chartFileName, nil
 	}
 
-	// 优先级3: 下载
-	logger.Log.Info("Chart file not found locally, downloading...")
-	downloader := NewChartDownloader(chartVersion, ".")
-	return downloader.Download()
+	if strings.EqualFold(strings.TrimSpace(packageMode), "online") {
+		locatedPath, err := locateNFSChart(ChartName, chartVersion)
+		if err != nil {
+			return "", fmt.Errorf("failed to locate nfs chart from repo: %w", err)
+		}
+		logger.Log.Infof("Resolved NFS provisioner chart from Helm repo cache: %s", locatedPath)
+		return locatedPath, nil
+	}
+
+	return "", fmt.Errorf("chart file not found locally: %s", chartFileName)
 }

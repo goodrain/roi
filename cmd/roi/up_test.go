@@ -73,6 +73,59 @@ func TestNewUpCommandDoesNotRegisterStorageLVMFlag(t *testing.T) {
 	}
 }
 
+func TestNewUpCommandRegistersModeFlagWithOnlineDefault(t *testing.T) {
+	cmd := NewUpCommand()
+
+	flag := cmd.Flags().Lookup("mode")
+	if flag == nil {
+		t.Fatal("mode flag not registered")
+	}
+	if got := flag.DefValue; got != "online" {
+		t.Fatalf("mode flag default = %q, want %q", got, "online")
+	}
+}
+
+func TestResolveUpPackageModeDefaultsToOnline(t *testing.T) {
+	reset := snapshotUpFlags()
+	defer reset()
+
+	upPackageMode = ""
+
+	got, err := resolveUpPackageMode()
+	if err != nil {
+		t.Fatalf("resolveUpPackageMode() error = %v, want nil", err)
+	}
+	if got != install.PackageModeOnline {
+		t.Fatalf("resolveUpPackageMode() = %s, want %s", got, install.PackageModeOnline)
+	}
+}
+
+func TestResolveUpPackageModeSupportsOffline(t *testing.T) {
+	reset := snapshotUpFlags()
+	defer reset()
+
+	upPackageMode = "offline"
+
+	got, err := resolveUpPackageMode()
+	if err != nil {
+		t.Fatalf("resolveUpPackageMode() error = %v, want nil", err)
+	}
+	if got != install.PackageModeOffline {
+		t.Fatalf("resolveUpPackageMode() = %s, want %s", got, install.PackageModeOffline)
+	}
+}
+
+func TestResolveUpPackageModeRejectsInvalidValue(t *testing.T) {
+	reset := snapshotUpFlags()
+	defer reset()
+
+	upPackageMode = "invalid"
+
+	if _, err := resolveUpPackageMode(); err == nil {
+		t.Fatal("resolveUpPackageMode() = nil, want error for invalid mode")
+	}
+}
+
 func TestDisplayInstallationPlanShowsExternalRegistryWhenConfigured(t *testing.T) {
 	cluster := v1alpha1.GenerateSingleNodeConfig("172.16.0.169", "root", "node1")
 	cluster.Registry.External = v1alpha1.ExternalRegistryConfig{
@@ -85,11 +138,57 @@ func TestDisplayInstallationPlanShowsExternalRegistryWhenConfigured(t *testing.T
 	cluster.ApplyDefaults()
 
 	output := captureStdout(t, func() {
-		displayInstallationPlan(cluster, install.ModeSingleNode, []string{"prepare", "rke2", "rainbond"})
+		displayInstallationPlan(cluster, install.ModeSingleNode, []string{"prepare", "rke2", "rainbond"}, cluster.GetFirstServer())
 	})
 
 	if !strings.Contains(output, "Registry: External (registry.example.com/rainbond)") {
 		t.Fatalf("expected external registry plan output, got:\n%s", output)
+	}
+}
+
+func TestValidateBootstrapExecutionRejectsNonFullRoleFirstServer(t *testing.T) {
+	cluster := &v1alpha1.Cluster{
+		Hosts: []v1alpha1.HostConfig{
+			{Name: "node-180", Address: "10.0.0.180", InternalAddress: "10.0.0.180"},
+			{Name: "node-181", Address: "10.0.0.181", InternalAddress: "10.0.0.181"},
+		},
+		RoleGroups: v1alpha1.RoleGroups{
+			Master: []string{"node-180"},
+			Etcd:   []string{"node-181"},
+		},
+	}
+
+	if _, err := validateBootstrapExecution(cluster); err == nil {
+		t.Fatal("validateBootstrapExecution() = nil, want error when first server is not full-role")
+	}
+}
+
+func TestValidateBootstrapExecutionRejectsWhenNotRunningOnBootstrapNode(t *testing.T) {
+	cluster := &v1alpha1.Cluster{
+		Hosts: []v1alpha1.HostConfig{
+			{Name: "node-180", Address: "10.0.0.180", InternalAddress: "10.0.0.180"},
+		},
+		RoleGroups: v1alpha1.RoleGroups{
+			Master: []string{"node-180"},
+			Etcd:   []string{"node-180"},
+		},
+	}
+
+	if _, err := validateBootstrapExecution(cluster); err == nil {
+		t.Fatal("validateBootstrapExecution() = nil, want error when roi is not running on bootstrap node")
+	}
+}
+
+func TestDisplayInstallationPlanShowsBootstrapNode(t *testing.T) {
+	cluster := v1alpha1.GenerateSingleNodeConfig("172.16.0.169", "root", "node1")
+	cluster.ApplyDefaults()
+
+	output := captureStdout(t, func() {
+		displayInstallationPlan(cluster, install.ModeSingleNode, []string{"prepare", "rke2"}, cluster.GetFirstServer())
+	})
+
+	if !strings.Contains(output, "Bootstrap Node:") {
+		t.Fatalf("expected bootstrap node in plan output, got:\n%s", output)
 	}
 }
 
@@ -100,6 +199,7 @@ func snapshotUpFlags() func() {
 	phaseRainbond := upPhaseRainbond
 	storageNFS := upStorageNFS
 	storageNFSProvisioner := upStorageNFSProvisioner
+	mode := upPackageMode
 
 	return func() {
 		upPhasePrepare = phasePrepare
@@ -108,6 +208,7 @@ func snapshotUpFlags() func() {
 		upPhaseRainbond = phaseRainbond
 		upStorageNFS = storageNFS
 		upStorageNFSProvisioner = storageNFSProvisioner
+		upPackageMode = mode
 	}
 }
 

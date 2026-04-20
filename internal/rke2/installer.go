@@ -26,6 +26,7 @@ type Installer struct {
 	serverConfig   *ServerConfig
 	registryConfig *RegistryConfig
 	mirrorBaseURL  string
+	packageMode    string
 }
 
 // NewInstaller creates a new RKE2 installer
@@ -51,6 +52,7 @@ func NewInstallerWithMirror(rke2Version, token, mirrorBaseURL string) *Installer
 		serverConfig:   NewDefaultServerConfig(token),
 		registryConfig: NewDefaultRegistryConfig(), // Set default registry config for Rainbond
 		mirrorBaseURL:  mirrorBaseURL,
+		packageMode:    "offline",
 	}
 }
 
@@ -62,6 +64,18 @@ func (i *Installer) SetServerConfig(cfg *ServerConfig) {
 // SetRegistryConfig sets private registry configuration
 func (i *Installer) SetRegistryConfig(cfg *RegistryConfig) {
 	i.registryConfig = cfg
+}
+
+func (i *Installer) SetPackageMode(mode string) {
+	mode = strings.TrimSpace(strings.ToLower(mode))
+	if mode == "" {
+		return
+	}
+	i.packageMode = mode
+}
+
+func (i *Installer) usesOfflineArtifacts() bool {
+	return i.packageMode != "online"
 }
 
 // PrepareLocal prepares RKE2 offline artifacts from local package directory
@@ -447,7 +461,7 @@ func (i *Installer) InstallServer(conn Connection, isFirstServer bool, hostName,
 	}
 
 	// Install RKE2 using official rke2-install.sh script
-	if err := i.installRKE2UsingScript(conn, "server"); err != nil {
+	if err := i.installRKE2UsingScript(conn, "server", isFirstServer); err != nil {
 		return err
 	}
 
@@ -509,7 +523,7 @@ func (i *Installer) InstallAgent(conn Connection, serverURL string, hostName, in
 	}
 
 	// Install RKE2 using official rke2-install.sh script
-	if err := i.installRKE2UsingScript(conn, "agent"); err != nil {
+	if err := i.installRKE2UsingScript(conn, "agent", false); err != nil {
 		return err
 	}
 
@@ -538,10 +552,14 @@ func (i *Installer) createDirectories(conn Connection) error {
 	return nil
 }
 
-// installRKE2UsingScript installs RKE2 using offline artifacts and install.sh script
+// installRKE2UsingScript installs RKE2 using online or offline assets.
 // For localhost installations (single-node mode), it uses the local artifacts directly.
 // For remote hosts, it uploads artifacts via SSH before installation.
-func (i *Installer) installRKE2UsingScript(conn Connection, installType string) error {
+func (i *Installer) installRKE2UsingScript(conn Connection, installType string, includeOfflineImages bool) error {
+	if !i.usesOfflineArtifacts() {
+		return i.installRKE2OnlineUsingScript(conn, installType)
+	}
+
 	logger.Log.Infof("[%s] Installing RKE2 %s using offline artifacts...", conn.GetHost(), installType)
 
 	// Unified artifacts directory (no version subdirectory)
@@ -572,13 +590,18 @@ func (i *Installer) installRKE2UsingScript(conn Connection, installType string) 
 		}
 		logger.Log.Infof("[%s] Detected architecture: %s", conn.GetHost(), arch)
 
-		// Upload artifacts (including rainbond-images)
+		// Upload the core offline artifacts to every node, and reserve the large image bundles
+		// for the first server. Later nodes can fetch images from the embedded mirror.
 		artifacts := []string{
 			fmt.Sprintf("rke2.linux-%s.tar.gz", arch),
-			fmt.Sprintf("rke2-images.linux-%s.tar.zst", arch),
-			fmt.Sprintf("rainbond-images-%s.tar.zst", arch),
 			fmt.Sprintf("sha256sum-%s.txt", arch),
 			"install.sh",
+		}
+		if includeOfflineImages {
+			artifacts = append(artifacts,
+				fmt.Sprintf("rke2-images.linux-%s.tar.zst", arch),
+				fmt.Sprintf("rainbond-images-%s.tar.zst", arch),
+			)
 		}
 
 		for _, artifact := range artifacts {
@@ -657,6 +680,82 @@ func (i *Installer) installRKE2UsingScript(conn Connection, installType string) 
 
 	logger.Log.Infof("[%s] RKE2 %s installed and started", conn.GetHost(), installType)
 	return nil
+}
+
+func (i *Installer) installRKE2OnlineUsingScript(conn Connection, installType string) error {
+	logger.Log.Infof("[%s] Installing RKE2 %s using online resources...", conn.GetHost(), installType)
+
+	installCmd := i.buildOnlineInstallCommand(installType)
+	logger.Log.Infof("[%s] Running online installation: %s", conn.GetHost(), i.buildOnlineInstallSummary(installType))
+	logger.Log.Debugf("[%s] Online install command: %s", conn.GetHost(), installCmd)
+
+	stdout, stderr, err := conn.RunCommand(installCmd)
+
+	if stdout != "" {
+		logger.Log.Debugf("[%s] Install stdout:\n%s", conn.GetHost(), stdout)
+	}
+	if stderr != "" {
+		logger.Log.Debugf("[%s] Install stderr:\n%s", conn.GetHost(), stderr)
+	}
+
+	if err != nil {
+		if stdout != "" {
+			logger.Log.Errorf("[%s] Install stdout:\n%s", conn.GetHost(), stdout)
+		}
+		if stderr != "" {
+			logger.Log.Errorf("[%s] Install stderr:\n%s", conn.GetHost(), stderr)
+		}
+		ctx := diagnostics.Context{
+			Role:      roleForInstallType(installType),
+			Host:      conn.GetHost(),
+			StepTitle: fmt.Sprintf("Install RKE2 %s", installType),
+		}
+		diag := i.buildFailureDiagnosis(conn, diagnostics.StageInstallScript, ctx, serviceNameForInstallType(installType), stdout, stderr)
+		fmt.Println(diagnostics.RenderFailureSummary(ctx, diag))
+		return diagnostics.Wrap(fmt.Errorf("failed to install RKE2 %s: %w", installType, err), diagnostics.StageInstallScript, ctx, diag)
+	}
+
+	serviceName := RKE2ServerService
+	if installType == "agent" {
+		serviceName = RKE2AgentService
+	}
+
+	logger.Log.Infof("[%s] Starting %s service...", conn.GetHost(), serviceName)
+	startCmd := fmt.Sprintf("systemctl enable %s && systemctl start --no-block %s", serviceName, serviceName)
+	startStdout, startStderr, err := conn.RunCommand(startCmd)
+	if err != nil {
+		ctx := diagnostics.Context{
+			Role:      roleForInstallType(installType),
+			Host:      conn.GetHost(),
+			StepTitle: fmt.Sprintf("Start RKE2 %s service", installType),
+		}
+		diag := i.buildFailureDiagnosis(conn, diagnostics.StageStartService, ctx, serviceName, startStdout, startStderr)
+		fmt.Println(diagnostics.RenderFailureSummary(ctx, diag))
+		return diagnostics.Wrap(fmt.Errorf("failed to start %s service: %w", serviceName, err), diagnostics.StageStartService, ctx, diag)
+	}
+
+	logger.Log.Infof("[%s] RKE2 %s installed and started", conn.GetHost(), installType)
+	return nil
+}
+
+func (i *Installer) buildOnlineInstallCommand(installType string) string {
+	installScriptURL := RKE2InstallScriptOfficial
+	if i.mirrorBaseURL == RKE2BinaryURLCN {
+		installScriptURL = RKE2InstallScriptCN
+	}
+
+	return fmt.Sprintf(
+		"if command -v curl >/dev/null 2>&1; then curl -sfL %s -o /tmp/rke2-install.sh; elif command -v wget >/dev/null 2>&1; then wget -qO /tmp/rke2-install.sh %s; else echo 'curl or wget is required to install RKE2 online' >&2; exit 1; fi && chmod +x /tmp/rke2-install.sh && INSTALL_RKE2_TYPE='%s' INSTALL_RKE2_VERSION='%s' INSTALL_RKE2_ARTIFACT_URL='%s' sh /tmp/rke2-install.sh",
+		installScriptURL,
+		installScriptURL,
+		installType,
+		i.version,
+		i.mirrorBaseURL,
+	)
+}
+
+func (i *Installer) buildOnlineInstallSummary(installType string) string {
+	return fmt.Sprintf("type=%s, version=%s, artifact_url=%s", installType, i.version, i.mirrorBaseURL)
 }
 
 // uploadServerConfig uploads server configuration
@@ -781,7 +880,7 @@ func (i *Installer) uploadRegistryConfig(conn Connection) error {
 		return fmt.Errorf("failed to move registry config file: %w", err)
 	}
 
-	logger.Log.Infof("[%s] ✓ Registry configuration deployed: goodrain.me", conn.GetHost())
+	logger.Log.Infof("[%s] ✓ Registry configuration deployed: goodrain.me, docker.io, registry.cn-hangzhou.aliyuncs.com", conn.GetHost())
 	return nil
 }
 

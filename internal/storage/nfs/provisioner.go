@@ -35,7 +35,7 @@ func (s *Service) InstallProvisioner(conn scope.SSHConnection) error {
 		return nil
 	}
 
-	logger.Log.Info("Installing NFS provisioner...")
+	logger.Log.Info("Deploying NFS provisioner...")
 
 	// Get NFS server configuration
 	nfsServerIP := s.cluster.GetNFSServerIP()
@@ -47,19 +47,19 @@ func (s *Service) InstallProvisioner(conn scope.SSHConnection) error {
 	storageClassName := s.config.StorageClassName
 
 	// Step 1: Get or download chart
-	logger.Log.Info("Getting NFS provisioner chart...")
-	chartPath, err := GetChartPath("")
+	logger.Log.Info("Resolving NFS provisioner chart...")
+	chartPath, err := GetChartPath("", s.packageMode)
 	if err != nil {
 		return fmt.Errorf("failed to get chart: %w", err)
 	}
 
 	// Step 2: Verify chart can be loaded
-	logger.Log.Infof("Loading chart: %s", chartPath)
+	logger.Log.Debugf("Loading chart: %s", chartPath)
 	chartObj, err := loader.Load(chartPath)
 	if err != nil {
 		return fmt.Errorf("failed to load chart: %w", err)
 	}
-	logger.Log.Infof("✓ Chart loaded: %s-%s", chartObj.Metadata.Name, chartObj.Metadata.Version)
+	logger.Log.Debugf("Chart loaded: %s-%s", chartObj.Metadata.Name, chartObj.Metadata.Version)
 
 	// Step 3: Initialize Kubernetes client
 	kubeClient, err := initKubeClient(DefaultKubeconfigPath)
@@ -69,7 +69,7 @@ func (s *Service) InstallProvisioner(conn scope.SSHConnection) error {
 
 	// Step 4: Create namespace
 	namespace := DefaultNamespace
-	logger.Log.Infof("Creating namespace: %s", namespace)
+	logger.Log.Debugf("Ensuring namespace exists: %s", namespace)
 	if err := createNamespace(kubeClient, namespace); err != nil {
 		logger.Log.Debugf("Namespace creation: %v", err)
 	}
@@ -100,7 +100,7 @@ func (s *Service) InstallProvisioner(conn scope.SSHConnection) error {
 	}
 
 	// Step 6: Create Helm client and install
-	logger.Log.Info("Installing NFS provisioner via Helm SDK...")
+	logger.Log.Info("Installing NFS provisioner Helm release...")
 	helmClient, err := rainbond.NewHelmClient(DefaultKubeconfigPath, namespace)
 	if err != nil {
 		return fmt.Errorf("failed to create helm client: %w", err)
@@ -109,7 +109,7 @@ func (s *Service) InstallProvisioner(conn scope.SSHConnection) error {
 	// Install or upgrade the chart
 	// Increased timeout to 20 minutes to allow for slow image pulls
 	timeout := 20 * time.Minute
-	logger.Log.Infof("Installing with timeout: %v (this may take a while if pulling images)...", timeout)
+	logger.Log.Debugf("Installing with timeout: %v", timeout)
 
 	rel, err := helmClient.InstallOrUpgrade(
 		DefaultReleaseName,
@@ -132,8 +132,7 @@ func (s *Service) InstallProvisioner(conn scope.SSHConnection) error {
 			err, namespace, namespace, namespace, namespace, namespace)
 	}
 
-	logger.Log.Infof("✓ NFS provisioner installed (Release: %s, Status: %s)", rel.Name, rel.Info.Status.String())
-	logger.Log.Infof("✓ StorageClass: %s", storageClassName)
+	logger.Log.Infof("✓ NFS provisioner deployed (release: %s, status: %s, storageClass: %s)", rel.Name, rel.Info.Status.String(), storageClassName)
 
 	return nil
 }
@@ -208,7 +207,7 @@ func createNamespace(kubeClient kubernetes.Interface, namespace string) error {
 	// Check if namespace already exists
 	_, err := kubeClient.CoreV1().Namespaces().Get(context.TODO(), namespace, metav1.GetOptions{})
 	if err == nil {
-		logger.Log.Infof("Namespace %s already exists", namespace)
+		logger.Log.Debugf("Namespace %s already exists", namespace)
 		return nil
 	}
 
@@ -227,7 +226,7 @@ func createNamespace(kubeClient kubernetes.Interface, namespace string) error {
 		return fmt.Errorf("failed to create namespace: %w", err)
 	}
 
-	logger.Log.Infof("✓ Namespace %s created", namespace)
+	logger.Log.Debugf("Namespace %s created", namespace)
 	return nil
 }
 

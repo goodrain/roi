@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"strings"
 
 	"github.com/rainbond/rainbond-offline-installer/pkg/config/v1alpha1"
 	"github.com/rainbond/rainbond-offline-installer/pkg/install"
@@ -27,6 +28,9 @@ var (
 	// Installation options
 	// Single-node mode flag
 	upSingleMode bool
+
+	// Package mode flag
+	upPackageMode string
 )
 
 // NewUpCommand creates the 'roi up' command for cluster installation
@@ -96,6 +100,7 @@ Requirements:
 
 	// Single-node mode
 	cmd.Flags().BoolVar(&upSingleMode, "single", false, "Single-node installation mode (auto-generate configuration)")
+	cmd.Flags().StringVar(&upPackageMode, "mode", "online", "Package mode for roi up (online or offline)")
 
 	return cmd
 }
@@ -157,6 +162,11 @@ func runUp(cmd *cobra.Command, args []string) error {
 	// Determine installation mode from cluster configuration
 	mode = install.DetermineMode(cluster)
 
+	bootstrapNode, err := validateBootstrapExecution(cluster)
+	if err != nil {
+		return err
+	}
+
 	// Determine which phases to execute
 	phases := determinePhases(mode, cluster)
 	if len(phases) == 0 {
@@ -164,7 +174,7 @@ func runUp(cmd *cobra.Command, args []string) error {
 	}
 
 	// Display installation plan
-	displayInstallationPlan(cluster, mode, phases)
+	displayInstallationPlan(cluster, mode, phases, bootstrapNode)
 
 	// Confirm installation
 	if !confirmInstallation() {
@@ -172,13 +182,9 @@ func runUp(cmd *cobra.Command, args []string) error {
 		return nil
 	}
 
-	// Check and download offline packages if needed (online mode)
-	packageMode := install.DetectPackageMode(cluster)
-	if packageMode == install.PackageModeOnline {
-		fmt.Println("\n📦 Online mode detected, checking offline packages...")
-		if err := ensureOfflinePackages(cluster); err != nil {
-			return fmt.Errorf("failed to ensure offline packages: %w", err)
-		}
+	packageMode, err := resolveUpPackageMode()
+	if err != nil {
+		return err
 	}
 
 	// Execute installation
@@ -191,9 +197,10 @@ func runUp(cmd *cobra.Command, args []string) error {
 	fmt.Println()
 
 	opts := &install.InstallOptions{
-		Mode:    mode,
-		DryRun:  false,
-		Verbose: debug,
+		Mode:        mode,
+		PackageMode: string(packageMode),
+		DryRun:      false,
+		Verbose:     debug,
 	}
 
 	executor, err := install.NewExecutor(cluster, opts)
@@ -211,6 +218,20 @@ func runUp(cmd *cobra.Command, args []string) error {
 	showSuccessMessage(cluster, mode)
 
 	return nil
+}
+
+func resolveUpPackageMode() (install.PackageMode, error) {
+	mode := strings.TrimSpace(strings.ToLower(upPackageMode))
+	if mode == "" {
+		return install.PackageModeOnline, nil
+	}
+
+	switch install.PackageMode(mode) {
+	case install.PackageModeOnline, install.PackageModeOffline:
+		return install.PackageMode(mode), nil
+	default:
+		return "", fmt.Errorf("invalid --mode %q (must be online or offline)", upPackageMode)
+	}
 }
 
 // generateAndSaveConfig generates a single-node configuration and saves it to file
@@ -358,10 +379,17 @@ func determinePhases(mode install.InstallMode, cluster *v1alpha1.Cluster) []stri
 }
 
 // displayInstallationPlan shows what will be installed
-func displayInstallationPlan(cluster *v1alpha1.Cluster, mode install.InstallMode, phases []string) {
+func displayInstallationPlan(cluster *v1alpha1.Cluster, mode install.InstallMode, phases []string, bootstrapNode *v1alpha1.HostConfig) {
 	fmt.Println("📋 Installation Plan:")
 	fmt.Printf("  Mode: %s\n", mode)
 	fmt.Printf("  %s\n", install.GetModeDescription(mode))
+	if bootstrapNode != nil {
+		fmt.Printf("  Bootstrap Node: %s", bootstrapNode.Name)
+		if bootstrapNode.Address != "" {
+			fmt.Printf(" (%s)", bootstrapNode.Address)
+		}
+		fmt.Println()
+	}
 	fmt.Println("\n  Phases to Execute:")
 	for i, phase := range phases {
 		fmt.Printf("    %d. %s\n", i+1, phase)
@@ -394,6 +422,76 @@ func displayInstallationPlan(cluster *v1alpha1.Cluster, mode install.InstallMode
 
 	fmt.Printf("    - Rainbond: %s\n", cluster.Rainbond.Version)
 	fmt.Println()
+}
+
+func validateBootstrapExecution(cluster *v1alpha1.Cluster) (*v1alpha1.HostConfig, error) {
+	if cluster == nil {
+		return nil, fmt.Errorf("cluster configuration is nil")
+	}
+
+	firstServer := cluster.GetFirstServer()
+	if firstServer == nil {
+		return nil, fmt.Errorf("no bootstrap node found: cluster must define at least one server node")
+	}
+
+	if !cluster.IsFullServerNode(firstServer.Name) {
+		return nil, fmt.Errorf("bootstrap node %s must be a full-role node in both roleGroups.etcd and roleGroups.master", firstServer.Name)
+	}
+
+	if !isBootstrapNodeLocal(firstServer) {
+		return nil, fmt.Errorf("roi up must be executed on the bootstrap node %s", firstServer.Name)
+	}
+
+	return firstServer, nil
+}
+
+func isBootstrapNodeLocal(host *v1alpha1.HostConfig) bool {
+	if host == nil {
+		return false
+	}
+
+	for _, candidate := range []string{host.Name, host.Address, host.InternalAddress} {
+		if isLocalAddress(candidate) {
+			return true
+		}
+	}
+
+	return false
+}
+
+func isLocalAddress(address string) bool {
+	if address == "" {
+		return false
+	}
+	if address == "127.0.0.1" || address == "localhost" || address == "::1" {
+		return true
+	}
+
+	currentHostname, err := os.Hostname()
+	if err == nil && address == currentHostname {
+		return true
+	}
+
+	targetIP := net.ParseIP(address)
+	if targetIP == nil {
+		return false
+	}
+
+	addrs, err := net.InterfaceAddrs()
+	if err != nil {
+		return false
+	}
+	for _, addr := range addrs {
+		ipNet, ok := addr.(*net.IPNet)
+		if !ok || ipNet.IP == nil {
+			continue
+		}
+		if ipNet.IP.Equal(targetIP) {
+			return true
+		}
+	}
+
+	return false
 }
 
 // executePhases executes the selected installation phases
@@ -490,7 +588,6 @@ func printRainbondBanner() {
  ╚═╝  ╚═╝╚═╝  ╚═╝╚═╝╚═╝  ╚═══╝╚═════╝  ╚═════╝ ╚═╝  ╚═══╝╚═════╝
 
              Rainbond Offline Installer (ROI)
-             Version: v1.0.0 | Built with Go 1.24
            ========================================
 `
 	fmt.Println(banner)

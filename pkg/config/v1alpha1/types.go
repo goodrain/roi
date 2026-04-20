@@ -21,6 +21,7 @@ type HostConfig struct {
 	User            string `yaml:"user"`                      // SSH user
 	Password        string `yaml:"password"`                  // SSH password (required)
 	Arch            string `yaml:"arch,omitempty"`            // amd64, arm64 (default: amd64)
+	Bootstrap       bool   `yaml:"bootstrap,omitempty"`       // Marks the bootstrap node for ROI execution
 }
 
 // RoleGroups defines node role groups

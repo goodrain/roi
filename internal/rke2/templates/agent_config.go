@@ -18,6 +18,13 @@ server: "{{ .Server }}"
 token: "{{ .Token }}"
 {{- end }}
 
+{{- if .Snapshotter }}
+snapshotter: "{{ .Snapshotter }}"
+{{- end }}
+{{- if .EmbeddedRegistry }}
+embedded-registry: true
+{{- end }}
+
 {{- if .NodeName }}
 
 # Node configuration

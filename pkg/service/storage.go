@@ -24,7 +24,7 @@ func (s *StorageServiceImpl) PreCheck() error {
 
 	// Check NFS server requirements if this node is NFS server
 	if s.machineScope.HasRole("nfs-server") && cluster.Storage.NFS.Enabled {
-		nfsService := nfs.NewService(cluster, s.machineScope.ClusterScope.SSHManager)
+		nfsService := nfs.NewService(cluster, s.machineScope.ClusterScope.SSHManager, s.machineScope.ClusterScope.Options.PackageMode)
 		if err := nfsService.PreCheckServer(conn); err != nil {
 			return fmt.Errorf("NFS server pre-check failed: %w", err)
 		}
@@ -40,7 +40,7 @@ func (s *StorageServiceImpl) Install() error {
 
 	// Setup NFS server if this is the NFS server node
 	if s.machineScope.HasRole("nfs-server") {
-		nfsService := nfs.NewService(cluster, s.machineScope.ClusterScope.SSHManager)
+		nfsService := nfs.NewService(cluster, s.machineScope.ClusterScope.SSHManager, s.machineScope.ClusterScope.Options.PackageMode)
 		if err := nfsService.InstallServer(s.machineScope.Connection); err != nil {
 			return err
 		}
@@ -56,7 +56,7 @@ func (s *StorageServiceImpl) PostCheck() error {
 
 	// Verify NFS server if this node is NFS server
 	if s.machineScope.HasRole("nfs-server") && cluster.Storage.NFS.Enabled {
-		nfsService := nfs.NewService(cluster, s.machineScope.ClusterScope.SSHManager)
+		nfsService := nfs.NewService(cluster, s.machineScope.ClusterScope.SSHManager, s.machineScope.ClusterScope.Options.PackageMode)
 		if err := nfsService.PostCheckServer(conn); err != nil {
 			return fmt.Errorf("NFS server post-check failed: %w", err)
 		}
@@ -70,7 +70,7 @@ func (s *StorageServiceImpl) SetupNFSServer() error {
 	// Note: Package installation is disabled in nfs.InstallServer()
 	// Users need to manually install nfs-utils/nfs-kernel-server, rpcbind
 	// But the service configuration (starting services, creating directories, configuring exports) will proceed
-	nfsService := nfs.NewService(s.machineScope.ClusterScope.Cluster, s.machineScope.ClusterScope.SSHManager)
+	nfsService := nfs.NewService(s.machineScope.ClusterScope.Cluster, s.machineScope.ClusterScope.SSHManager, s.machineScope.ClusterScope.Options.PackageMode)
 	return nfsService.InstallServer(s.machineScope.Connection)
 }
 
@@ -105,6 +105,6 @@ grep -q "%s:%s" /etc/fstab || echo "%s" >> /etc/fstab
 
 // InstallNFSProvisioner installs NFS provisioner in Kubernetes
 func (s *StorageServiceImpl) InstallNFSProvisioner() error {
-	nfsService := nfs.NewService(s.machineScope.ClusterScope.Cluster, s.machineScope.ClusterScope.SSHManager)
+	nfsService := nfs.NewService(s.machineScope.ClusterScope.Cluster, s.machineScope.ClusterScope.SSHManager, s.machineScope.ClusterScope.Options.PackageMode)
 	return nfsService.InstallProvisioner(s.machineScope.Connection)
 }

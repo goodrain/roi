@@ -117,6 +117,71 @@ func WaitForNodes(conn Connection, expectedCount int, timeout int) error {
 	})
 }
 
+// WaitForAdditionalServerReady waits for an additional server node to start, register, and become ready.
+func WaitForAdditionalServerReady(nodeConn, clusterConn Connection, nodeName, address string, timeout int) error {
+	return waitForAdditionalServerReadyWithReporter(
+		nodeConn,
+		clusterConn,
+		nodeName,
+		address,
+		time.Duration(timeout)*time.Second,
+		5*time.Second,
+		func(msg string) {
+			fmt.Println("  " + msg)
+		},
+	)
+}
+
+func waitForAdditionalServerReadyWithReporter(nodeConn, clusterConn Connection, nodeName, address string, timeout, interval time.Duration, report func(string)) error {
+	if report == nil {
+		report = func(string) {}
+	}
+
+	reporter := logger.NewEventReporter("[WaitAdditionalServerJoin] Wait additional server join", report)
+	deadline := time.Now().Add(timeout)
+
+	for time.Now().Before(deadline) {
+		serviceActive := IsServerRunning(nodeConn)
+		port9345Listening := commandEquals(nodeConn, "ss -lnt | grep -q ':9345 ' && echo yes || echo no", "yes")
+		nodeRegistered, nodeReady, _ := getNodeRegistrationStatus(clusterConn, nodeName)
+
+		switch {
+		case !serviceActive || !port9345Listening:
+			reporter.Update("server-startup", []string{
+				fmt.Sprintf(
+					"message: [%s] waiting for rke2-server startup: service %s, supervisor port :9345 %s",
+					nodeName,
+					waitLabel(serviceActive, "active", "inactive"),
+					waitLabel(port9345Listening, "up", "down"),
+				),
+			})
+		case !nodeRegistered:
+			reporter.Update("node-registration", []string{
+				fmt.Sprintf(
+					"message: [%s] waiting for node registration: service active, supervisor port :9345 up, node registration pending",
+					nodeName,
+				),
+			})
+		case !nodeReady:
+			reporter.Update("node-ready", []string{
+				fmt.Sprintf("message: [%s] waiting for node readiness: node registered yes, node ready no", nodeName),
+			})
+		default:
+			reporter.Success(fmt.Sprintf("success: [%s] server joined cluster", nodeName))
+			return nil
+		}
+
+		time.Sleep(interval)
+	}
+
+	reporter.Failure(fmt.Sprintf("failed: [%s] Wait additional server join timed out", nodeName))
+	for _, cmd := range diagnostics.BuildDetailCommands(diagnostics.Context{Host: nodeName, Address: address}, RKE2ServerService) {
+		reporter.Emit(fmt.Sprintf("command: [%s] %s", nodeName, cmd))
+	}
+
+	return fmt.Errorf("timeout waiting for server %s to join cluster", nodeName)
+}
+
 func waitForNodesWithReporter(conn Connection, expectedCount int, ctx diagnostics.Context, timeout, interval time.Duration, report func(string)) error {
 	if report == nil {
 		report = func(string) {}
@@ -147,6 +212,39 @@ func waitForNodesWithReporter(conn Connection, expectedCount int, ctx diagnostic
 	diag.DetailCommands = diagnostics.BuildDetailCommands(ctx, RKE2ServerService)
 	report(diagnostics.RenderFailureSummary(ctx, diag))
 	return diagnostics.Wrap(fmt.Errorf("timeout waiting for nodes to be ready"), diagnostics.StageWaitClusterReady, ctx, diag)
+}
+
+func commandEquals(conn Connection, cmd, want string) bool {
+	stdout, _, err := conn.RunCommand(cmd)
+	return err == nil && strings.TrimSpace(stdout) == want
+}
+
+func getNodeRegistrationStatus(conn Connection, nodeName string) (registered, ready bool, err error) {
+	kubectlCmd := fmt.Sprintf("%s/kubectl --kubeconfig %s get nodes --no-headers", RKE2BinDir, RKE2KubeconfigFile)
+	stdout, _, err := conn.RunCommand(kubectlCmd)
+	if err != nil {
+		return false, false, err
+	}
+
+	for _, line := range strings.Split(strings.TrimSpace(stdout), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) < 2 || fields[0] != nodeName {
+			continue
+		}
+		registered = true
+		status := fields[1]
+		ready = strings.Contains(status, "Ready") && !strings.Contains(status, "NotReady")
+		return registered, ready, nil
+	}
+
+	return false, false, nil
+}
+
+func waitLabel(value bool, yes, no string) string {
+	if value {
+		return yes
+	}
+	return no
 }
 
 // PrintStatus prints cluster status in a readable format

@@ -66,17 +66,21 @@ func NewDefaultServerConfig(token string) *ServerConfig {
 	}
 
 	return &ServerConfig{
-		Token: token,
+		Token:            token,
+		Snapshotter:      "stargz",
+		EmbeddedRegistry: true,
 	}
 }
 
 // NewDefaultAgentConfig creates a default agent configuration
 func NewDefaultAgentConfig(server, token string) *AgentConfig {
 	return &AgentConfig{
-		Server:     server,
-		Token:      token,
-		NodeLabels: []string{},
-		NodeTaints: []string{},
+		Server:           server,
+		Token:            token,
+		Snapshotter:      "stargz",
+		EmbeddedRegistry: true,
+		NodeLabels:       []string{},
+		NodeTaints:       []string{},
 	}
 }
 
@@ -85,8 +89,10 @@ func NewDefaultRegistryConfig() *RegistryConfig {
 	return &RegistryConfig{
 		Mirrors: map[string]Mirror{
 			"goodrain.me": {
-				Endpoint: []string{"https://goodrain.me"},
+				Endpoint: []string{"http://goodrain.me"},
 			},
+			"docker.io":                         {},
+			"registry.cn-hangzhou.aliyuncs.com": {},
 		},
 		Configs: map[string]Config{
 			"goodrain.me": {

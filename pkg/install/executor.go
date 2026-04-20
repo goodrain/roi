@@ -32,8 +32,11 @@ func NewExecutor(cluster *v1alpha1.Cluster, opts *InstallOptions) (*Executor, er
 		return nil, fmt.Errorf("mode validation failed: %w", err)
 	}
 
-	// Detect package mode (online/offline)
+	// Resolve package mode (online/offline)
 	packageMode := DetectPackageMode(cluster)
+	if opts != nil && opts.PackageMode != "" {
+		packageMode = PackageMode(opts.PackageMode)
+	}
 
 	// Validate package mode
 	if err := ValidatePackageMode(packageMode, cluster); err != nil {
@@ -165,27 +168,25 @@ func (e *Executor) logPrepareReport(report *preflight.Report) {
 
 // phaseRKE2 installs RKE2 Kubernetes
 func (e *Executor) phaseRKE2() error {
-	logger.Log.Info("Installing RKE2 Kubernetes...")
-
 	// RKE2 installation is cluster-wide, not per-machine
 	// So we use a different approach - call RKE2 installer directly with cluster config
 
-	// Get first master to create kubernetes service
-	firstMaster := e.clusterScope.Cluster.GetFirstMaster()
-	if firstMaster == nil {
-		return fmt.Errorf("no master node found for RKE2 installation")
+	// Use the first server node for cluster-wide RKE2 installation.
+	firstServer := e.clusterScope.Cluster.GetFirstServer()
+	if firstServer == nil {
+		return fmt.Errorf("no server node found for RKE2 installation")
 	}
 
-	// Create machine scope for first master
-	machineScope, err := scope.NewMachineScope(e.clusterScope, firstMaster)
+	// Create machine scope for the first server.
+	machineScope, err := scope.NewMachineScope(e.clusterScope, firstServer)
 	if err != nil {
 		return fmt.Errorf("failed to create machine scope: %w", err)
 	}
 
-	// Connect to first master
-	conn, err := e.clusterScope.SSHManager.Connect(firstMaster)
+	// Connect to the first server
+	conn, err := e.clusterScope.SSHManager.Connect(firstServer)
 	if err != nil {
-		return fmt.Errorf("failed to connect to first master: %w", err)
+		return fmt.Errorf("failed to connect to first server: %w", err)
 	}
 	machineScope.Connection = conn
 
@@ -193,29 +194,27 @@ func (e *Executor) phaseRKE2() error {
 	k8sService := service.NewKubernetesService(machineScope)
 
 	// Install RKE2 (this handles all nodes)
-	logger.Log.Step("Installing RKE2 cluster...")
+	logger.Log.Info("message: [rke2] installing Kubernetes cluster")
 	if err := k8sService.InstallRKE2(); err != nil {
 		return fmt.Errorf("failed to install RKE2: %w", err)
 	}
 
-	logger.Log.Success("RKE2 cluster installed successfully")
+	logger.Log.Info("success: [rke2] Kubernetes cluster installed successfully")
 
 	return nil
 }
 
 // phaseNFS sets up NFS storage
 func (e *Executor) phaseNFS() error {
-	logger.Log.Info("Setting up NFS storage...")
-
 	cluster := e.clusterScope.Cluster
 	if !cluster.Storage.NFS.Enabled {
-		logger.Log.Step("NFS is disabled, skipping")
+		logger.Log.Info("message: [nfs] NFS is disabled, skipping")
 		return nil
 	}
 
 	if cluster.Storage.NFS.IsExternalNFS() {
 		// External NFS mode: skip server installation, use external NAS directly
-		logger.Log.Infof("Using external NFS server: %s:%s", cluster.Storage.NFS.Server, cluster.Storage.NFS.SharePath)
+		logger.Log.Infof("message: [nfs] using external NFS server %s:%s", cluster.Storage.NFS.Server, cluster.Storage.NFS.SharePath)
 	} else {
 		// Internal NFS mode: install NFS server on designated node
 		// Get NFS server host
@@ -224,7 +223,7 @@ func (e *Executor) phaseNFS() error {
 			return fmt.Errorf("NFS is enabled but no NFS server configured")
 		}
 
-		logger.Log.Step("Setting up NFS server on %s...", nfsHost.Name)
+		logger.Log.Infof("message: [nfs] setting up NFS server on %s", nfsHost.Name)
 
 		// Create machine scope for NFS server
 		machineScope, err := scope.NewMachineScope(e.clusterScope, nfsHost)
@@ -247,15 +246,15 @@ func (e *Executor) phaseNFS() error {
 			return fmt.Errorf("failed to setup NFS server: %w", err)
 		}
 
-		logger.Log.Success("NFS server configured")
+		logger.Log.Infof("success: [nfs] NFS server configured on %s", nfsHost.Name)
 	}
 
 	// Install NFS client on all nodes first
-	logger.Log.Info("Installing NFS client on all nodes...")
-	nfsService := nfs.NewService(cluster, e.clusterScope.SSHManager)
+	logger.Log.Info("message: [nfs] ensuring NFS client on all nodes")
+	nfsService := nfs.NewService(cluster, e.clusterScope.SSHManager, e.clusterScope.Options.PackageMode)
+	clientReady := 0
 
 	for _, host := range cluster.GetAllHosts() {
-		logger.Log.Step("Installing NFS client on %s...", host.Name)
 		conn, err := e.clusterScope.SSHManager.Connect(host)
 		if err != nil {
 			logger.Log.Warnf("Failed to connect to %s: %v (skipping NFS client installation)", host.Name, err)
@@ -265,9 +264,11 @@ func (e *Executor) phaseNFS() error {
 		if err := nfsService.InstallClient(conn); err != nil {
 			logger.Log.Warnf("Failed to install NFS client on %s: %v (continuing anyway)", host.Name, err)
 			// Not fatal - some nodes might already have it installed
+			continue
 		}
+		clientReady++
 	}
-	logger.Log.Success("NFS client installation completed")
+	logger.Log.Infof("success: [nfs] NFS client ready on %d node(s)", clientReady)
 
 	// Install NFS provisioner in Kubernetes
 	// Connect to first master to install NFS provisioner
@@ -276,7 +277,7 @@ func (e *Executor) phaseNFS() error {
 		return fmt.Errorf("no master node found for NFS provisioner installation")
 	}
 
-	logger.Log.Step("Installing NFS provisioner on %s...", firstMaster.Name)
+	logger.Log.Infof("message: [nfs] installing NFS provisioner from %s", firstMaster.Name)
 
 	masterScope, err := scope.NewMachineScope(e.clusterScope, firstMaster)
 	if err != nil {
@@ -294,18 +295,16 @@ func (e *Executor) phaseNFS() error {
 		return fmt.Errorf("failed to install NFS provisioner: %w", err)
 	}
 
-	logger.Log.Success("NFS provisioner installed successfully")
+	logger.Log.Info("success: [nfs] NFS provisioner installed successfully")
 
 	return nil
 }
 
 // phaseMySQL installs MySQL cluster
 func (e *Executor) phaseMySQL() error {
-	logger.Log.Info("Installing MySQL cluster...")
-
 	cluster := e.clusterScope.Cluster
 	if !cluster.Database.MySQL.Enabled {
-		logger.Log.Step("External MySQL is disabled, using Rainbond built-in")
+		logger.Log.Info("message: [mysql] external MySQL is disabled, using Rainbond built-in")
 		return nil
 	}
 
@@ -318,15 +317,13 @@ func (e *Executor) phaseMySQL() error {
 		return fmt.Errorf("failed to install MySQL: %w", err)
 	}
 
-	logger.Log.Success("MySQL cluster installed successfully")
+	logger.Log.Info("success: [mysql] MySQL cluster installed successfully")
 
 	return nil
 }
 
 // phaseRainbond installs Rainbond platform
 func (e *Executor) phaseRainbond() error {
-	logger.Log.Info("Installing Rainbond platform...")
-
 	// Rainbond installation is cluster-wide operation
 	// Create component service with cluster scope
 	componentService := service.NewComponentService(e.clusterScope)
@@ -336,7 +333,7 @@ func (e *Executor) phaseRainbond() error {
 		return fmt.Errorf("failed to install Rainbond: %w", err)
 	}
 
-	logger.Log.Success("Rainbond platform installed successfully")
+	logger.Log.Info("success: [rainbond] Rainbond platform installed successfully")
 
 	return nil
 }
@@ -416,7 +413,7 @@ func (e *Executor) phaseStorageNFSProvisioner() error {
 
 	// Install NFS client on all nodes first
 	logger.Log.Info("Installing NFS client on all nodes...")
-	nfsService := nfs.NewService(cluster, e.clusterScope.SSHManager)
+	nfsService := nfs.NewService(cluster, e.clusterScope.SSHManager, e.clusterScope.Options.PackageMode)
 
 	for _, host := range cluster.GetAllHosts() {
 		logger.Log.Step("Installing NFS client on %s...", host.Name)

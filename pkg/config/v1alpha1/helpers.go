@@ -85,25 +85,7 @@ func (c *Cluster) GetAllHosts() []*HostConfig {
 
 // GetControlPlaneHosts returns all control plane nodes (etcd + master)
 func (c *Cluster) GetControlPlaneHosts() []*HostConfig {
-	hostMap := make(map[string]*HostConfig)
-
-	// Add all etcd nodes
-	for _, host := range c.GetEtcdHosts() {
-		hostMap[host.Name] = host
-	}
-
-	// Add all master nodes
-	for _, host := range c.GetMasterHosts() {
-		hostMap[host.Name] = host
-	}
-
-	// Convert map to slice
-	hosts := make([]*HostConfig, 0, len(hostMap))
-	for _, host := range hostMap {
-		hosts = append(hosts, host)
-	}
-
-	return hosts
+	return mergeUniqueHosts(c.GetEtcdHosts(), c.GetMasterHosts())
 }
 
 // GetFirstMaster returns the first master node
@@ -143,29 +125,15 @@ func (c *Cluster) IsFullServerNode(hostName string) bool {
 
 // GetAllServerHosts returns all server nodes (union of etcd and master groups)
 func (c *Cluster) GetAllServerHosts() []*HostConfig {
-	hostMap := make(map[string]*HostConfig)
-
-	// Add all etcd nodes
-	for _, host := range c.GetEtcdHosts() {
-		hostMap[host.Name] = host
-	}
-
-	// Add all master nodes
-	for _, host := range c.GetMasterHosts() {
-		hostMap[host.Name] = host
-	}
-
-	// Convert map to slice
-	hosts := make([]*HostConfig, 0, len(hostMap))
-	for _, host := range hostMap {
-		hosts = append(hosts, host)
-	}
-
-	return hosts
+	return mergeUniqueHosts(c.GetEtcdHosts(), c.GetMasterHosts())
 }
 
 // GetFirstServer returns the first server node (prioritize full-server nodes)
 func (c *Cluster) GetFirstServer() *HostConfig {
+	if bootstrap := c.GetBootstrapHost(); bootstrap != nil {
+		return bootstrap
+	}
+
 	allServers := c.GetAllServerHosts()
 
 	// First, try to find a full-server node (has both etcd and control-plane)
@@ -188,6 +156,16 @@ func (c *Cluster) GetFirstServer() *HostConfig {
 		return etcdHosts[0]
 	}
 
+	return nil
+}
+
+// GetBootstrapHost returns the explicitly configured bootstrap node when present.
+func (c *Cluster) GetBootstrapHost() *HostConfig {
+	for i := range c.Hosts {
+		if c.Hosts[i].Bootstrap {
+			return &c.Hosts[i]
+		}
+	}
 	return nil
 }
 
@@ -221,6 +199,26 @@ func (c *Cluster) findHostsByNames(names []string) []*HostConfig {
 			hosts = append(hosts, host)
 		}
 	}
+	return hosts
+}
+
+func mergeUniqueHosts(groups ...[]*HostConfig) []*HostConfig {
+	seen := make(map[string]struct{})
+	hosts := make([]*HostConfig, 0)
+
+	for _, group := range groups {
+		for _, host := range group {
+			if host == nil {
+				continue
+			}
+			if _, ok := seen[host.Name]; ok {
+				continue
+			}
+			seen[host.Name] = struct{}{}
+			hosts = append(hosts, host)
+		}
+	}
+
 	return hosts
 }
 

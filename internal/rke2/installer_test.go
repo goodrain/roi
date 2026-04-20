@@ -20,9 +20,12 @@ type scriptedResponse struct {
 type scriptedConnection struct {
 	host      string
 	responses map[string][]scriptedResponse
+	commands  []string
+	uploads   []string
 }
 
 func (s *scriptedConnection) RunCommand(cmd string) (string, string, error) {
+	s.commands = append(s.commands, cmd)
 	for match, responses := range s.responses {
 		if strings.Contains(cmd, match) {
 			if len(responses) == 0 {
@@ -37,6 +40,7 @@ func (s *scriptedConnection) RunCommand(cmd string) (string, string, error) {
 }
 
 func (s *scriptedConnection) Upload(localPath, remotePath string) error {
+	s.uploads = append(s.uploads, localPath+" -> "+remotePath)
 	return nil
 }
 
@@ -150,4 +154,150 @@ func TestWaitServerReadyWithReporterShowsProgress(t *testing.T) {
 	if strings.Contains(joined, "Stage:") || strings.Contains(joined, "Host:") || strings.Contains(joined, "Elapsed:") || strings.Contains(joined, "done") {
 		t.Fatalf("got output=%q, want Kubekey-style event output", joined)
 	}
+}
+
+func TestInstallRKE2UsingScriptUsesOnlineCommandInOnlineMode(t *testing.T) {
+	t.Parallel()
+	logger.InitForTest()
+
+	conn := &scriptedConnection{
+		host:      "master1",
+		responses: map[string][]scriptedResponse{},
+	}
+
+	installer := NewInstallerWithMirror("v1.30.4+rke2r1", "token", RKE2BinaryURLCN)
+	installer.SetPackageMode("online")
+
+	if err := installer.installRKE2UsingScript(conn, "server", true); err != nil {
+		t.Fatalf("installRKE2UsingScript() error = %v, want nil", err)
+	}
+
+	if !containsCommandSubstring(conn.commands, "INSTALL_RKE2_ARTIFACT_URL='https://pkg.rainbond.com/rke2/releases/download' sh /tmp/rke2-install.sh") {
+		t.Fatalf("commands=%v, want online install command with INSTALL_RKE2_ARTIFACT_URL", conn.commands)
+	}
+	if containsCommandSubstring(conn.commands, "INSTALL_RKE2_ARTIFACT_PATH=") {
+		t.Fatalf("commands=%v, did not want offline artifact path in online mode", conn.commands)
+	}
+}
+
+func TestInstallRKE2UsingScriptUsesOfflineArtifactsInOfflineMode(t *testing.T) {
+	t.Parallel()
+	logger.InitForTest()
+
+	conn := &scriptedConnection{
+		host: "master1",
+		responses: map[string][]scriptedResponse{
+			"uname -m": {
+				{stdout: "amd64\n"},
+			},
+		},
+	}
+
+	installer := NewInstaller("v1.30.4+rke2r1", "token")
+	installer.SetPackageMode("offline")
+
+	if err := installer.installRKE2UsingScript(conn, "server", true); err != nil {
+		t.Fatalf("installRKE2UsingScript() error = %v, want nil", err)
+	}
+
+	if !containsCommandSubstring(conn.commands, "INSTALL_RKE2_ARTIFACT_PATH=/tmp/rke2-artifacts") {
+		t.Fatalf("commands=%v, want offline artifact path command", conn.commands)
+	}
+}
+
+func TestInstallRKE2UsingScriptUploadsImagesOnlyForFirstServerInOfflineMode(t *testing.T) {
+	t.Parallel()
+	logger.InitForTest()
+
+	conn := &scriptedConnection{
+		host: "master1",
+		responses: map[string][]scriptedResponse{
+			"uname -m": {
+				{stdout: "amd64\n"},
+			},
+		},
+	}
+
+	installer := NewInstaller("v1.30.4+rke2r1", "token")
+	installer.SetPackageMode("offline")
+
+	if err := installer.installRKE2UsingScript(conn, "server", true); err != nil {
+		t.Fatalf("installRKE2UsingScript() error = %v, want nil", err)
+	}
+
+	for _, want := range []string{
+		"/tmp/rke2-artifacts/rke2-images.linux-amd64.tar.zst -> /tmp/rke2-artifacts/rke2-images.linux-amd64.tar.zst",
+		"/tmp/rke2-artifacts/rainbond-images-amd64.tar.zst -> /tmp/rke2-artifacts/rainbond-images-amd64.tar.zst",
+	} {
+		if !containsUpload(conn.uploads, want) {
+			t.Fatalf("uploads=%v, want %q", conn.uploads, want)
+		}
+	}
+}
+
+func TestInstallRKE2UsingScriptSkipsImageUploadsForAdditionalNodeInOfflineMode(t *testing.T) {
+	t.Parallel()
+	logger.InitForTest()
+
+	conn := &scriptedConnection{
+		host: "worker1",
+		responses: map[string][]scriptedResponse{
+			"uname -m": {
+				{stdout: "amd64\n"},
+			},
+		},
+	}
+
+	installer := NewInstaller("v1.30.4+rke2r1", "token")
+	installer.SetPackageMode("offline")
+
+	if err := installer.installRKE2UsingScript(conn, "agent", false); err != nil {
+		t.Fatalf("installRKE2UsingScript() error = %v, want nil", err)
+	}
+
+	for _, unwanted := range []string{
+		"rke2-images.linux-amd64.tar.zst",
+		"rainbond-images-amd64.tar.zst",
+	} {
+		if containsUploadSubstring(conn.uploads, unwanted) {
+			t.Fatalf("uploads=%v, did not want image upload containing %q", conn.uploads, unwanted)
+		}
+	}
+
+	for _, want := range []string{
+		"/tmp/rke2-artifacts/rke2.linux-amd64.tar.gz -> /tmp/rke2-artifacts/rke2.linux-amd64.tar.gz",
+		"/tmp/rke2-artifacts/sha256sum-amd64.txt -> /tmp/rke2-artifacts/sha256sum-amd64.txt",
+		"/tmp/rke2-artifacts/install.sh -> /tmp/rke2-artifacts/install.sh",
+	} {
+		if !containsUpload(conn.uploads, want) {
+			t.Fatalf("uploads=%v, want %q", conn.uploads, want)
+		}
+	}
+}
+
+func containsCommandSubstring(commands []string, want string) bool {
+	for _, cmd := range commands {
+		if strings.Contains(cmd, want) {
+			return true
+		}
+	}
+	return false
+}
+
+func containsUpload(uploads []string, want string) bool {
+	for _, upload := range uploads {
+		if upload == want {
+			return true
+		}
+	}
+	return false
+}
+
+func containsUploadSubstring(uploads []string, want string) bool {
+	for _, upload := range uploads {
+		if strings.Contains(upload, want) {
+			return true
+		}
+	}
+	return false
 }

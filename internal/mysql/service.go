@@ -3,7 +3,6 @@ package mysql
 import (
 	"context"
 	"fmt"
-	"path/filepath"
 	"time"
 
 	"github.com/rainbond/rainbond-offline-installer/pkg/config/v1alpha1"
@@ -17,17 +16,18 @@ import (
 
 // Service MySQL服务
 type Service struct {
-	cluster    *v1alpha1.Cluster
-	config     *MySQLConfig
-	helmClient *HelmClient
-	kubeClient kubernetes.Interface
-	kubeconfig string
-	chartPath  string
-	useRbdDB   bool // 是否使用Rainbond内置数据库
+	cluster     *v1alpha1.Cluster
+	config      *MySQLConfig
+	helmClient  *HelmClient
+	kubeClient  kubernetes.Interface
+	kubeconfig  string
+	chartPath   string
+	useRbdDB    bool // 是否使用Rainbond内置数据库
+	packageMode string
 }
 
 // NewService 创建MySQL服务
-func NewService(cluster *v1alpha1.Cluster) (*Service, error) {
+func NewService(cluster *v1alpha1.Cluster, packageMode string) (*Service, error) {
 	// 转换集群配置为MySQL配置
 	mysqlConfig := ConvertClusterToMySQLConfig(cluster)
 
@@ -47,9 +47,6 @@ func NewService(cluster *v1alpha1.Cluster) (*Service, error) {
 	// 使用外部MySQL集群
 	logger.Log.Info("Using external MySQL cluster with replication")
 
-	// 确定Chart路径 - 直接在offline-packages目录下
-	chartPath := filepath.Join("offline-packages", fmt.Sprintf("%s-%s.tgz", ChartName, DefaultChartVersion))
-
 	// 创建Helm客户端
 	helmClient, err := NewHelmClient("", DefaultNamespace)
 	if err != nil {
@@ -62,13 +59,13 @@ func NewService(cluster *v1alpha1.Cluster) (*Service, error) {
 	}
 
 	return &Service{
-		cluster:    cluster,
-		config:     mysqlConfig,
-		helmClient: helmClient,
-		kubeClient: kubeClient,
-		kubeconfig: kubeconfig,
-		chartPath:  chartPath,
-		useRbdDB:   false,
+		cluster:     cluster,
+		config:      mysqlConfig,
+		helmClient:  helmClient,
+		kubeClient:  kubeClient,
+		kubeconfig:  kubeconfig,
+		useRbdDB:    false,
+		packageMode: packageMode,
 	}, nil
 }
 
@@ -87,6 +84,14 @@ func (s *Service) Install() error {
 	if s.helmClient.ReleaseExists(DefaultReleaseName) {
 		logger.Log.Info("  - MySQL release already exists, skipping installation")
 		return s.Verify()
+	}
+
+	if s.chartPath == "" {
+		chartPath, err := ResolveChartPath(s.packageMode)
+		if err != nil {
+			return fmt.Errorf("failed to resolve mysql chart: %w", err)
+		}
+		s.chartPath = chartPath
 	}
 
 	// 执行Helm安装
@@ -115,6 +120,14 @@ func (s *Service) Upgrade() error {
 	if s.useRbdDB {
 		logger.Log.Info("  - Using rbd-db, no upgrade needed")
 		return nil
+	}
+
+	if s.chartPath == "" {
+		chartPath, err := ResolveChartPath(s.packageMode)
+		if err != nil {
+			return fmt.Errorf("failed to resolve mysql chart: %w", err)
+		}
+		s.chartPath = chartPath
 	}
 
 	// 执行Helm升级
