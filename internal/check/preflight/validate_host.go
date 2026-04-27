@@ -11,7 +11,7 @@ import (
 )
 
 const (
-	rke2InstalledCommand = "which rke2 2>/dev/null && echo installed || echo missing"
+	rke2InstalledCommand = "command -v rke2 >/dev/null 2>&1 && echo installed || echo missing"
 	rke2VersionCommand   = "rke2 --version 2>/dev/null | head -1"
 	kubeletStatusCommand = "systemctl is-active kubelet 2>/dev/null || echo inactive"
 )

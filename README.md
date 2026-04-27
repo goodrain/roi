@@ -331,7 +331,7 @@ ROI 在安装前会自动执行 `prepare` 阶段，包含：
 
 **环境校验**: 拓扑、节点可达性、系统前提、安装路径空间等
 
-**自动修复**: swap、sysctl / kernel modules、limits 等 ROI 可安全托管的系统项
+**自动修复**: swap、sysctl / kernel modules、limits、NetworkManager RKE2 canal 配置和 nm-cloud-setup 禁用等 ROI 可安全托管的系统项
 
 **修复后验证**: 确认自动修复真正生效，再进入后续安装流程
 
@@ -347,7 +347,7 @@ ssh root@<server-ip> 'bash -s' < script/prepare-smoke.sh
 bash script/prepare-smoke.sh
 ```
 
-这个脚本会检查 `prepare` 最关键的落地项：swap、firewalld/ufw、SELinux、sysctl、内核模块、limits 文件和运行时值。
+这个脚本会检查 `prepare` 最关键的落地项：swap、firewalld/ufw、SELinux、sysctl、内核模块、limits、NetworkManager 配置文件和运行时值。
 
 ### MySQL 主从集群
 

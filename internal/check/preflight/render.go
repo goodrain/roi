@@ -83,6 +83,10 @@ func autoRemediatedMessage(finding Finding) string {
 		return "kernel module autoload configuration was missing and has been configured"
 	case "host.limits.missing":
 		return "system limits configuration was missing and has been configured"
+	case "host.networkmanager.rke2_canal.missing":
+		return "NetworkManager RKE2 canal configuration was missing and has been configured"
+	case "host.networkmanager.nm_cloud_setup.enabled":
+		return "NetworkManager nm-cloud-setup units were enabled or active and have been disabled"
 	default:
 		if finding.Code != "" {
 			return fmt.Sprintf("resolved finding %s", finding.Code)

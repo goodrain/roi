@@ -90,6 +90,11 @@ func (c *fakeSSHConnection) RunScript(script string) (stdout, stderr string, err
 			if c.results != nil && !c.disableLimitsMutate {
 				c.results[limitsConfiguredCommand] = fakeCommandResult{stdout: "exists\n"}
 			}
+		case strings.Contains(script, "/etc/NetworkManager/conf.d/rke2-canal.conf"):
+			if c.results != nil {
+				c.results[networkManagerCanalConfiguredCommandForTest] = fakeCommandResult{stdout: "configured\n"}
+				c.results[nmCloudSetupUnitsCommandForTest] = fakeCommandResult{stdout: ""}
+			}
 		case strings.Contains(script, "/etc/sysctl.conf"):
 			if c.results != nil && !c.disableSysctlMutate {
 				c.results[sysctlConfiguredCommand] = fakeCommandResult{stdout: "configured\n"}
@@ -150,6 +155,7 @@ func healthyPrepareCommands() map[string]fakeCommandResult {
 		sysctlConfiguredCommand:                                               {stdout: "configured\n"},
 		modulesConfiguredCommand:                                              {stdout: "exists\n"},
 		limitsConfiguredCommand:                                               {stdout: "exists\n"},
+		networkManagerPresentCommandForTest:                                   {stdout: "missing\n"},
 		rke2InstalledCommand:                                                  {stdout: "missing\n"},
 		rke2VersionCommand:                                                    {stdout: ""},
 		kubeletStatusCommand:                                                  {stdout: "inactive\n"},
@@ -194,4 +200,22 @@ func withCommandOverrides(base map[string]fakeCommandResult, overrides map[strin
 
 func internalAddressBoundCommand(address string) string {
 	return fmt.Sprintf("ip -o addr show | grep -F -w '%s' >/dev/null && echo present || echo missing", address)
+}
+
+func hasFindingCode(findings []Finding, code string) bool {
+	for _, finding := range findings {
+		if finding.Code == code {
+			return true
+		}
+	}
+	return false
+}
+
+func hasFindingMessage(findings []Finding, substring string) bool {
+	for _, finding := range findings {
+		if strings.Contains(finding.Message, substring) {
+			return true
+		}
+	}
+	return false
 }

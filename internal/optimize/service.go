@@ -20,6 +20,25 @@ cat > /etc/security/limits.d/rainbond.conf << 'EOF'
 EOF
 `
 
+const optimizeNetworkManagerRKE2CanalScript = `
+if systemctl cat NetworkManager.service >/dev/null 2>&1 || [ -d /etc/NetworkManager ]; then
+  mkdir -p /etc/NetworkManager/conf.d
+  cat > /etc/NetworkManager/conf.d/rke2-canal.conf << 'EOF'
+[keyfile]
+unmanaged-devices=interface-name:flannel*;interface-name:cali*;interface-name:tunl*;interface-name:vxlan.calico;interface-name:vxlan-v6.calico;interface-name:wireguard.cali;interface-name:wg-v6.cali
+EOF
+
+  for unit in nm-cloud-setup.service nm-cloud-setup.timer; do
+    if systemctl cat "$unit" >/dev/null 2>&1; then
+      systemctl stop "$unit" 2>/dev/null || true
+      systemctl disable "$unit" 2>/dev/null || true
+    fi
+  done
+
+  systemctl reload NetworkManager 2>/dev/null || true
+fi
+`
+
 // Service 系统优化服务
 type Service struct {
 	cluster         *v1alpha1.Cluster
@@ -104,6 +123,7 @@ func (s *Service) OptimizeHost(hostConfig *HostOptimizeConfig) (*OptimizeResult,
 		{"Disable Swap", s.optimizeSwap, true},
 		{"Optimize Sysctl", s.sysctlOptimizer.Optimize, true},
 		{"Optimize Limits", s.optimizeLimits, true},
+		{"Configure NetworkManager", s.configureNetworkManagerForRKE2Canal, true},
 	}
 
 	for _, step := range steps {
@@ -145,6 +165,7 @@ func (s *Service) prepareRemediateHost(hostConfig *HostOptimizeConfig) (*Optimiz
 		{"Disable Swap", s.optimizeSwap, true},
 		{"Optimize Sysctl", s.sysctlOptimizer.Optimize, true},
 		{"Optimize Limits", s.optimizeLimits, true},
+		{"Configure NetworkManager", s.configureNetworkManagerForRKE2Canal, true},
 	}
 
 	for _, step := range steps {
@@ -224,6 +245,21 @@ func (s *Service) optimizeLimits(hostConfig *HostOptimizeConfig) (*StepResult, e
 
 	result.Success = true
 	result.Message = "System limits optimized"
+	return result, nil
+}
+
+func (s *Service) configureNetworkManagerForRKE2Canal(hostConfig *HostOptimizeConfig) (*StepResult, error) {
+	result := &StepResult{Name: "Configure NetworkManager"}
+	conn, _ := s.sshManager.Connect(hostConfig.Host)
+
+	_, stderr, err := conn.RunScript(optimizeNetworkManagerRKE2CanalScript)
+	if err != nil {
+		result.Message = fmt.Sprintf("Failed to configure NetworkManager for RKE2 canal: %v (stderr: %s)", err, stderr)
+		return result, err
+	}
+
+	result.Success = true
+	result.Message = "NetworkManager configured to ignore RKE2 canal interfaces"
 	return result, nil
 }
 

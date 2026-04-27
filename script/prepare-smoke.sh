@@ -179,6 +179,48 @@ check_files() {
 EOF
 }
 
+check_networkmanager() {
+  log_section "NetworkManager"
+
+  local nm_present=false
+  if command -v systemctl >/dev/null 2>&1 && systemctl cat NetworkManager.service >/dev/null 2>&1; then
+    nm_present=true
+  elif [[ -d /etc/NetworkManager ]]; then
+    nm_present=true
+  fi
+
+  if [[ "$nm_present" != true ]]; then
+    log_pass "NetworkManager not installed"
+    return
+  fi
+
+  expect_file_contains /etc/NetworkManager/conf.d/rke2-canal.conf "[keyfile]" "rke2-canal keyfile section present"
+  expect_file_contains /etc/NetworkManager/conf.d/rke2-canal.conf \
+    "unmanaged-devices=interface-name:flannel*;interface-name:cali*;interface-name:tunl*;interface-name:vxlan.calico;interface-name:vxlan-v6.calico;interface-name:wireguard.cali;interface-name:wg-v6.cali" \
+    "NetworkManager ignores RKE2 canal interfaces"
+
+  if ! command -v systemctl >/dev/null 2>&1; then
+    log_warn "systemctl not found, skipped nm-cloud-setup unit check"
+    return
+  fi
+
+  local unit enabled active
+  for unit in nm-cloud-setup.service nm-cloud-setup.timer; do
+    if ! systemctl cat "$unit" >/dev/null 2>&1; then
+      log_pass "$unit not installed"
+      continue
+    fi
+
+    enabled="$(systemctl is-enabled "$unit" 2>/dev/null || true)"
+    active="$(systemctl is-active "$unit" 2>/dev/null || true)"
+    if [[ "$enabled" == "enabled" || "$active" == "active" || "$active" == "activating" ]]; then
+      log_fail "$unit enabled=$enabled active=$active"
+    else
+      log_pass "$unit disabled/inactive (enabled=$enabled active=$active)"
+    fi
+  done
+}
+
 check_runtime_modules() {
   log_section "Runtime Kernel Modules"
 
@@ -245,6 +287,7 @@ main() {
   check_firewall
   check_selinux
   check_files
+  check_networkmanager
   check_runtime_modules
   check_runtime_sysctls
   print_summary

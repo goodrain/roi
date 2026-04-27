@@ -3,7 +3,54 @@ package preflight
 import (
 	"strings"
 	"testing"
+
+	"github.com/rainbond/rainbond-offline-installer/pkg/logger"
+	"github.com/rainbond/rainbond-offline-installer/pkg/scope"
 )
+
+const (
+	networkManagerPresentCommandForTest         = "systemctl cat NetworkManager.service >/dev/null 2>&1 && echo present || echo missing"
+	networkManagerCanalConfiguredCommandForTest = "test -f /etc/NetworkManager/conf.d/rke2-canal.conf && grep -Fqx 'unmanaged-devices=interface-name:flannel*;interface-name:cali*;interface-name:tunl*;interface-name:vxlan.calico;interface-name:vxlan-v6.calico;interface-name:wireguard.cali;interface-name:wg-v6.cali' /etc/NetworkManager/conf.d/rke2-canal.conf && echo configured || echo missing"
+	nmCloudSetupUnitsCommandForTest             = `for unit in nm-cloud-setup.service nm-cloud-setup.timer; do if systemctl cat "$unit" >/dev/null 2>&1; then enabled=$(systemctl is-enabled "$unit" 2>/dev/null || true); active=$(systemctl is-active "$unit" 2>/dev/null || true); printf '%s enabled=%s active=%s\n' "$unit" "${enabled:-unknown}" "${active:-unknown}"; fi; done`
+)
+
+func TestRunnerConfiguresNetworkManagerForRKE2CanalDuringPrepare(t *testing.T) {
+	logger.InitForTest()
+
+	cluster := validPreflightCluster()
+	manager := &fakeSSHManager{
+		connections: map[string]*fakeSSHConnection{
+			"node1": {
+				alive: true,
+				results: withCommandOverrides(healthyPrepareCommands(), map[string]fakeCommandResult{
+					networkManagerPresentCommandForTest:         {stdout: "present\n"},
+					networkManagerCanalConfiguredCommandForTest: {stdout: "missing\n"},
+					nmCloudSetupUnitsCommandForTest: {
+						stdout: "nm-cloud-setup.service enabled=enabled active=active\nnm-cloud-setup.timer enabled=enabled active=active\n",
+					},
+					rke2InstalledCommand: {stdout: "installed\n"},
+				}),
+			},
+		},
+	}
+
+	report, err := NewRunner(&scope.ClusterScope{Cluster: cluster, SSHManager: manager}).Run()
+	if err != nil {
+		t.Fatalf("Run() error = %v, report = %#v", err, report)
+	}
+	if !hasFindingCode(report.AutoRemediated, "host.networkmanager.rke2_canal.missing") {
+		t.Fatalf("expected NetworkManager canal config auto-remediation, got %#v", report.AutoRemediated)
+	}
+	if !hasFindingCode(report.AutoRemediated, "host.networkmanager.nm_cloud_setup.enabled") {
+		t.Fatalf("expected nm-cloud-setup auto-remediation, got %#v", report.AutoRemediated)
+	}
+	if !hasFindingMessage(report.Warnings, "reboot") {
+		t.Fatalf("expected reboot warning for already-installed RKE2 node, got %#v", report.Warnings)
+	}
+	if len(report.VerificationFailures) != 0 {
+		t.Fatalf("expected NetworkManager remediation to verify cleanly, got %#v", report.VerificationFailures)
+	}
+}
 
 func TestSystemSettingsValidatorAddsRemediableBlockerWhenSwapEnabled(t *testing.T) {
 	cluster := validPreflightCluster()
