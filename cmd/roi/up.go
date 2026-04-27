@@ -1,29 +1,41 @@
 package roi
 
 import (
+	"errors"
 	"fmt"
 	"net"
 	"os"
+	"path/filepath"
 	"strings"
+	"time"
 
+	"github.com/google/uuid"
+	"github.com/rainbond/rainbond-offline-installer/pkg/cluster/addnode"
+	clusterstatus "github.com/rainbond/rainbond-offline-installer/pkg/cluster/status"
 	"github.com/rainbond/rainbond-offline-installer/pkg/config/v1alpha1"
+	deletenode "github.com/rainbond/rainbond-offline-installer/pkg/delete/node"
 	"github.com/rainbond/rainbond-offline-installer/pkg/install"
+	"github.com/rainbond/rainbond-offline-installer/pkg/logger"
+	"github.com/rainbond/rainbond-offline-installer/pkg/options"
+	"github.com/rainbond/rainbond-offline-installer/pkg/scope"
+	"github.com/rainbond/rainbond-offline-installer/pkg/telemetry"
+	"github.com/rainbond/rainbond-offline-installer/pkg/version"
+	"github.com/sirupsen/logrus"
 	"github.com/spf13/cobra"
+	"gopkg.in/yaml.v3"
 )
 
 var (
 	// Configuration file
 	upConfig string
 
-	// Phase execution flags
-	upPhasePrepare  bool
-	upPhaseRKE2     bool
-	upPhaseMySQL    bool
-	upPhaseRainbond bool
+	// Planner options
+	upAddNodes   string
+	upPruneNodes string
 
-	// Storage-specific flags (fine-grained control)
-	upStorageNFS            bool
-	upStorageNFSProvisioner bool
+	// Phase execution flags
+	upPhasePrepare bool
+	upStages       string
 
 	// Installation options
 	// Single-node mode flag
@@ -31,6 +43,31 @@ var (
 
 	// Package mode flag
 	upPackageMode string
+)
+
+var upStageOrder = []string{"rke2", "nfs", "mysql", "rainbond"}
+
+var (
+	enterpriseIDExistingCluster = func() bool {
+		_, err := os.Stat("/etc/rancher/rke2/rke2.yaml")
+		return err == nil
+	}
+	detectLiveClusterStatus = func(clusterScope *scope.ClusterScope) (*clusterstatus.ClusterStatus, error) {
+		return clusterstatus.NewDetector(clusterScope.Cluster, clusterScope.SSHManager).DetectClusterStatus()
+	}
+	executeAddNodeTargets = func(clusterScope *scope.ClusterScope, nodes []*v1alpha1.HostConfig, clusterStatus *clusterstatus.ClusterStatus, packageMode install.PackageMode) error {
+		return addnode.AddNodes(clusterScope, nodes, clusterStatus, addnode.ExecutionOptions{
+			PackageMode: string(packageMode),
+		})
+	}
+	executePruneNodeTargets = func(clusterScope *scope.ClusterScope, nodes []*v1alpha1.HostConfig) error {
+		for _, node := range nodes {
+			if err := deletenode.DeleteNode(clusterScope, node.Name); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
 )
 
 // NewUpCommand creates the 'roi up' command for cluster installation
@@ -59,56 +96,227 @@ Phase Execution:
   Execute specific installation phases independently.
 
   Examples:
-    roi up --rke2             # Only install RKE2
-    roi up --rainbond         # Only install Rainbond
+    roi up --stage rke2             # Only install RKE2
+    roi up --stage rke2,nfs         # Install RKE2 and NFS
+    roi up --stage rainbond,rke2    # Still runs as prepare -> rke2 -> rainbond
 
   Available phases:
-    --rke2       : RKE2 Kubernetes installation
-    --mysql      : MySQL cluster installation
-    --rainbond   : Rainbond platform installation
+    rke2       : RKE2 Kubernetes installation
+    nfs        : NFS storage setup
+    mysql      : MySQL cluster installation
+    rainbond   : Rainbond platform installation
 
-Storage Operations:
-  Execute storage-specific operations independently.
-
-  Examples:
-    roi up --storage-nfs               # Setup NFS server
-    roi up --storage-nfs-provisioner   # Install NFS provisioner
-
-  Available storage operations:
-    --storage-nfs               : Setup NFS server
-    --storage-nfs-provisioner   : Install NFS CSI provisioner
+  Note:
+    prepare is not part of --stage. When --stage is specified, ROI still runs
+    prepare first, then executes the selected stages in the fixed order above.
 
 Requirements:
   - Must run as root user
   - Any Linux distribution, minimum 4C8G`,
 		RunE: runUp,
 	}
+	cmd.Flags().SortFlags = false
 
 	// Configuration file
 	cmd.Flags().StringVarP(&upConfig, "file", "f", "cluster.yaml", "Cluster configuration file")
 
 	// Phase execution flags
 	cmd.Flags().BoolVar(&upPhasePrepare, "prepare", false, "Execute prepare phase only")
-	cmd.Flags().BoolVar(&upPhaseRKE2, "rke2", false, "Execute RKE2 installation phase only")
-	cmd.Flags().BoolVar(&upPhaseMySQL, "mysql", false, "Execute MySQL installation phase only")
-	cmd.Flags().BoolVar(&upPhaseRainbond, "rainbond", false, "Execute Rainbond installation phase only")
+	cmd.Flags().StringVar(&upStages, "stage", "", "Comma-separated stages to execute: rke2,nfs,mysql,rainbond")
 	_ = cmd.Flags().MarkHidden("prepare")
-
-	// Storage-specific flags (fine-grained control)
-	cmd.Flags().BoolVar(&upStorageNFS, "storage-nfs", false, "Setup NFS server only")
-	cmd.Flags().BoolVar(&upStorageNFSProvisioner, "storage-nfs-provisioner", false, "Install NFS provisioner in Kubernetes only")
 
 	// Single-node mode
 	cmd.Flags().BoolVar(&upSingleMode, "single", false, "Single-node installation mode (auto-generate configuration)")
 	cmd.Flags().StringVar(&upPackageMode, "mode", "online", "Package mode for roi up (online or offline)")
+	cmd.Flags().StringVar(&upAddNodes, "add-nodes", "", "Comma-separated nodes to add to the live cluster")
+	cmd.Flags().StringVar(&upPruneNodes, "prune-nodes", "", "Comma-separated worker nodes to prune from the live cluster")
 
 	return cmd
+}
+
+func parseNodeList(raw string) []string {
+	if raw == "" {
+		return nil
+	}
+
+	nodes := make([]string, 0)
+	for _, item := range strings.Split(raw, ",") {
+		node := strings.TrimSpace(item)
+		if node == "" {
+			continue
+		}
+		nodes = append(nodes, node)
+	}
+
+	return nodes
+}
+
+func parsePruneNodes(raw string) []string {
+	return parseNodeList(raw)
+}
+
+func validateLifecycleFlags() error {
+	addTargets := parseNodeList(upAddNodes)
+	pruneTargets := parsePruneNodes(upPruneNodes)
+
+	if (len(addTargets) > 0 || len(pruneTargets) > 0) && strings.TrimSpace(upStages) != "" {
+		return fmt.Errorf("lifecycle flags cannot be combined with --stage")
+	}
+	if (len(addTargets) > 0 || len(pruneTargets) > 0) && upSingleMode {
+		return fmt.Errorf("lifecycle flags cannot be combined with --single")
+	}
+	return nil
+}
+
+func newUpClusterScope(cluster *v1alpha1.Cluster, mode install.InstallMode, packageMode install.PackageMode) (*scope.ClusterScope, error) {
+	clusterScope, err := scope.NewClusterScope(cluster, &options.InstallOptions{
+		Mode:        options.InstallMode(mode),
+		PackageMode: string(packageMode),
+		ConfigPath:  upConfig,
+		Verbose:     debug,
+	})
+	if err != nil {
+		return nil, err
+	}
+	clusterScope.SSHManager = scope.NewSSHManager()
+	clusterScope.FileManager = scope.NewFileManager()
+	return clusterScope, nil
+}
+
+func buildConfigDiff(diff *addnode.NodeDiff) *install.ConfigDiff {
+	if diff == nil {
+		return &install.ConfigDiff{}
+	}
+	return &install.ConfigDiff{
+		NewNodes:      diff.NewNodeNames(),
+		ExistingNodes: diff.ExistingNodeNames(),
+		RemovedNodes:  diff.RemovedNodeNames(),
+	}
+}
+
+func buildNodeLifecyclePlan(clusterStatus *clusterstatus.ClusterStatus, diff *addnode.NodeDiff) *install.ExecutionPlan {
+	snapshot := &clusterstatus.ClusterSnapshot{
+		Nodes: map[string]clusterstatus.LiveNode{},
+	}
+	if clusterStatus != nil {
+		snapshot = clusterStatus.Snapshot()
+	}
+	return install.BuildExecutionPlan(snapshot, buildConfigDiff(diff), parseNodeList(upAddNodes), parsePruneNodes(upPruneNodes))
+}
+
+func planActionNodes(plan *install.ExecutionPlan, action string) []string {
+	seen := make(map[string]struct{})
+	nodes := make([]string, 0)
+
+	if plan != nil {
+		for _, item := range plan.Items {
+			if item.Action != action {
+				continue
+			}
+			for _, node := range item.Nodes {
+				if node == "" {
+					continue
+				}
+				if _, ok := seen[node]; ok {
+					continue
+				}
+				seen[node] = struct{}{}
+				nodes = append(nodes, node)
+			}
+		}
+	}
+
+	if len(nodes) == 0 {
+		var fallback []string
+		switch action {
+		case "expand":
+			fallback = parseNodeList(upAddNodes)
+		case "prune":
+			fallback = parsePruneNodes(upPruneNodes)
+		}
+		for _, node := range fallback {
+			if node == "" {
+				continue
+			}
+			if _, ok := seen[node]; ok {
+				continue
+			}
+			seen[node] = struct{}{}
+			nodes = append(nodes, node)
+		}
+	}
+
+	return nodes
+}
+
+func renderLifecycleBlocker(plan *install.ExecutionPlan, diff *addnode.NodeDiff) error {
+	lines := make([]string, 0, len(plan.Blockers)+4)
+	lines = append(lines, plan.Blockers...)
+
+	if len(parseNodeList(upAddNodes)) == 0 && diff != nil && len(diff.NewNodes) > 0 {
+		lines = append(lines,
+			fmt.Sprintf("detected new nodes in cluster.yaml: %s", strings.Join(diff.NewNodeNames(), ",")),
+			fmt.Sprintf("rerun with: roi up --add-nodes %s", strings.Join(diff.NewNodeNames(), ",")),
+		)
+	}
+	if len(parsePruneNodes(upPruneNodes)) == 0 && diff != nil && len(diff.RemovedNodeNames()) > 0 {
+		lines = append(lines,
+			fmt.Sprintf("detected removed worker nodes in cluster.yaml: %s", strings.Join(diff.RemovedNodeNames(), ",")),
+			"keep removed nodes in cluster.yaml hosts so roi can reuse their SSH credentials during prune",
+			fmt.Sprintf("rerun with: roi up --prune-nodes %s", strings.Join(diff.RemovedNodeNames(), ",")),
+		)
+	}
+
+	return errors.New(strings.Join(lines, "\n"))
+}
+
+func executeNodeLifecyclePlan(clusterScope *scope.ClusterScope, plan *install.ExecutionPlan, clusterStatus *clusterstatus.ClusterStatus, diff *addnode.NodeDiff, packageMode install.PackageMode) error {
+	if clusterScope == nil || plan == nil || clusterStatus == nil {
+		return fmt.Errorf("node lifecycle context is incomplete")
+	}
+
+	fmt.Printf("📦 Lifecycle mode: %s\n", plan.Mode)
+
+	switch plan.Mode {
+	case install.PlanExpand:
+		targets, err := addnode.SelectTargetNodes(clusterScope.Cluster, diff, planActionNodes(plan, "expand"))
+		if err != nil {
+			return err
+		}
+		return executeAddNodeTargets(clusterScope, targets, clusterStatus, packageMode)
+	case install.PlanPrune:
+		targets, err := addnode.SelectPruneTargets(clusterScope.Cluster, clusterStatus.Snapshot(), planActionNodes(plan, "prune"))
+		if err != nil {
+			return err
+		}
+		return executePruneNodeTargets(clusterScope, targets)
+	case install.PlanMixed:
+		addTargets, err := addnode.SelectTargetNodes(clusterScope.Cluster, diff, planActionNodes(plan, "expand"))
+		if err != nil {
+			return err
+		}
+		if err := executeAddNodeTargets(clusterScope, addTargets, clusterStatus, packageMode); err != nil {
+			return err
+		}
+
+		pruneTargets, err := addnode.SelectPruneTargets(clusterScope.Cluster, clusterStatus.Snapshot(), planActionNodes(plan, "prune"))
+		if err != nil {
+			return err
+		}
+		return executePruneNodeTargets(clusterScope, pruneTargets)
+	default:
+		return nil
+	}
 }
 
 func runUp(cmd *cobra.Command, args []string) error {
 	// Print Rainbond ASCII art banner
 	printRainbondBanner()
 	fmt.Println()
+
+	if err := validateLifecycleFlags(); err != nil {
+		return err
+	}
 
 	var cluster *v1alpha1.Cluster
 	var mode install.InstallMode
@@ -162,13 +370,54 @@ func runUp(cmd *cobra.Command, args []string) error {
 	// Determine installation mode from cluster configuration
 	mode = install.DetermineMode(cluster)
 
+	if _, err := ensureEnterpriseID(cluster, upConfig); err != nil {
+		return err
+	}
+
 	bootstrapNode, err := validateBootstrapExecution(cluster)
 	if err != nil {
 		return err
 	}
 
+	packageMode, err := resolveUpPackageMode()
+	if err != nil {
+		return err
+	}
+
+	if !upSingleMode {
+		clusterScope, err := newUpClusterScope(cluster, mode, packageMode)
+		if err != nil {
+			return fmt.Errorf("failed to create cluster scope: %w", err)
+		}
+		defer clusterScope.SSHManager.Close()
+
+		clusterStatus, err := detectLiveClusterStatus(clusterScope)
+		if err != nil {
+			return fmt.Errorf("failed to detect cluster status: %w", err)
+		}
+
+		diff := &addnode.NodeDiff{}
+		if clusterStatus.Exists {
+			diff, err = addnode.CalculateNodeDiff(cluster, clusterStatus)
+			if err != nil {
+				return fmt.Errorf("failed to calculate node diff: %w", err)
+			}
+		}
+
+		plan := buildNodeLifecyclePlan(clusterStatus, diff)
+		if plan.Mode == install.PlanBlocked {
+			return renderLifecycleBlocker(plan, diff)
+		}
+		if plan.Mode == install.PlanExpand || plan.Mode == install.PlanPrune || plan.Mode == install.PlanMixed {
+			return executeNodeLifecyclePlan(clusterScope, plan, clusterStatus, diff, packageMode)
+		}
+	}
+
 	// Determine which phases to execute
-	phases := determinePhases(mode, cluster)
+	phases, err := determinePhases(mode, cluster)
+	if err != nil {
+		return err
+	}
 	if len(phases) == 0 {
 		return fmt.Errorf("no phases to execute")
 	}
@@ -180,11 +429,6 @@ func runUp(cmd *cobra.Command, args []string) error {
 	if !confirmInstallation() {
 		fmt.Println("Installation cancelled.")
 		return nil
-	}
-
-	packageMode, err := resolveUpPackageMode()
-	if err != nil {
-		return err
 	}
 
 	// Execute installation
@@ -209,10 +453,18 @@ func runUp(cmd *cobra.Command, args []string) error {
 	}
 	defer executor.Cleanup()
 
+	reporter := newInstallTelemetry(cluster, mode, packageMode, bootstrapNode)
+	reporter.StartInstall()
+	logger.Log.AddHook(newTelemetryLogHook(reporter))
+
 	// Execute selected phases
-	if err := executePhases(executor, phases); err != nil {
+	if err := executePhases(executor, phases, reporter); err != nil {
+		reporter.FailInstall(err)
+		flushTelemetry(reporter)
 		return fmt.Errorf("installation failed: %w", err)
 	}
+	reporter.CompleteInstall()
+	flushTelemetry(reporter)
 
 	// Show success message
 	showSuccessMessage(cluster, mode)
@@ -232,6 +484,201 @@ func resolveUpPackageMode() (install.PackageMode, error) {
 	default:
 		return "", fmt.Errorf("invalid --mode %q (must be online or offline)", upPackageMode)
 	}
+}
+
+func ensureEnterpriseID(cluster *v1alpha1.Cluster, configPath string) (string, error) {
+	if cluster == nil {
+		return "", fmt.Errorf("cluster configuration is nil")
+	}
+
+	configEID := strings.TrimSpace(cluster.ROI.EnterpriseID)
+	if configPath != "" {
+		stateEID, err := readEnterpriseIDState(configPath)
+		if err != nil {
+			return "", err
+		}
+		if stateEID != "" {
+			cluster.ROI.EnterpriseID = stateEID
+			if configEID != stateEID {
+				if err := persistEnterpriseID(configPath, stateEID); err != nil {
+					return "", fmt.Errorf("failed to persist enterprise ID to %s: %w", configPath, err)
+				}
+			}
+			return stateEID, nil
+		}
+		if configEID != "" {
+			cluster.ROI.EnterpriseID = configEID
+			if err := persistEnterpriseIDState(configPath, configEID); err != nil {
+				return "", fmt.Errorf("failed to persist enterprise ID state to %s: %w", configPath, err)
+			}
+			return configEID, nil
+		}
+		if enterpriseIDExistingCluster() {
+			statePath, err := enterpriseIDStatePath(configPath)
+			if err != nil {
+				return "", err
+			}
+			return "", fmt.Errorf("enterprise ID is missing from %s and %s for an existing cluster; restore one of them to avoid changing cluster identity", configPath, statePath)
+		}
+	}
+
+	if configEID != "" {
+		cluster.ROI.EnterpriseID = configEID
+		return configEID, nil
+	}
+
+	eid := strings.ReplaceAll(uuid.New().String(), "-", "")
+	cluster.ROI.EnterpriseID = eid
+	if configPath != "" {
+		if err := persistEnterpriseID(configPath, eid); err != nil {
+			return "", fmt.Errorf("failed to persist enterprise ID to %s: %w", configPath, err)
+		}
+		if err := persistEnterpriseIDState(configPath, eid); err != nil {
+			return "", fmt.Errorf("failed to persist enterprise ID state to %s: %w", configPath, err)
+		}
+	}
+	return eid, nil
+}
+
+func enterpriseIDStatePath(configPath string) (string, error) {
+	configPath = strings.TrimSpace(configPath)
+	if configPath == "" {
+		return "", fmt.Errorf("config path is required to persist enterprise ID state")
+	}
+	return filepath.Join(filepath.Dir(configPath), ".roi-enterprise-id"), nil
+}
+
+func readEnterpriseIDState(configPath string) (string, error) {
+	statePath, err := enterpriseIDStatePath(configPath)
+	if err != nil {
+		return "", err
+	}
+	data, err := os.ReadFile(statePath)
+	if errors.Is(err, os.ErrNotExist) {
+		return "", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("failed to read enterprise ID state from %s: %w", statePath, err)
+	}
+	return strings.TrimSpace(string(data)), nil
+}
+
+func persistEnterpriseIDState(configPath, eid string) error {
+	statePath, err := enterpriseIDStatePath(configPath)
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(statePath, []byte(strings.TrimSpace(eid)+"\n"), 0644)
+}
+
+func resolveRequestServerURL(cluster *v1alpha1.Cluster) string {
+	if value := strings.TrimSpace(os.Getenv("ROI_REQUEST_SERVER_URL")); value != "" {
+		return value
+	}
+	if cluster == nil {
+		return ""
+	}
+	return strings.TrimSpace(cluster.ROI.RequestServerURL)
+}
+
+func newInstallTelemetry(cluster *v1alpha1.Cluster, mode install.InstallMode, packageMode install.PackageMode, bootstrapNode *v1alpha1.HostConfig) *telemetry.Session {
+	opts := telemetry.Options{
+		EID:             strings.TrimSpace(cluster.ROI.EnterpriseID),
+		ROIVersion:      strings.TrimSpace(version.GetShortVersion()),
+		RainbondVersion: strings.TrimSpace(cluster.Rainbond.Version),
+		InstallMode:     string(mode),
+		PackageMode:     string(packageMode),
+		NodeCount:       len(cluster.Hosts),
+		MasterCount:     len(cluster.RoleGroups.Master),
+		WorkerCount:     len(cluster.RoleGroups.Worker),
+	}
+	if bootstrapNode != nil {
+		opts.BootstrapHost = bootstrapNode.Name
+		opts.BootstrapIP = bootstrapNode.Address
+	}
+
+	return telemetry.NewSession(telemetry.NewRequestServerSender(resolveRequestServerURL(cluster)), opts)
+}
+
+func persistEnterpriseID(configPath, eid string) error {
+	data, err := os.ReadFile(configPath)
+	if err != nil {
+		return err
+	}
+
+	var root yaml.Node
+	if err := yaml.Unmarshal(data, &root); err != nil {
+		return err
+	}
+	if len(root.Content) == 0 {
+		return fmt.Errorf("empty yaml document")
+	}
+
+	mapping := root.Content[0]
+	if mapping.Kind != yaml.MappingNode {
+		return fmt.Errorf("expected top-level mapping in %s", configPath)
+	}
+
+	roiNode := findMappingValue(mapping, "roi")
+	if roiNode == nil {
+		roiNode = &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map"}
+		mapping.Content = append(mapping.Content, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: "roi"}, roiNode)
+	}
+
+	setMappingValue(roiNode, "enterpriseID", eid)
+
+	updated, err := yaml.Marshal(&root)
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(configPath, updated, 0644)
+}
+
+func findMappingValue(node *yaml.Node, key string) *yaml.Node {
+	if node == nil || node.Kind != yaml.MappingNode {
+		return nil
+	}
+	for i := 0; i+1 < len(node.Content); i += 2 {
+		if node.Content[i].Value == key {
+			return node.Content[i+1]
+		}
+	}
+	return nil
+}
+
+func setMappingValue(node *yaml.Node, key, value string) {
+	if node == nil {
+		return
+	}
+	if node.Kind != yaml.MappingNode {
+		node.Kind = yaml.MappingNode
+		node.Tag = "!!map"
+		node.Content = nil
+	}
+
+	for i := 0; i+1 < len(node.Content); i += 2 {
+		if node.Content[i].Value == key {
+			node.Content[i+1].Kind = yaml.ScalarNode
+			node.Content[i+1].Tag = "!!str"
+			node.Content[i+1].Value = value
+			return
+		}
+	}
+
+	node.Content = append(node.Content,
+		&yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: key},
+		&yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: value},
+	)
+}
+
+func flushTelemetry(reporter *telemetry.Session) {
+	if reporter == nil {
+		return
+	}
+	if reporter.Flush(2 * time.Second) {
+		return
+	}
+	logger.Log.Warn("message: [telemetry] pending ROI telemetry did not flush before exit")
 }
 
 // generateAndSaveConfig generates a single-node configuration and saves it to file
@@ -280,6 +727,15 @@ func generateAndSaveConfig(configPath string) (*v1alpha1.Cluster, error) {
 	return cluster, nil
 }
 
+func loadClusterConfigFrom(configFile string) (*v1alpha1.Cluster, install.InstallMode, error) {
+	original := upConfig
+	upConfig = configFile
+	defer func() {
+		upConfig = original
+	}()
+	return loadClusterConfig()
+}
+
 // loadClusterConfig loads cluster configuration from file
 func loadClusterConfig() (*v1alpha1.Cluster, install.InstallMode, error) {
 	// Determine config file path
@@ -296,6 +752,7 @@ func loadClusterConfig() (*v1alpha1.Cluster, install.InstallMode, error) {
 	}
 
 	fmt.Printf("📝 Loading configuration from %s...\n", configFile)
+	upConfig = configFile
 
 	cluster, err := v1alpha1.LoadConfig(configFile)
 	if err != nil {
@@ -326,56 +783,79 @@ func loadClusterConfig() (*v1alpha1.Cluster, install.InstallMode, error) {
 }
 
 // determinePhases determines which phases to execute based on flags
-func determinePhases(mode install.InstallMode, cluster *v1alpha1.Cluster) []string {
-	// Check if any phase flag is specified
-	hasPhaseFlags := upPhasePrepare || upPhaseRKE2 || upPhaseMySQL || upPhaseRainbond
+func determinePhases(mode install.InstallMode, cluster *v1alpha1.Cluster) ([]string, error) {
+	stageValue := strings.TrimSpace(upStages)
 
-	// Check if any storage-specific flag is specified
-	hasStorageFlags := upStorageNFS || upStorageNFSProvisioner
-
-	// If no flags specified, execute all required phases
-	if !hasPhaseFlags && !hasStorageFlags {
-		return install.GetRequiredPhases(mode, cluster)
+	if upPhasePrepare && stageValue != "" {
+		return nil, fmt.Errorf("--prepare cannot be combined with --stage")
 	}
 
-	// Build custom phase list based on flags
-	var phases []string
-
-	if hasPhaseFlags {
-		phases = append(phases, "prepare")
+	if upPhasePrepare {
+		return []string{"prepare"}, nil
 	}
 
-	if upPhaseRKE2 {
-		phases = append(phases, "rke2")
+	if stageValue == "" {
+		return install.GetRequiredPhases(mode, cluster), nil
 	}
-	if upPhaseMySQL {
-		if cluster.Database.MySQL.Enabled {
-			phases = append(phases, "mysql")
-		} else {
-			fmt.Println("⚠️  Warning: --mysql specified but MySQL is not enabled in config")
+
+	selectedStages, err := parseStages(stageValue)
+	if err != nil {
+		return nil, err
+	}
+
+	phases := []string{"prepare"}
+	for _, stage := range upStageOrder {
+		if !selectedStages[stage] {
+			continue
 		}
-	}
-	if upPhaseRainbond {
-		phases = append(phases, "rainbond")
-	}
 
-	// Handle storage-specific flags
-	if upStorageNFS {
-		if cluster.Storage.NFS.Enabled {
-			phases = append(phases, "storage-nfs")
-		} else {
-			fmt.Println("⚠️  Warning: --storage-nfs specified but NFS is not enabled in config")
-		}
-	}
-	if upStorageNFSProvisioner {
-		if cluster.Storage.NFS.Enabled {
-			phases = append(phases, "storage-nfs-provisioner")
-		} else {
-			fmt.Println("⚠️  Warning: --storage-nfs-provisioner specified but NFS is not enabled in config")
+		switch stage {
+		case "nfs":
+			if cluster.Storage.NFS.Enabled {
+				phases = append(phases, stage)
+			} else {
+				fmt.Println("⚠️  Warning: --stage includes nfs but NFS is not enabled in config")
+			}
+		case "mysql":
+			if cluster.Database.MySQL.Enabled {
+				phases = append(phases, stage)
+			} else {
+				fmt.Println("⚠️  Warning: --stage includes mysql but MySQL is not enabled in config")
+			}
+		default:
+			phases = append(phases, stage)
 		}
 	}
 
-	return phases
+	return phases, nil
+}
+
+func parseStages(raw string) (map[string]bool, error) {
+	selected := make(map[string]bool)
+	if strings.TrimSpace(raw) == "" {
+		return selected, nil
+	}
+
+	allowed := make(map[string]bool, len(upStageOrder))
+	for _, stage := range upStageOrder {
+		allowed[stage] = true
+	}
+
+	for _, item := range strings.Split(raw, ",") {
+		stage := strings.ToLower(strings.TrimSpace(item))
+		if stage == "" {
+			continue
+		}
+		if stage == "prepare" {
+			return nil, fmt.Errorf("prepare is always managed automatically and cannot be used in --stage")
+		}
+		if !allowed[stage] {
+			return nil, fmt.Errorf("invalid stage %q (allowed: %s)", stage, strings.Join(upStageOrder, ","))
+		}
+		selected[stage] = true
+	}
+
+	return selected, nil
 }
 
 // displayInstallationPlan shows what will be installed
@@ -495,17 +975,52 @@ func isLocalAddress(address string) bool {
 }
 
 // executePhases executes the selected installation phases
-func executePhases(executor *install.Executor, phases []string) error {
+func executePhases(executor *install.Executor, phases []string, reporter *telemetry.Session) error {
 	for i, phase := range phases {
 		fmt.Printf("\n[%d/%d] Executing phase: %s\n", i+1, len(phases), phase)
 		fmt.Println("---")
+		if reporter != nil {
+			reporter.StartPhase(phase, i+1, len(phases))
+		}
 
+		phaseStart := time.Now()
 		if err := executePhase(executor, phase); err != nil {
+			if reporter != nil {
+				reporter.FailPhase(phase, err)
+			}
 			return fmt.Errorf("phase %s failed: %w", phase, err)
+		}
+		if reporter != nil {
+			reporter.CompletePhase(phase, time.Since(phaseStart))
 		}
 
 		fmt.Printf("✓ Phase %s completed\n", phase)
 	}
+	return nil
+}
+
+type telemetryLogHook struct {
+	reporter *telemetry.Session
+}
+
+func newTelemetryLogHook(reporter *telemetry.Session) *telemetryLogHook {
+	return &telemetryLogHook{reporter: reporter}
+}
+
+func (h *telemetryLogHook) Levels() []logrus.Level {
+	return []logrus.Level{
+		logrus.WarnLevel,
+		logrus.ErrorLevel,
+		logrus.FatalLevel,
+		logrus.PanicLevel,
+	}
+}
+
+func (h *telemetryLogHook) Fire(entry *logrus.Entry) error {
+	if h == nil || h.reporter == nil || entry == nil {
+		return nil
+	}
+	h.reporter.ReportLog(entry.Level.String(), entry.Message)
 	return nil
 }
 

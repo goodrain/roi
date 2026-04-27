@@ -3,7 +3,6 @@ package roi
 import (
 	"fmt"
 
-	"github.com/rainbond/rainbond-offline-installer/cmd/add"
 	"github.com/rainbond/rainbond-offline-installer/cmd/addon"
 	"github.com/rainbond/rainbond-offline-installer/cmd/delete"
 	"github.com/rainbond/rainbond-offline-installer/pkg/logger"
@@ -46,7 +45,6 @@ For more information:
 	cmd.AddCommand(NewUpCommand())
 	cmd.AddCommand(NewDownloadCommand())
 	cmd.AddCommand(NewVersionCommand())
-	cmd.AddCommand(add.NewAddCmd())
 	cmd.AddCommand(delete.NewDeleteCmd())
 	cmd.AddCommand(addon.NewAddonCmd())
 

@@ -47,7 +47,7 @@ func InstallRKE2Concurrently(clusterScope *scope.ClusterScope, nodes []*v1alpha1
 	if len(masterNodes) > 0 {
 		logger.Log.Infof("Installing %d master/etcd nodes sequentially...", len(masterNodes))
 		for _, node := range masterNodes {
-			if err := installRKE2OnNode(clusterScope, node, clusterStatus); err != nil {
+			if err := installRKE2OnNode(clusterScope, node, clusterStatus, ""); err != nil {
 				return fmt.Errorf("failed to install RKE2 on master %s: %w", node.Name, err)
 			}
 		}
@@ -78,7 +78,7 @@ func installWorkersConcurrently(clusterScope *scope.ClusterScope, workers []*v1a
 			defer wg.Done()
 
 			logger.Log.Infof("  [Concurrent] Installing on %s...", node.Name)
-			err := installRKE2OnNode(clusterScope, node, clusterStatus)
+			err := installRKE2OnNode(clusterScope, node, clusterStatus, "")
 
 			results <- NodeInstallResult{
 				Node:  node,

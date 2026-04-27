@@ -77,7 +77,7 @@ func stopAllRKE2Services(clusterScope *scope.ClusterScope, hosts []*v1alpha1.Hos
 				return
 			}
 
-			if err := node.StopRKE2Service(conn); err != nil {
+			if err := node.StopRKE2Service(conn, h.Name); err != nil {
 				logger.Log.Warnf("  Failed to stop RKE2 on %s: %v", h.Name, err)
 				errors <- fmt.Errorf("failed to stop RKE2 on %s: %w", h.Name, err)
 				return
@@ -126,7 +126,7 @@ func uninstallAllNodes(clusterScope *scope.ClusterScope, hosts []*v1alpha1.HostC
 			// Determine node type
 			nodeType := node.GetNodeType(cluster, h.Name)
 
-			if err := node.UninstallRKE2(conn, nodeType); err != nil {
+			if err := node.UninstallRKE2(conn, h.Name, nodeType); err != nil {
 				logger.Log.Warnf("  Failed to uninstall RKE2 on %s: %v", h.Name, err)
 				errors <- fmt.Errorf("failed to uninstall RKE2 on %s: %w", h.Name, err)
 				return
@@ -199,4 +199,3 @@ func cleanupArtifactsDir(clusterScope *scope.ClusterScope, hosts []*v1alpha1.Hos
 
 	return nil
 }
-

@@ -36,16 +36,36 @@ func NewService(cluster *v1alpha1.Cluster, packageMode string) *Service {
 
 	installer := NewInstallerWithMirror(rke2Version, RKE2DefaultToken, mirrorBaseURL)
 	installer.SetPackageMode(packageMode)
+	installer.SetRainbondVersion(cluster.Rainbond.Version)
+	installer.SetAllowDeferredSystemAddons(clusterHasDedicatedWorkerHosts(cluster))
 
 	return &Service{
 		cluster:            cluster,
 		installer:          installer,
 		packageMode:        normalizePackageMode(packageMode),
-		onlineBootstrapDir: RKE2AgentImagesDir,
+		onlineBootstrapDir: installer.onlineBootstrapDir,
 		downloadPackage:    downloadBootstrapPackage,
 		installServer:      installer.InstallServer,
 		copyKubeconfig:     installer.CopyKubeconfig,
 	}
+}
+
+func clusterHasDedicatedWorkerHosts(cluster *v1alpha1.Cluster) bool {
+	if cluster == nil {
+		return false
+	}
+
+	for _, worker := range cluster.GetWorkerHosts() {
+		if worker == nil {
+			continue
+		}
+		if cluster.HasRole(worker.Name, "master") || cluster.HasRole(worker.Name, "etcd") {
+			continue
+		}
+		return true
+	}
+
+	return false
 }
 
 // getMirrorURL returns the base URL for RKE2 downloads based on mirror setting
@@ -65,6 +85,7 @@ func getMirrorURL(mirror string) string {
 func (s *Service) PrepareLocal() error {
 	logger.Log.Info("Preparing RKE2 installation files...")
 	if s.packageMode == "online" {
+		s.installer.SetOnlineBootstrapDir(s.onlineBootstrapDir)
 		return s.prepareOnlineBootstrapImages()
 	}
 	return s.installer.PrepareLocal()
@@ -152,35 +173,52 @@ func (s *Service) prepareOnlineBootstrapImages() error {
 	}
 
 	arch := detectLocalArch()
-	imagePkg, err := selectOnlineBootstrapImagePackage(s.installer.version, arch)
+	imagePkgs, err := selectOnlineBootstrapImagePackages(s.installer.version, s.cluster.Rainbond.Version, arch)
 	if err != nil {
 		return err
 	}
 
-	logger.Log.Infof("Preparing online RKE2 bootstrap image on first server: %s", firstServer.Name)
-	logger.Log.Infof("  - Bootstrap image: %s", imagePkg.Name)
+	logger.Log.Infof("Preparing online RKE2 bootstrap images on first server: %s", firstServer.Name)
 	logger.Log.Infof("  - Target directory: %s", s.onlineBootstrapDir)
 
 	if err := os.MkdirAll(s.onlineBootstrapDir, 0755); err != nil {
 		return fmt.Errorf("failed to create online bootstrap directory %s: %w", s.onlineBootstrapDir, err)
 	}
 
-	if err := s.downloadPackage(imagePkg, s.onlineBootstrapDir); err != nil {
-		return fmt.Errorf("failed to prepare online bootstrap image %s: %w", imagePkg.Name, err)
+	for _, imagePkg := range imagePkgs {
+		logger.Log.Infof("  - Bootstrap image: %s", imagePkg.Name)
+		if err := s.downloadPackage(imagePkg, s.onlineBootstrapDir); err != nil {
+			return fmt.Errorf("failed to prepare online bootstrap image %s: %w", imagePkg.Name, err)
+		}
 	}
 
 	return nil
 }
 
-func selectOnlineBootstrapImagePackage(rke2Version, arch string) (*packages.Package, error) {
+func selectOnlineBootstrapImagePackages(rke2Version, rainbondVersion, arch string) ([]*packages.Package, error) {
+	var selected []*packages.Package
+
 	for _, pkg := range packages.GetRKE2Packages(rke2Version, arch) {
 		if pkg.Name == fmt.Sprintf("rke2-images.linux-%s.tar.zst", arch) {
 			copy := pkg
-			return &copy, nil
+			selected = append(selected, &copy)
+			break
 		}
 	}
 
-	return nil, fmt.Errorf("rke2 bootstrap image package not found for version %s arch %s", rke2Version, arch)
+	if len(selected) == 0 {
+		return nil, fmt.Errorf("rke2 bootstrap image package not found for version %s arch %s", rke2Version, arch)
+	}
+
+	for _, pkg := range packages.GetRainbondPackages(rainbondVersion, arch) {
+		if pkg.Name == fmt.Sprintf("rainbond-images-%s.tar.zst", arch) {
+			copy := pkg
+			selected = append(selected, &copy)
+			return selected, nil
+		}
+	}
+
+	return nil, fmt.Errorf("rainbond bootstrap image package not found for version %s arch %s", rainbondVersion, arch)
 }
 
 func isLocalClusterHost(host *v1alpha1.HostConfig) bool {
@@ -566,6 +604,34 @@ func (s *Service) InstallCluster(sshManager scope.SSHManager) error {
 	// 6. Wait for cluster to be ready
 	logger.Log.Info("Step 4/4  Wait cluster ready")
 	if err := s.WaitForReady(firstServerConn, firstServer.Name); err != nil {
+		firstServerConnImpl, ok := firstServerConn.(*scope.SSHConnectionImpl)
+		if ok {
+			adapter := NewConnection(firstServerConnImpl, firstServer.Name)
+			workerTargets := make([]*v1alpha1.HostConfig, 0, len(workers))
+			for _, worker := range workers {
+				if serverMap[worker.Name] {
+					continue
+				}
+				workerTargets = append(workerTargets, worker)
+			}
+			if reports, diagErr := RenderWorkerFailureReports(adapter, workerTargets, func(host *v1alpha1.HostConfig) (Connection, error) {
+				nodeConn, err := sshManager.Connect(host)
+				if err != nil {
+					return nil, err
+				}
+				nodeConnImpl, ok := nodeConn.(*scope.SSHConnectionImpl)
+				if !ok {
+					return nil, fmt.Errorf("connection is not *scope.SSHConnectionImpl")
+				}
+				return NewConnection(nodeConnImpl, host.Name), nil
+			}, "Wait cluster ready"); diagErr == nil {
+				for _, report := range reports {
+					fmt.Println(report)
+				}
+			} else {
+				logger.Log.Warnf("Failed to collect worker diagnostics after cluster wait timeout: %v", diagErr)
+			}
+		}
 		return err
 	}
 
@@ -578,23 +644,25 @@ func (s *Service) InstallCluster(sshManager scope.SSHManager) error {
 	// 8. Label worker nodes
 	logger.Log.Info("Labeling worker nodes...")
 	adapter := NewConnection(firstServerConn.(*scope.SSHConnectionImpl), firstServer.Name)
-	for _, worker := range workers {
-		// Skip if this node is already a server node
-		if serverMap[worker.Name] {
-			continue
-		}
-
-		labels := map[string]string{
-			"node-role.kubernetes.io/worker": "true",
-		}
-		if err := LabelNode(adapter, worker.Name, labels); err != nil {
-			logger.Log.Warnf("Failed to label worker node %s: %v", worker.Name, err)
-			// Not fatal
-		} else {
-			logger.Log.Infof("✓ Labeled worker node: %s", worker.Name)
-		}
+	if err := labelWorkerNodes(adapter, workers); err != nil {
+		return err
 	}
 
 	logger.Log.Info("=== RKE2 Cluster Installation Completed ===")
+	return nil
+}
+
+func labelWorkerNodes(conn Connection, workers []*v1alpha1.HostConfig) error {
+	for _, worker := range workers {
+		labels := map[string]string{
+			"node-role.kubernetes.io/worker": "true",
+		}
+		if err := LabelNode(conn, worker.Name, labels); err != nil {
+			logger.Log.Warnf("Failed to label worker node %s: %v", worker.Name, err)
+			continue
+		}
+		logger.Log.Infof("✓ Labeled worker node: %s", worker.Name)
+	}
+
 	return nil
 }

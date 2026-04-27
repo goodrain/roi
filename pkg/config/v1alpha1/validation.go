@@ -167,6 +167,8 @@ func (c *Cluster) validateRoleGroups() error {
 	// Validate worker nodes
 	if len(c.RoleGroups.Worker) > 0 {
 		validateRole("worker", c.RoleGroups.Worker)
+	} else if !c.IsSingleNodeMode() {
+		errs = append(errs, "spec.roleGroups.worker: at least one worker node is required for multi-node clusters")
 	}
 
 	// Validate rbd-gateway nodes
@@ -187,7 +189,7 @@ func (c *Cluster) validateRoleGroups() error {
 		}
 	} else {
 		if len(c.RoleGroups.NFSServer) > 1 {
-			errs = append(errs, "spec.roleGroups.nfs-server: only one NFS server node is allowed")
+			errs = append(errs, "spec.roleGroups.nfs-server: only one NFS node is allowed")
 		} else if len(c.RoleGroups.NFSServer) == 1 {
 			validateRole("nfs-server", c.RoleGroups.NFSServer)
 		}
@@ -268,7 +270,7 @@ func (c *Cluster) validateStorage() error {
 			// External NFS mode: no need for roleGroups.nfs-server
 			// The external server IP is already specified in nfs.server
 		} else {
-			// Internal NFS mode: require nfs-server role
+			// Internal NFS mode: require explicit nfs-server role
 			if len(c.RoleGroups.NFSServer) == 0 {
 				errs = append(errs, "spec.storage.nfs: NFS server node must be specified in roleGroups.nfs-server, or set nfs.server for external NFS")
 			}
@@ -335,10 +337,14 @@ func (c *Cluster) validateDatabase() error {
 			errs = append(errs, "spec.database.mysql.replicationPassword is required when MySQL is enabled")
 		}
 
-		// MySQL requires NFS for persistence in production mode
-		// 只有当用户显式启用persistence时才检查NFS
-		if !c.IsSingleNodeMode() && c.Database.MySQL.Persistence.Enabled != nil && *c.Database.MySQL.Persistence.Enabled && !c.Storage.NFS.Enabled {
-			errs = append(errs, "spec.database.mysql: NFS storage must be enabled for MySQL persistence in multi-node mode")
+		if strings.TrimSpace(c.Database.MySQL.Persistence.StorageClass) != "" {
+			errs = append(errs, "spec.database.mysql.persistence.storageClass is not supported; configure spec.storage.nfs.storageClass.enabled=true or spec.storage.existingStorageClass instead")
+		}
+
+		persistenceEnabled := c.Database.MySQL.Persistence.Enabled == nil || *c.Database.MySQL.Persistence.Enabled
+
+		if !c.IsSingleNodeMode() && persistenceEnabled && !c.HasSharedStorageClass() {
+			errs = append(errs, "spec.database.mysql: multi-node MySQL persistence requires a shared storage source; enable spec.storage.nfs.storageClass.enabled=true or configure spec.storage.existingStorageClass, or set spec.database.mysql.persistence.enabled=false")
 		}
 	}
 

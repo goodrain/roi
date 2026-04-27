@@ -52,6 +52,24 @@ func TestGenerateHelmValuesFromChartUsesExistingStorageClassEnv(t *testing.T) {
 	}
 }
 
+func TestGenerateHelmValuesFromChartAddsEnterpriseIDEnv(t *testing.T) {
+	cluster := newTestClusterForRainbond()
+	cluster.ROI.EnterpriseID = "1234567890abcdef1234567890abcdef"
+
+	values := GenerateHelmValuesFromChart(&chart.Chart{
+		Values: map[string]interface{}{
+			"operator": map[string]interface{}{},
+		},
+	}, ConvertClusterToInstallConfig(cluster), cluster)
+
+	if got := findOperatorEnvValue(t, values, "DEPLOY_VERSION"); got != "roi" {
+		t.Fatalf("expected DEPLOY_VERSION to remain roi, got %q", got)
+	}
+	if got := findOperatorEnvValue(t, values, "ENTERPRISE_ID"); got != cluster.ROI.EnterpriseID {
+		t.Fatalf("expected ENTERPRISE_ID to equal ROI enterprise ID, got %q", got)
+	}
+}
+
 func TestGenerateHelmValuesFromChartKeepsExplicitStorageClassEnv(t *testing.T) {
 	cluster := newTestClusterForRainbond()
 	cluster.Storage.ExistingStorageClass = v1alpha1.ExistingStorageClassConfig{
@@ -77,6 +95,24 @@ func TestGenerateHelmValuesFromChartKeepsExplicitStorageClassEnv(t *testing.T) {
 
 	if got := findOperatorEnvValue(t, values, "STORAGE_CLASS_NAME"); got != "custom-sc" {
 		t.Fatalf("expected explicit STORAGE_CLASS_NAME to win, got %q", got)
+	}
+}
+
+func TestGenerateHelmValuesFromChartSkipsStorageClassEnvWhenNFSProvisionerDisabled(t *testing.T) {
+	cluster := newTestClusterForRainbond()
+	cluster.Storage.NFS = v1alpha1.NFSConfig{
+		Enabled:   true,
+		SharePath: "/nfs-data/k8s",
+	}
+
+	values := GenerateHelmValuesFromChart(&chart.Chart{
+		Values: map[string]interface{}{
+			"operator": map[string]interface{}{},
+		},
+	}, ConvertClusterToInstallConfig(cluster), cluster)
+
+	if hasOperatorEnvValue(values, "STORAGE_CLASS_NAME") {
+		t.Fatal("expected STORAGE_CLASS_NAME to be omitted when NFS storageClass.enabled is false")
 	}
 }
 
@@ -178,6 +214,34 @@ func findOperatorEnvValue(t *testing.T, values map[string]interface{}, name stri
 
 	t.Fatalf("expected env %q to exist", name)
 	return ""
+}
+
+func hasOperatorEnvValue(values map[string]interface{}, name string) bool {
+	operatorConfig, ok := values["operator"].(map[string]interface{})
+	if !ok {
+		return false
+	}
+
+	switch envs := operatorConfig["env"].(type) {
+	case []interface{}:
+		for _, item := range envs {
+			envMap, ok := item.(map[string]interface{})
+			if !ok {
+				continue
+			}
+			if envName, ok := envMap["name"].(string); ok && envName == name {
+				return true
+			}
+		}
+	case []map[string]interface{}:
+		for _, envMap := range envs {
+			if envName, ok := envMap["name"].(string); ok && envName == name {
+				return true
+			}
+		}
+	}
+
+	return false
 }
 
 func findClusterMapValue(t *testing.T, values map[string]interface{}, key string) map[string]interface{} {

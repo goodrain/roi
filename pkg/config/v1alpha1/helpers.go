@@ -108,6 +108,14 @@ func (c *Cluster) HasRole(hostName, role string) bool {
 	return false
 }
 
+// HasKubernetesManagedRole reports whether the host is still part of the
+// Kubernetes node set managed by ROI.
+func (c *Cluster) HasKubernetesManagedRole(hostName string) bool {
+	return c.HasRole(hostName, "etcd") ||
+		c.HasRole(hostName, "master") ||
+		c.HasRole(hostName, "worker")
+}
+
 // IsEtcdOnlyNode checks if a host is in etcd group but not in master group
 func (c *Cluster) IsEtcdOnlyNode(hostName string) bool {
 	return c.HasRole(hostName, "etcd") && !c.HasRole(hostName, "master")

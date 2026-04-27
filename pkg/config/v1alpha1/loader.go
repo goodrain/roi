@@ -101,20 +101,6 @@ func (c *Cluster) AutoInfer() {
 		}
 	}
 
-	// Infer NFS server if NFS is enabled but no server specified (internal mode only)
-	if c.Storage.NFS.Enabled && !c.Storage.NFS.IsExternalNFS() && len(c.RoleGroups.NFSServer) == 0 {
-		// Use the first master node as NFS server
-		if len(c.RoleGroups.Master) > 0 {
-			c.RoleGroups.NFSServer = []string{c.RoleGroups.Master[0]}
-		}
-	}
-
-	// Infer StorageClass for MySQL if shared storage is enabled
-	if c.Database.MySQL.Enabled && c.HasSharedStorageClass() {
-		if c.Database.MySQL.Persistence.StorageClass == "" {
-			c.Database.MySQL.Persistence.StorageClass = c.DefaultStorageClassName()
-		}
-	}
 }
 
 // IsSingleNodeMode checks if this is a single node deployment

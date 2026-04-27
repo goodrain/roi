@@ -5,7 +5,7 @@ import (
 	"testing"
 )
 
-func TestGenerateServerConfigIncludesEmbeddedRegistryAndStargz(t *testing.T) {
+func TestGenerateServerConfigIncludesEmbeddedRegistryWithoutSnapshotter(t *testing.T) {
 	t.Parallel()
 
 	out, err := GenerateServerConfig(NewDefaultServerConfig("token"))
@@ -13,17 +13,16 @@ func TestGenerateServerConfigIncludesEmbeddedRegistryAndStargz(t *testing.T) {
 		t.Fatalf("GenerateServerConfig() error = %v, want nil", err)
 	}
 
-	for _, want := range []string{
-		`snapshotter: "stargz"`,
-		`embedded-registry: true`,
-	} {
-		if !strings.Contains(out, want) {
-			t.Fatalf("GenerateServerConfig() = %q, want substring %q", out, want)
-		}
+	if strings.Contains(out, `snapshotter:`) {
+		t.Fatalf("GenerateServerConfig() = %q, did not want snapshotter setting", out)
+	}
+
+	if !strings.Contains(out, `embedded-registry: true`) {
+		t.Fatalf("GenerateServerConfig() = %q, want embedded registry enabled", out)
 	}
 }
 
-func TestGenerateAgentConfigIncludesEmbeddedRegistryAndStargz(t *testing.T) {
+func TestGenerateAgentConfigIncludesEmbeddedRegistryWithoutSnapshotter(t *testing.T) {
 	t.Parallel()
 
 	out, err := GenerateAgentConfig(NewDefaultAgentConfig("https://server:9345", "token"))
@@ -31,13 +30,12 @@ func TestGenerateAgentConfigIncludesEmbeddedRegistryAndStargz(t *testing.T) {
 		t.Fatalf("GenerateAgentConfig() error = %v, want nil", err)
 	}
 
-	for _, want := range []string{
-		`snapshotter: "stargz"`,
-		`embedded-registry: true`,
-	} {
-		if !strings.Contains(out, want) {
-			t.Fatalf("GenerateAgentConfig() = %q, want substring %q", out, want)
-		}
+	if strings.Contains(out, `snapshotter:`) {
+		t.Fatalf("GenerateAgentConfig() = %q, did not want snapshotter setting", out)
+	}
+
+	if !strings.Contains(out, `embedded-registry: true`) {
+		t.Fatalf("GenerateAgentConfig() = %q, want embedded registry enabled", out)
 	}
 }
 

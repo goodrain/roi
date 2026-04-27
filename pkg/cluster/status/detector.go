@@ -84,7 +84,9 @@ func (d *Detector) DetectClusterStatus() (*ClusterStatus, error) {
 	}
 
 	status.Nodes = nodes
-	logger.Log.Infof("✓ Found %d nodes in cluster", len(nodes))
+	logger.Log.Infof("✓ Found %d nodes in cluster", uniqueNodeCount(nodes))
+
+	d.enrichLiveNodes(status.Nodes)
 
 	// Step 5: Get server token
 	logger.Log.Info("Fetching server token...")
@@ -161,7 +163,9 @@ func (d *Detector) getNodeList(conn scope.SSHConnection) (map[string]*NodeInfo, 
 			InternalIP:     internalIP,
 			KubeletVersion: version,
 			Roles:          []string{},
+			Registered:     true,
 			Ready:          ready,
+			RKE2Role:       "unknown",
 		}
 
 		// Determine roles
@@ -177,6 +181,49 @@ func (d *Detector) getNodeList(conn scope.SSHConnection) (map[string]*NodeInfo, 
 	}
 
 	return nodes, nil
+}
+
+func (d *Detector) enrichLiveNodes(nodes map[string]*NodeInfo) {
+	for _, host := range d.cluster.GetAllHosts() {
+		node, ok := nodes[host.Name]
+		if !ok && host.InternalAddress != "" {
+			node, ok = nodes[host.InternalAddress]
+		}
+		if !ok {
+			continue
+		}
+
+		conn, err := d.sshManager.Connect(host)
+		if err != nil {
+			logger.Log.Warnf("Failed to connect to %s for live role detection: %v", host.Name, err)
+			continue
+		}
+
+		node.RKE2Role = detectNodeRKE2Role(conn)
+	}
+}
+
+func detectNodeRKE2Role(conn scope.SSHConnection) string {
+	if stdout, _, err := conn.RunCommand("systemctl is-active rke2-server 2>/dev/null"); err == nil && strings.TrimSpace(stdout) == "active" {
+		return "server"
+	}
+
+	if stdout, _, err := conn.RunCommand("systemctl is-active rke2-agent 2>/dev/null"); err == nil && strings.TrimSpace(stdout) == "active" {
+		return "agent"
+	}
+
+	return "unknown"
+}
+
+func uniqueNodeCount(nodes map[string]*NodeInfo) int {
+	seen := make(map[string]struct{}, len(nodes))
+	for _, node := range nodes {
+		if node == nil || node.Name == "" {
+			continue
+		}
+		seen[node.Name] = struct{}{}
+	}
+	return len(seen)
 }
 
 // getServerToken gets the RKE2 server token for joining nodes

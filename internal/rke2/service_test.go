@@ -9,7 +9,20 @@ import (
 	"github.com/rainbond/rainbond-offline-installer/pkg/version"
 )
 
-func TestPrepareLocalOnlineBootstrapsOnlyRKE2ImagesOnFirstServer(t *testing.T) {
+func TestNewServiceDefaultsOnlineBootstrapDirToOfflinePackages(t *testing.T) {
+	t.Parallel()
+
+	cluster := &v1alpha1.Cluster{}
+	cluster.ApplyDefaults()
+
+	service := NewService(cluster, "online")
+
+	if got, want := service.onlineBootstrapDir, "./offline-packages"; got != want {
+		t.Fatalf("onlineBootstrapDir = %q, want %q", got, want)
+	}
+}
+
+func TestPrepareLocalOnlineBootstrapsRKE2AndRainbondImagesOnFirstServer(t *testing.T) {
 	logger.InitForTest()
 
 	cluster := &v1alpha1.Cluster{
@@ -32,18 +45,18 @@ func TestPrepareLocalOnlineBootstrapsOnlyRKE2ImagesOnFirstServer(t *testing.T) {
 	service := NewService(cluster, "online")
 	service.onlineBootstrapDir = t.TempDir()
 
-	var downloaded *struct {
+	var downloaded []struct {
 		name string
 		dir  string
 	}
 	service.downloadPackage = func(pkg *packages.Package, outputDir string) error {
-		downloaded = &struct {
+		downloaded = append(downloaded, struct {
 			name string
 			dir  string
 		}{
 			name: pkg.Name,
 			dir:  outputDir,
-		}
+		})
 		return nil
 	}
 
@@ -51,14 +64,24 @@ func TestPrepareLocalOnlineBootstrapsOnlyRKE2ImagesOnFirstServer(t *testing.T) {
 		t.Fatalf("PrepareLocal() error = %v, want nil", err)
 	}
 
-	if downloaded == nil {
-		t.Fatal("PrepareLocal() did not attempt to download bootstrap image")
+	if len(downloaded) == 0 {
+		t.Fatal("PrepareLocal() did not attempt to download bootstrap images")
 	}
-	if got, want := downloaded.name, "rke2-images.linux-"+detectLocalArch()+".tar.zst"; got != want {
-		t.Fatalf("PrepareLocal() downloaded %q, want %q", got, want)
+
+	wantNames := []string{
+		"rke2-images.linux-" + detectLocalArch() + ".tar.zst",
+		"rainbond-images-" + detectLocalArch() + ".tar.zst",
 	}
-	if got, want := downloaded.dir, service.onlineBootstrapDir; got != want {
-		t.Fatalf("PrepareLocal() output dir = %q, want %q", got, want)
+	if len(downloaded) != len(wantNames) {
+		t.Fatalf("PrepareLocal() downloaded %d packages, want %d (%v)", len(downloaded), len(wantNames), wantNames)
+	}
+	for i, want := range wantNames {
+		if got := downloaded[i].name; got != want {
+			t.Fatalf("PrepareLocal() downloaded[%d] = %q, want %q", i, got, want)
+		}
+		if got := downloaded[i].dir; got != service.onlineBootstrapDir {
+			t.Fatalf("PrepareLocal() output dir for %q = %q, want %q", got, downloaded[i].dir, service.onlineBootstrapDir)
+		}
 	}
 }
 
@@ -143,6 +166,33 @@ func TestInstallFirstServerWithConnectionCopiesKubectlToUsrLocalBin(t *testing.T
 		"cp /var/lib/rancher/rke2/bin/kubectl /usr/local/bin/kubectl",
 		"chmod 755 /usr/local/bin/kubectl",
 	} {
+		if !containsCommandSubstring(conn.commands, want) {
+			t.Fatalf("commands=%v, want substring %q", conn.commands, want)
+		}
+	}
+}
+
+func TestLabelWorkerNodesLabelsMixedRoleServers(t *testing.T) {
+	t.Parallel()
+	logger.InitForTest()
+
+	conn := &scriptedConnection{
+		host:      "master1",
+		responses: map[string][]scriptedResponse{},
+	}
+
+	workers := []*v1alpha1.HostConfig{
+		{Name: "node-1"},
+		{Name: "node-2"},
+		{Name: "node-4"},
+	}
+
+	if err := labelWorkerNodes(conn, workers); err != nil {
+		t.Fatalf("labelWorkerNodes() error = %v", err)
+	}
+
+	for _, nodeName := range []string{"node-1", "node-2", "node-4"} {
+		want := "label node " + nodeName + " node-role.kubernetes.io/worker=true --overwrite"
 		if !containsCommandSubstring(conn.commands, want) {
 			t.Fatalf("commands=%v, want substring %q", conn.commands, want)
 		}

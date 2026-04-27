@@ -24,9 +24,22 @@ func TestDefaultStorageClassName(t *testing.T) {
 				NFS: NFSConfig{
 					Enabled:   true,
 					SharePath: "/nfs-data/k8s",
+					StorageClass: NFSSCConfig{
+						Enabled: true,
+					},
 				},
 			},
 			want: "nfs-storage",
+		},
+		{
+			name: "nfs without provisioned storage class falls back to local path",
+			storage: StorageConfig{
+				NFS: NFSConfig{
+					Enabled:   true,
+					SharePath: "/nfs-data/k8s",
+				},
+			},
+			want: "local-path",
 		},
 		{
 			name:    "local path fallback",
@@ -45,7 +58,22 @@ func TestDefaultStorageClassName(t *testing.T) {
 	}
 }
 
-func TestAutoInferUsesExistingStorageClassForMySQL(t *testing.T) {
+func TestHasSharedStorageClassIgnoresNFSWithoutProvisionerStorageClass(t *testing.T) {
+	cluster := &Cluster{
+		Storage: StorageConfig{
+			NFS: NFSConfig{
+				Enabled:   true,
+				SharePath: "/nfs-data/k8s",
+			},
+		},
+	}
+
+	if cluster.HasSharedStorageClass() {
+		t.Fatal("expected NFS without storageClass.enabled to not count as a shared StorageClass source")
+	}
+}
+
+func TestAutoInferDoesNotPopulateMySQLStorageClassFromExistingStorageClass(t *testing.T) {
 	cluster := newValidClusterForValidation()
 	cluster.Database.MySQL.Enabled = true
 	cluster.Storage.ExistingStorageClass = ExistingStorageClassConfig{
@@ -56,7 +84,42 @@ func TestAutoInferUsesExistingStorageClassForMySQL(t *testing.T) {
 	cluster.ApplyDefaults()
 	cluster.AutoInfer()
 
-	if got := cluster.Database.MySQL.Persistence.StorageClass; got != "ceph-rbd" {
-		t.Fatalf("expected MySQL storage class to be inferred from existing storage class, got %q", got)
+	if got := cluster.Database.MySQL.Persistence.StorageClass; got != "" {
+		t.Fatalf("expected MySQL storage class to stay empty, got %q", got)
+	}
+}
+
+func TestAutoInferDoesNotUseNFSWhenProvisionerStorageClassDisabled(t *testing.T) {
+	cluster := newValidClusterForValidation()
+	cluster.Database.MySQL.Enabled = true
+	cluster.Storage.NFS = NFSConfig{
+		Enabled:   true,
+		SharePath: "/nfs-data/k8s",
+	}
+
+	cluster.ApplyDefaults()
+	cluster.AutoInfer()
+
+	if got := cluster.Database.MySQL.Persistence.StorageClass; got != "" {
+		t.Fatalf("expected MySQL storage class to stay empty when NFS storageClass is disabled, got %q", got)
+	}
+}
+
+func TestAutoInferDoesNotPopulateMySQLStorageClassFromNFSStorageClass(t *testing.T) {
+	cluster := newValidClusterForValidation()
+	cluster.Database.MySQL.Enabled = true
+	cluster.Storage.NFS = NFSConfig{
+		Enabled:   true,
+		SharePath: "/nfs-data/k8s",
+		StorageClass: NFSSCConfig{
+			Enabled: true,
+		},
+	}
+
+	cluster.ApplyDefaults()
+	cluster.AutoInfer()
+
+	if got := cluster.Database.MySQL.Persistence.StorageClass; got != "" {
+		t.Fatalf("expected MySQL storage class to stay empty, got %q", got)
 	}
 }

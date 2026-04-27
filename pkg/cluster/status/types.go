@@ -31,5 +31,7 @@ type NodeInfo struct {
 	ExternalIP     string
 	KubeletVersion string
 	Roles          []string // master, worker, etcd
+	Registered     bool
 	Ready          bool
+	RKE2Role       string
 }

@@ -213,3 +213,51 @@ func TestWaitForAdditionalServerReadyWithReporterShowsFailureCommands(t *testing
 		}
 	}
 }
+
+func TestWaitForAgentServiceReadyWithReporterShowsFailureCommands(t *testing.T) {
+	t.Parallel()
+	logger.InitForTest()
+
+	nodeConn := &scriptedConnection{
+		host: "worker1",
+		responses: map[string][]scriptedResponse{
+			"systemctl is-active rke2-agent": {
+				{stdout: "inactive\n"},
+				{stdout: "inactive\n"},
+			},
+			"systemctl status rke2-agent --no-pager -l": {
+				{stdout: "Active: activating (auto-restart)\n"},
+			},
+			"journalctl -u rke2-agent -n 200 --no-pager": {
+				{stdout: "failed to pull image goodrain.me/rke2-runtime:latest\n"},
+			},
+		},
+	}
+
+	var outputs []string
+	err := waitForAgentServiceReadyWithReporter(
+		nodeConn,
+		diagnostics.Context{Role: diagnostics.RoleAgent, Host: "worker1", Address: "172.16.0.201", StepTitle: "Wait agent service active"},
+		3*time.Millisecond,
+		time.Millisecond,
+		func(msg string) {
+			outputs = append(outputs, msg)
+		},
+	)
+	if err == nil {
+		t.Fatal("expected timeout error")
+	}
+
+	joined := strings.Join(outputs, "\n")
+	for _, want := range []string{
+		"failed: [worker1] Wait agent service active timed out",
+		"message: [worker1] stage: wait service active",
+		"message: [worker1] evidence: failed to pull image goodrain.me/rke2-runtime:latest",
+		`command: [worker1] ssh root@172.16.0.201 "systemctl status rke2-agent --no-pager -l"`,
+		`command: [worker1] ssh root@172.16.0.201 "journalctl -u rke2-agent -n 200 --no-pager"`,
+	} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("got output=%q, want substring %q", joined, want)
+		}
+	}
+}

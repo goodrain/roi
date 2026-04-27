@@ -47,7 +47,7 @@ func TestConvertClusterToMySQLConfigUsesExistingStorageClassByDefault(t *testing
 	}
 }
 
-func TestConvertClusterToMySQLConfigKeepsComponentSpecificStorageClass(t *testing.T) {
+func TestConvertClusterToMySQLConfigIgnoresComponentSpecificStorageClass(t *testing.T) {
 	cluster := newTestClusterForMySQL()
 	cluster.Database.MySQL.Enabled = true
 	cluster.Database.MySQL.Persistence.StorageClass = "mysql-special"
@@ -57,7 +57,7 @@ func TestConvertClusterToMySQLConfigKeepsComponentSpecificStorageClass(t *testin
 	}
 
 	config := ConvertClusterToMySQLConfig(cluster)
-	if got := config.Persistence.StorageClass; got != "mysql-special" {
-		t.Fatalf("expected component-specific storage class, got %q", got)
+	if got := config.Persistence.StorageClass; got != "ceph-rbd" {
+		t.Fatalf("expected cluster-scoped storage class, got %q", got)
 	}
 }

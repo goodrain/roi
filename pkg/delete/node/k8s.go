@@ -4,24 +4,29 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/rainbond/rainbond-offline-installer/internal/rke2"
 	"github.com/rainbond/rainbond-offline-installer/pkg/logger"
 	"github.com/rainbond/rainbond-offline-installer/pkg/scope"
 )
 
+func kubectlCommand(args string) string {
+	return fmt.Sprintf("%s/kubectl --kubeconfig %s %s", rke2.RKE2BinDir, rke2.RKE2KubeconfigFile, strings.TrimSpace(args))
+}
+
 // DeleteNodeSecret deletes the node password secret from kube-system namespace
 // This is critical to avoid "Node password rejected" errors when rejoining
 func DeleteNodeSecret(conn scope.SSHConnection, nodeName string) error {
-	logger.Log.Info("Deleting node password secret...")
+	logger.Log.Debug("Deleting node password secret...")
 
 	secretName := fmt.Sprintf("%s.node-password.rke2", nodeName)
-	cmd := fmt.Sprintf("kubectl delete secret -n kube-system %s --ignore-not-found", secretName)
+	cmd := kubectlCommand(fmt.Sprintf("delete secret -n kube-system %s --ignore-not-found", secretName))
 
 	_, stderr, err := conn.RunCommand(cmd)
 	if err != nil {
-		return fmt.Errorf("failed to delete secret: %s", stderr)
+		return commandError("failed to delete secret", stderr, err)
 	}
 
-	logger.Log.Info("✓ Node password secret deleted")
+	logger.Log.Infof("[%s] removed node password secret", nodeName)
 	return nil
 }
 
@@ -32,55 +37,52 @@ func DeleteNodeSecret(conn scope.SSHConnection, nodeName string) error {
 // 3. If pods exist, prompts for confirmation before draining
 // 4. If no pods, skips drain
 func DrainNodeWithConfirmation(conn scope.SSHConnection, nodeName string) error {
-	logger.Log.Info("=== Draining Node ===" )
+	logger.Log.Infof("[%s] evicting pods from node", nodeName)
 
 	// Step 1: Cordon the node (mark as unschedulable)
-	logger.Log.Info("Marking node as unschedulable...")
-	cordonCmd := fmt.Sprintf("kubectl cordon %s", nodeName)
+	logger.Log.Debug("Marking node as unschedulable...")
+	cordonCmd := kubectlCommand(fmt.Sprintf("cordon %s", nodeName))
 	_, stderr, err := conn.RunCommand(cordonCmd)
 	if err != nil {
-		logger.Log.Warnf("Failed to cordon node: %s (continuing anyway)", stderr)
+		return commandError("failed to cordon node", stderr, err)
 	} else {
-		logger.Log.Info("✓ Node marked as unschedulable")
+		logger.Log.Debug("✓ Node marked as unschedulable")
 	}
 
 	// Step 2: Check if non-DaemonSet pods exist on the node
-	logger.Log.Info("Checking for pods on node...")
+	logger.Log.Debug("Checking for pods on node...")
 	checkPodsCmd := fmt.Sprintf(
-		"kubectl get pods --all-namespaces --field-selector spec.nodeName=%s -o json | "+
-			"kubectl get pods --all-namespaces --field-selector spec.nodeName=%s -o custom-columns=NAME:.metadata.name,NAMESPACE:.metadata.namespace --no-headers | "+
+		"%s | "+
+			"%s | "+
 			"while read name ns; do "+
-			"  owner=$(kubectl get pod $name -n $ns -o jsonpath='{.metadata.ownerReferences[0].kind}'); "+
+			"  owner=$(%s); "+
 			"  if [ \"$owner\" != \"DaemonSet\" ]; then echo \"$ns/$name\"; fi; "+
 			"done",
-		nodeName, nodeName,
+		kubectlCommand(fmt.Sprintf("get pods --all-namespaces --field-selector spec.nodeName=%s -o json", nodeName)),
+		kubectlCommand(fmt.Sprintf("get pods --all-namespaces --field-selector spec.nodeName=%s -o custom-columns=NAME:.metadata.name,NAMESPACE:.metadata.namespace --no-headers", nodeName)),
+		kubectlCommand("get pod $name -n $ns -o jsonpath='{.metadata.ownerReferences[0].kind}'"),
 	)
 
-	stdout, _, err := conn.RunCommand(checkPodsCmd)
+	stdout, stderr, err := conn.RunCommand(checkPodsCmd)
 	if err != nil {
-		// Command might fail if kubectl or jq not available, continue with drain
-		logger.Log.Warnf("Failed to check pods: %v (will attempt drain)", err)
-		return drainNode(conn, nodeName)
+		return commandError("failed to check pods", stderr, err)
 	}
 
 	podList := strings.TrimSpace(stdout)
 
 	// Step 3: If no pods, skip drain
 	if podList == "" {
-		logger.Log.Info("✓ No pods to evict, skipping drain")
+		logger.Log.Infof("[%s] no pods need eviction", nodeName)
 		return nil
 	}
 
 	// Step 4: Show pods and prompt for confirmation
-	logger.Log.Info("")
-	logger.Log.Warn("⚠️  WARNING: The following pods will be evicted:")
-	logger.Log.Info("")
+	logger.Log.Infof("[%s] pods to evict:", nodeName)
 	for _, pod := range strings.Split(podList, "\n") {
 		if pod != "" {
-			logger.Log.Infof("  - %s", pod)
+			logger.Log.Infof("[%s]   - %s", nodeName, pod)
 		}
 	}
-	logger.Log.Info("")
 	fmt.Print("Continue with pod eviction? [y/N]: ")
 
 	var response string
@@ -88,7 +90,7 @@ func DrainNodeWithConfirmation(conn scope.SSHConnection, nodeName string) error 
 
 	response = strings.ToLower(strings.TrimSpace(response))
 	if response != "y" {
-		logger.Log.Info("Pod eviction cancelled")
+		logger.Log.Infof("[%s] pod eviction cancelled", nodeName)
 		return fmt.Errorf("user cancelled drain operation")
 	}
 
@@ -98,35 +100,46 @@ func DrainNodeWithConfirmation(conn scope.SSHConnection, nodeName string) error 
 
 // drainNode performs the actual drain operation
 func drainNode(conn scope.SSHConnection, nodeName string) error {
-	logger.Log.Info("Draining node (evicting pods)...")
+	logger.Log.Debug("Draining node (evicting pods)...")
 
 	cmd := fmt.Sprintf(
-		"kubectl drain %s --ignore-daemonsets --delete-emptydir-data --timeout=2m --force",
+		"drain %s --ignore-daemonsets --delete-emptydir-data --timeout=2m --force",
 		nodeName,
 	)
 
-	stdout, stderr, err := conn.RunCommand(cmd)
+	stdout, stderr, err := conn.RunCommand(kubectlCommand(cmd))
 	if err != nil {
 		logger.Log.Warnf("Drain failed: %s", stderr)
 		logger.Log.Debugf("Drain stdout: %s", stdout)
-		return fmt.Errorf("drain failed: %s", stderr)
+		return commandError("drain failed", stderr, err)
 	}
 
-	logger.Log.Info("✓ Node drained")
+	logger.Log.Infof("[%s] pod eviction completed", nodeName)
 	return nil
 }
 
 // DeleteNodeFromCluster removes the node object from Kubernetes cluster
 func DeleteNodeFromCluster(conn scope.SSHConnection, nodeName string) error {
-	logger.Log.Info("Deleting node from cluster...")
+	logger.Log.Debug("Deleting node from cluster...")
 
-	cmd := fmt.Sprintf("kubectl delete node %s --ignore-not-found --timeout=30s", nodeName)
+	cmd := kubectlCommand(fmt.Sprintf("delete node %s --ignore-not-found --timeout=30s", nodeName))
 
 	_, stderr, err := conn.RunCommand(cmd)
 	if err != nil {
-		return fmt.Errorf("failed to delete node: %s", stderr)
+		return commandError("failed to delete node", stderr, err)
 	}
 
-	logger.Log.Info("✓ Node deleted from cluster")
+	logger.Log.Infof("[%s] removed Kubernetes node object", nodeName)
 	return nil
+}
+
+func commandError(prefix, stderr string, err error) error {
+	stderr = strings.TrimSpace(stderr)
+	if stderr != "" {
+		return fmt.Errorf("%s: %s", prefix, stderr)
+	}
+	if err != nil {
+		return fmt.Errorf("%s: %w", prefix, err)
+	}
+	return fmt.Errorf("%s", prefix)
 }

@@ -67,7 +67,6 @@ func NewDefaultServerConfig(token string) *ServerConfig {
 
 	return &ServerConfig{
 		Token:            token,
-		Snapshotter:      "stargz",
 		EmbeddedRegistry: true,
 	}
 }
@@ -77,7 +76,6 @@ func NewDefaultAgentConfig(server, token string) *AgentConfig {
 	return &AgentConfig{
 		Server:           server,
 		Token:            token,
-		Snapshotter:      "stargz",
 		EmbeddedRegistry: true,
 		NodeLabels:       []string{},
 		NodeTaints:       []string{},

@@ -2,6 +2,7 @@ package rainbond
 
 import (
 	"fmt"
+	"strings"
 
 	"github.com/rainbond/rainbond-offline-installer/pkg/config/v1alpha1"
 	"helm.sh/helm/v3/pkg/chart"
@@ -83,7 +84,9 @@ func convertStorageConfig(cluster *v1alpha1.Cluster) StorageConfig {
 	if cluster.Storage.ExistingStorageClass.Enabled {
 		storageConfig.StorageClass = cluster.DefaultStorageClassName()
 	} else if cluster.Storage.NFS.Enabled {
-		storageConfig.StorageClass = cluster.DefaultStorageClassName()
+		if cluster.Storage.NFS.StorageClass.Enabled {
+			storageConfig.StorageClass = cluster.DefaultStorageClassName()
+		}
 
 		storageConfig.NFS = NFSConfig{
 			Enabled: true,
@@ -167,6 +170,13 @@ func GenerateHelmValuesFromChart(chartObj *chart.Chart, config *InstallConfig, c
 			"name":  "DEPLOY_VERSION",
 			"value": "roi",
 		},
+	}
+
+	if enterpriseID := strings.TrimSpace(cluster.ROI.EnterpriseID); enterpriseID != "" {
+		envVars = append(envVars, map[string]interface{}{
+			"name":  "ENTERPRISE_ID",
+			"value": enterpriseID,
+		})
 	}
 
 	// 如果启用了共享存储，添加 StorageClass 环境变量

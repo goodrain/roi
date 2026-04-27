@@ -11,7 +11,7 @@ import (
 )
 
 // installMasterNode installs RKE2 server on a master node
-func installMasterNode(clusterScope *scope.ClusterScope, host *v1alpha1.HostConfig, clusterStatus *status.ClusterStatus) error {
+func installMasterNode(clusterScope *scope.ClusterScope, host *v1alpha1.HostConfig, clusterStatus *status.ClusterStatus, packageMode string) error {
 	cluster := clusterScope.Cluster
 
 	conn, err := clusterScope.SSHManager.Connect(host)
@@ -20,7 +20,7 @@ func installMasterNode(clusterScope *scope.ClusterScope, host *v1alpha1.HostConf
 	}
 
 	// Create RKE2 service
-	rke2Service := rke2.NewService(cluster, "")
+	rke2Service := rke2.NewService(cluster, packageMode)
 
 	// Server URL for joining existing cluster
 	serverURL := clusterStatus.APIServerEndpoint
@@ -44,7 +44,7 @@ func installMasterNode(clusterScope *scope.ClusterScope, host *v1alpha1.HostConf
 }
 
 // installEtcdNode installs RKE2 server with etcd-only role
-func installEtcdNode(clusterScope *scope.ClusterScope, host *v1alpha1.HostConfig, clusterStatus *status.ClusterStatus) error {
+func installEtcdNode(clusterScope *scope.ClusterScope, host *v1alpha1.HostConfig, clusterStatus *status.ClusterStatus, packageMode string) error {
 	cluster := clusterScope.Cluster
 
 	conn, err := clusterScope.SSHManager.Connect(host)
@@ -53,7 +53,7 @@ func installEtcdNode(clusterScope *scope.ClusterScope, host *v1alpha1.HostConfig
 	}
 
 	// Create RKE2 service
-	rke2Service := rke2.NewService(cluster, "")
+	rke2Service := rke2.NewService(cluster, packageMode)
 
 	// Server URL for joining existing cluster
 	serverURL := clusterStatus.APIServerEndpoint

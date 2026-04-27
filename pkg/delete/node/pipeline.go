@@ -12,27 +12,34 @@ import (
 // Completely removes the node from cluster and uninstalls RKE2
 func DeleteNode(clusterScope *scope.ClusterScope, nodeName string) error {
 	cluster := clusterScope.Cluster
+	logger.Log.Infof("[%s] pruning started", nodeName)
 
 	// Step 1: Validate node
-	logger.Log.Info("[1/6] Validating Node")
-	logger.Log.Info(strings.Repeat("-", 50))
+	logDeleteNodeDebugPhase(nodeName, 1, 7, "Validating Node")
 	if err := ValidateNode(cluster, nodeName); err != nil {
 		return err
 	}
-	logger.Log.Success("Phase completed\n")
+	logDeleteNodeDebugPhaseComplete()
 
-	// Step 2: Get master connection (for kubectl commands)
-	masterHost := cluster.GetFirstMaster()
-	if masterHost == nil {
-		return fmt.Errorf("no master node found")
+	// Step 2: Get bootstrap server connection (for kubectl commands)
+	bootstrapHost := cluster.GetFirstServer()
+	if bootstrapHost == nil {
+		return fmt.Errorf("no bootstrap server node found")
 	}
 
-	masterConn, err := clusterScope.SSHManager.Connect(masterHost)
+	masterConn, err := clusterScope.SSHManager.Connect(bootstrapHost)
 	if err != nil {
-		return fmt.Errorf("failed to connect to master: %w", err)
+		return fmt.Errorf("failed to connect to bootstrap server: %w", err)
 	}
 
-	// Step 3: Get node connection
+	// Step 3: Block prune when local-path PVCs are still bound to this node.
+	logDeleteNodeDebugPhase(nodeName, 2, 7, "Checking Local Storage")
+	if err := ensureNoLocalPathVolumesOnNode(masterConn, nodeName); err != nil {
+		return err
+	}
+	logDeleteNodeDebugPhaseComplete()
+
+	// Step 4: Get node connection
 	nodeHost := cluster.FindHost(nodeName)
 	if nodeHost == nil {
 		return fmt.Errorf("node %s not found", nodeName)
@@ -43,46 +50,50 @@ func DeleteNode(clusterScope *scope.ClusterScope, nodeName string) error {
 		return fmt.Errorf("failed to connect to node: %w", err)
 	}
 
-	// Step 4: Delete node password secret
-	logger.Log.Info("[2/6] Deleting Node Secret")
-	logger.Log.Info(strings.Repeat("-", 50))
-	if err := DeleteNodeSecret(masterConn, nodeName); err != nil {
-		logger.Log.Warnf("Failed to delete secret: %v (continuing anyway)", err)
-	}
-	logger.Log.Success("Phase completed\n")
-
-	// Step 5: Drain node (with confirmation if pods exist)
-	logger.Log.Info("[3/6] Draining Node")
-	logger.Log.Info(strings.Repeat("-", 50))
+	// Step 6: Drain node (with confirmation if pods exist)
+	logDeleteNodeDebugPhase(nodeName, 3, 7, "Draining Node")
 	if err := DrainNodeWithConfirmation(masterConn, nodeName); err != nil {
-		logger.Log.Warnf("Failed to drain node: %v (continuing anyway)", err)
+		return fmt.Errorf("failed to drain node: %w", err)
 	}
-	logger.Log.Success("Phase completed\n")
+	logDeleteNodeDebugPhaseComplete()
 
-	// Step 6: Delete node from cluster
-	logger.Log.Info("[4/6] Deleting Node from Cluster")
-	logger.Log.Info(strings.Repeat("-", 50))
+	logger.Log.Infof("[%s] cleaning cluster resources", nodeName)
+	logDeleteNodeDebugPhase(nodeName, 4, 7, "Deleting Node Secret")
+	if err := DeleteNodeSecret(masterConn, nodeName); err != nil {
+		return err
+	}
+	logDeleteNodeDebugPhaseComplete()
+
+	logDeleteNodeDebugPhase(nodeName, 5, 7, "Deleting Node from Cluster")
 	if err := DeleteNodeFromCluster(masterConn, nodeName); err != nil {
-		logger.Log.Warnf("Failed to delete node from cluster: %v (continuing anyway)", err)
+		return fmt.Errorf("failed to delete node from cluster: %w", err)
 	}
-	logger.Log.Success("Phase completed\n")
+	logDeleteNodeDebugPhaseComplete()
 
-	// Step 7: Stop RKE2 service
-	logger.Log.Info("[5/6] Stopping RKE2 Service")
-	logger.Log.Info(strings.Repeat("-", 50))
-	if err := StopRKE2Service(nodeConn); err != nil {
+	// Step 8: Stop RKE2 service
+	logDeleteNodeDebugPhase(nodeName, 6, 7, "Stopping RKE2 Service")
+	if err := StopRKE2Service(nodeConn, nodeName); err != nil {
 		logger.Log.Warnf("Failed to stop service: %v (continuing anyway)", err)
 	}
-	logger.Log.Success("Phase completed\n")
+	logDeleteNodeDebugPhaseComplete()
 
-	// Step 8: Uninstall RKE2
-	logger.Log.Info("[6/6] Uninstalling RKE2")
-	logger.Log.Info(strings.Repeat("-", 50))
+	// Step 9: Uninstall RKE2
+	logDeleteNodeDebugPhase(nodeName, 7, 7, "Uninstalling RKE2")
 	nodeType := GetNodeType(cluster, nodeName)
-	if err := UninstallRKE2(nodeConn, nodeType); err != nil {
+	if err := UninstallRKE2(nodeConn, nodeName, nodeType); err != nil {
 		logger.Log.Warnf("Failed to uninstall RKE2: %v (continuing anyway)", err)
 	}
-	logger.Log.Success("Phase completed")
+	logDeleteNodeDebugPhaseComplete()
+	logger.Log.Success("[%s] prune completed", nodeName)
 
 	return nil
+}
+
+func logDeleteNodeDebugPhase(nodeName string, current, total int, title string) {
+	logger.Log.Debugf("[%s][%d/%d] %s", nodeName, current, total, title)
+	logger.Log.Debug(strings.Repeat("-", 50))
+}
+
+func logDeleteNodeDebugPhaseComplete() {
+	logger.Log.Debug("Phase completed")
 }

@@ -11,7 +11,7 @@
 
 > 🚀 一键部署生产级 Rainbond 云原生应用平台
 
-ROI v2.0 是一个强大的命令行工具，用于在离线环境中自动化部署 Rainbond 及其依赖组件（Kubernetes、MySQL、Harbor 等）。
+ROI v2.0 是一个强大的命令行工具，用于在离线环境中自动化部署 Rainbond 及其依赖组件（Kubernetes、MySQL、NFS 等）。
 
 [![Go Version](https://img.shields.io/badge/Go-1.24+-00ADD8?style=flat&logo=go)](https://golang.org/)
 [![License](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](LICENSE)
@@ -23,8 +23,8 @@ ROI v2.0 是一个强大的命令行工具，用于在离线环境中自动化�
 - **🔍 生产环境检查**: 自动检测硬件、磁盘 I/O、网络质量
 - **🎭 双模式支持**: 单机开发模式和多节点生产模式
 - **🔧 灵活配置**: YAML 声明式配置，支持高度自定义
-- **📦 组件化安装**: RKE2、MySQL、Harbor、NFS 等可选组件
-- **🛡️ 生产级部署**: LVM 存储、MySQL 主从、Harbor 镜像仓库
+- **📦 组件化安装**: RKE2、MySQL、NFS 等可选组件
+- **🛡️ 生产级部署**: NFS 共享存储、MySQL 主从、外部镜像仓库接入
 - **📊 详细报告**: 生成 JSON 格式的环境检查报告
 - **🔄 智能恢复**: 支持断点续传和故障恢复
 
@@ -135,6 +135,7 @@ hosts:
     etcd: [master1]
     master: [master1]
     worker: [worker1, worker2]
+    nfs-server: [worker1]
 
   # Kubernetes 配置
   kubernetes:
@@ -143,20 +144,6 @@ hosts:
 
   # 存储配置
   storage:
-    lvm:
-      enabled: true
-      configs:
-        worker1:
-          devices: [/dev/sdb]
-          vgName: vg-data
-          lvs:
-            - name: lv-docker
-              size: 100G
-              mountPath: /var/lib/docker
-            - name: lv-rainbond
-              size: 200G
-              mountPath: /opt/rainbond
-
     nfs:
       enabled: true
       sharePath: /share/kubernetes
@@ -169,8 +156,6 @@ hosts:
 
   # 镜像仓库配置
   registry:
-    harbor:
-      enabled: false
     external:
       enabled: true
       domain: image.image.com
@@ -194,9 +179,12 @@ hosts:
 说明:
 
 - `storage.nfs.enabled` 和 `storage.existingStorageClass.enabled` 只能二选一。
+- 如果 `storage.nfs.enabled=true` 且没有配置 `storage.nfs.server`，必须显式配置 `roleGroups.nfs-server`。
+- 如果配置了 `storage.nfs.server`，表示使用外部 NFS，此时不要再配置 `roleGroups.nfs-server`。
+- `storage.nfs.storageClass.enabled=true` 时，ROI 会把 NFS Provisioner 创建的 StorageClass 作为默认共享 StorageClass 来源。
+- `storage.nfs.storageClass.enabled=false` 时，ROI 不会再从 NFS 自动推导 MySQL/Rainbond 的默认 StorageClass。
 - 如果配置了 `storage.existingStorageClass.name`，MySQL 和 Rainbond 会把它作为默认 StorageClass。
 - 如果组件级单独指定了 StorageClass，组件级配置优先。
-- `registry.harbor.enabled` 和 `registry.external.enabled` 只能二选一。
 - 如果启用了 `registry.external`，ROI 会为 Rainbond 生成 `Cluster.imageHub` 配置，并覆盖 `rainbond.values.Cluster.imageHub`。
 
 #### 3.3 执行部署
@@ -205,18 +193,28 @@ hosts:
 # 自动识别当前目录的 cluster.yaml
 roi up
 
+# 默认在线安装，节点直接在线拉镜像
+roi up
+
+# 显式离线安装
+roi up --mode offline
+
 # 或指定配置文件
 roi up -f production.yaml
 ```
 
+说明:
+
+- 多机集群安装时，请在 `cluster.yaml` 中的 `first server` 节点上执行 `roi up`
+- 这样后续 NFS/MySQL/Rainbond 阶段才能直接复用本机的 `/etc/rancher/rke2/rke2.yaml`
+
 **安装流程**:
 ```
-[1/6] prepare            → 环境校验 + 自动修复 + 修复后验证
-[2/6] lvm                → LVM 存储配置
-[3/6] rke2               → Kubernetes 集群安装
-[4/6] nfs                → NFS 存储配置
-[5/6] mysql              → MySQL 主从集群部署
-[6/6] rainbond           → Rainbond 平台部署
+[1/5] prepare            → 环境校验 + 自动修复 + 修复后验证
+[2/5] rke2               → Kubernetes 集群安装
+[3/5] nfs                → NFS 存储配置
+[4/5] mysql              → MySQL 主从集群部署
+[5/5] rainbond           → Rainbond 平台部署
 ```
 
 约 30-40 分钟完成全部安装。
@@ -227,17 +225,40 @@ ROI 支持单独执行任意安装阶段：
 
 ```bash
 # 只安装 RKE2
-roi up --rke2
+roi up --stage rke2
 
-# 重新安装 Rainbond
-roi up --rainbond
+# 只安装 RKE2 和 NFS
+roi up --stage rke2,nfs
+
+# 重新安装 Rainbond（顺序仍固定）
+roi up --stage rainbond,rke2
 ```
 
 说明:
 
 - `prepare` 是 `roi up` 的内置阶段，用户不再单独执行环境检查或系统优化。
-- 当使用 `--rke2`、`--mysql`、`--rainbond` 这类安装阶段时，ROI 仍会先执行 `prepare`。
-- 存储类操作仍可单独执行，例如 `--storage-lvm`、`--storage-nfs`、`--storage-nfs-provisioner`。
+- 当使用 `--stage` 时，ROI 仍会先执行 `prepare`，然后按固定顺序执行选中的阶段：`rke2 -> nfs -> mysql -> rainbond`。
+- `prepare` 不包含在 `--stage` 中，像 `--stage rke2,nfs` 只会执行 `prepare -> rke2 -> nfs`，不会执行 `mysql` 和 `rainbond`。
+
+### 5. 节点扩缩容
+
+从当前版本开始，节点生命周期统一收敛到 `roi up`：
+
+```bash
+# 显式新增节点
+roi up --add-nodes worker-2,worker-3
+
+# 显式删除工作节点
+roi up --prune-nodes worker-2
+```
+
+说明:
+
+- bare `roi up` 不会再根据 `cluster.yaml` 的节点变更自动扩缩容。
+- 如果 ROI 检测到 live cluster 和 `cluster.yaml` 存在节点 diff，会直接提示重新使用 `--add-nodes`、`--prune-nodes`，或二者组合。
+- `--add-nodes` 和 `--prune-nodes` 可组合用于同一次节点替换，但都不能和 `--stage`、`--single` 组合。
+- 使用 `--prune-nodes` 时，请先把节点从 `roleGroups` 移除，但保留 `hosts` 中的 SSH 信息；ROI 需要复用该节点的地址、用户和密码完成下线与卸载。
+- 离线扩容时，执行机本地必须已有 `offline-packages/` 中的 RKE2/Rainbond 离线包；如果集群启用了 NFS，共享存储目标节点还必须预先安装 `nfs-utils` 或 `nfs-common`。
 
 ## 📚 详细文档
 
@@ -253,31 +274,48 @@ roi up --rainbond
 # 单机模式
 roi up --single
 
-# 集群模式(自动识别 cluster.yaml)
+# 集群模式(自动识别 cluster.yaml，默认在线安装)
 roi up
+
+# 显式离线安装
+roi up --mode offline
 
 # 指定配置文件
 roi up -f production.yaml
 
+# 显式新增节点
+roi up --add-nodes worker-2,worker-3
+
+# 显式删除工作节点
+roi up --prune-nodes worker-2
+
 # 阶段化执行
-roi up --rke2
-roi up --rainbond
-roi up --storage-lvm
+roi up --stage rke2
+roi up --stage rke2,nfs,rainbond
 ```
 
 **主要Flags**:
 - `--single`: 单机安装模式(无需密码,无需配置)
 - `-f, --file`: 配置文件路径(默认 cluster.yaml)
+- `--mode`: 安装包模式，`online`(默认) 或 `offline`
+- `--add-nodes`: 显式指定要加入 live cluster 的节点列表
+- `--prune-nodes`: 显式指定要从 live cluster 中移除的工作节点列表
 - `--k8s-version`: Kubernetes 版本(仅单机模式)
 - `--rainbond-version`: Rainbond 版本(仅单机模式)
 
+**执行要求**:
+- 多机安装时，`roi up` 必须运行在 `cluster.yaml` 对应的 `first server` 节点上
+
 **阶段Flags**:
-- `--rke2`: 只执行 RKE2 安装
-- `--mysql`: 只执行 MySQL 安装
-- `--rainbond`: 只执行 Rainbond 安装
-- `--storage-lvm`: 只执行 LVM 存储配置
-- `--storage-nfs`: 只执行 NFS 服务端配置
-- `--storage-nfs-provisioner`: 只执行 NFS Provisioner 安装
+- `--stage`: 逗号分隔的阶段列表，可选值为 `rke2`、`nfs`、`mysql`、`rainbond`
+- `prepare` 不属于 `--stage`，只要指定了 `--stage`，ROI 仍会先自动执行 `prepare`
+- `--stage` 中的填写顺序不会影响真实执行顺序，始终按 `rke2 -> nfs -> mysql -> rainbond` 排序执行
+
+**节点生命周期 Flags**:
+- `--add-nodes` 和 `--prune-nodes` 只用于已有 live cluster 的扩缩容，不会触发整套安装 phase
+- `--add-nodes` 和 `--prune-nodes` 必须显式指定节点名，ROI 不会自动替你选择所有变更节点
+- 节点替换场景可同时传入 `--add-nodes` 和 `--prune-nodes`
+- 使用 `--prune-nodes` 时，先从 `roleGroups` 中移除目标节点，但保留 `hosts` 条目，直到节点完成下线
 
 ## 🔧 高级功能
 
@@ -285,7 +323,7 @@ roi up --storage-lvm
 
 ROI 在安装前会自动执行 `prepare` 阶段，包含：
 
-**环境校验**: 拓扑、节点可达性、系统前提、安装路径空间、LVM 设备等
+**环境校验**: 拓扑、节点可达性、系统前提、安装路径空间等
 
 **自动修复**: swap、sysctl / kernel modules、limits 等 ROI 可安全托管的系统项
 
@@ -314,13 +352,13 @@ bash script/prepare-smoke.sh
 - **自动复制**: 数据自动同步到 Slave
 - **持久化**: hostPath 方式存储在 `/opt/rainbond/mysql`
 
-### Harbor 镜像仓库
+### 外部镜像仓库
 
-启用 Harbor 后，ROI 会通过 Helm 部署 Harbor：
+如果配置了 `registry.external`，ROI 会把该仓库写入 Rainbond 的 `Cluster.imageHub` 配置：
 
-- **默认端口**: 30003 (HTTPS), 30002 (HTTP)
-- **默认账号**: admin
-- **默认密码**: 在配置中指定或自动生成
+- **domain**: 镜像仓库域名
+- **namespace**: 默认镜像命名空间
+- **username/password**: 镜像拉取认证信息
 
 ## 📊 安装后验证
 
@@ -359,7 +397,7 @@ http://<gateway-node-ip>:7070
 2. **Prepare 阶段失败**: 根据终端输出修复阻断项后重新执行 `roi up`
 3. **RKE2 安装失败**: ROI 会在终端直接输出阶段进度、关键日志摘录、可能原因和详情日志命令
 4. **MySQL 初始化失败**: 查看 MySQL Pod 日志和数据目录权限
-5. **Harbor 安装超时**: 检查 Pod 状态和 Helm release
+5. **外部镜像仓库拉取失败**: 检查 `registry.external` 配置、网络连通性和认证信息
 
 ## 📖 更多文档
 
@@ -386,7 +424,6 @@ http://<gateway-node-ip>:7070
 ## 🙏 致谢
 
 - [RKE2](https://docs.rke2.io/) - Kubernetes 发行版
-- [Harbor](https://goharbor.io/) - 镜像仓库
 - [Rainbond](https://www.rainbond.com/) - 云原生应用平台
 
 ## 📞 支持

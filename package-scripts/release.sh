@@ -24,7 +24,7 @@ download_image() {
     "${IMAGE_DOMAIN}/${IMAGE_NAMESPACE}/minio:RELEASE.2023-10-24T04-42-36Z"
     "${IMAGE_DOMAIN}/${IMAGE_NAMESPACE}/rbd-db:8.0.19"
     "${IMAGE_DOMAIN}/${IMAGE_NAMESPACE}/registry:2.6.2"
-    "${IMAGE_DOMAIN}/${IMAGE_NAMESPACE}/alpine:latest"
+    "${IMAGE_DOMAIN}/${IMAGE_NAMESPACE}/alpine:3"
     "${IMAGE_DOMAIN}/${IMAGE_NAMESPACE}/mysql:8.0.40-debian-12-r5"
     "${IMAGE_DOMAIN}/${IMAGE_NAMESPACE}/nfs-subdir-external-provisioner:v4.0.2"
   )

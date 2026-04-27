@@ -12,7 +12,7 @@ import (
 // - First master node (control plane protection)
 // - All etcd nodes (data protection)
 func ValidateNode(cluster *v1alpha1.Cluster, nodeName string) error {
-	logger.Log.Infof("Validating node: %s", nodeName)
+	logger.Log.Debugf("Validating node: %s", nodeName)
 
 	// 1. Check if node exists in configuration
 	host := cluster.FindHost(nodeName)
@@ -31,7 +31,7 @@ func ValidateNode(cluster *v1alpha1.Cluster, nodeName string) error {
 		return fmt.Errorf("cannot delete etcd node: %s (data loss risk). To remove etcd nodes, use 'roi delete cluster'", nodeName)
 	}
 
-	logger.Log.Info("✓ Node validation passed")
+	logger.Log.Debug("✓ Node validation passed")
 	return nil
 }
 

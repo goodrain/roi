@@ -21,13 +21,18 @@ import (
 
 // Installer manages RKE2 installation
 type Installer struct {
-	version        string
-	token          string
-	serverConfig   *ServerConfig
-	registryConfig *RegistryConfig
-	mirrorBaseURL  string
-	packageMode    string
+	version                   string
+	rainbondVersion           string
+	token                     string
+	serverConfig              *ServerConfig
+	registryConfig            *RegistryConfig
+	mirrorBaseURL             string
+	packageMode               string
+	onlineBootstrapDir        string
+	allowDeferredSystemAddons bool
 }
+
+var waitForAgentServiceReadyStep = WaitForAgentServiceReady
 
 // NewInstaller creates a new RKE2 installer
 func NewInstaller(rke2Version, token string) *Installer {
@@ -47,12 +52,14 @@ func NewInstallerWithMirror(rke2Version, token, mirrorBaseURL string) *Installer
 	}
 
 	return &Installer{
-		version:        rke2Version,
-		token:          token,
-		serverConfig:   NewDefaultServerConfig(token),
-		registryConfig: NewDefaultRegistryConfig(), // Set default registry config for Rainbond
-		mirrorBaseURL:  mirrorBaseURL,
-		packageMode:    "offline",
+		version:            rke2Version,
+		rainbondVersion:    version.RainbondVersion,
+		token:              token,
+		serverConfig:       NewDefaultServerConfig(token),
+		registryConfig:     NewDefaultRegistryConfig(), // Set default registry config for Rainbond
+		mirrorBaseURL:      mirrorBaseURL,
+		packageMode:        "offline",
+		onlineBootstrapDir: "./offline-packages",
 	}
 }
 
@@ -72,6 +79,26 @@ func (i *Installer) SetPackageMode(mode string) {
 		return
 	}
 	i.packageMode = mode
+}
+
+func (i *Installer) SetRainbondVersion(ver string) {
+	ver = strings.TrimSpace(ver)
+	if ver == "" {
+		return
+	}
+	i.rainbondVersion = ver
+}
+
+func (i *Installer) SetOnlineBootstrapDir(dir string) {
+	dir = strings.TrimSpace(dir)
+	if dir == "" {
+		return
+	}
+	i.onlineBootstrapDir = dir
+}
+
+func (i *Installer) SetAllowDeferredSystemAddons(allow bool) {
+	i.allowDeferredSystemAddons = allow
 }
 
 func (i *Installer) usesOfflineArtifacts() bool {
@@ -527,6 +554,12 @@ func (i *Installer) InstallAgent(conn Connection, serverURL string, hostName, in
 		return err
 	}
 
+	// Treat the early agent-service probe as advisory. Slower nodes can still
+	// join successfully during the later cluster-level readiness wait.
+	if err := waitForAgentServiceReadyStep(conn, hostName, externalIP, 30); err != nil {
+		logger.Log.Warnf("[%s] rke2-agent is still starting: %v", conn.GetHost(), err)
+	}
+
 	logger.Log.Infof("[%s] RKE2 agent installed successfully", conn.GetHost())
 	return nil
 }
@@ -557,7 +590,7 @@ func (i *Installer) createDirectories(conn Connection) error {
 // For remote hosts, it uploads artifacts via SSH before installation.
 func (i *Installer) installRKE2UsingScript(conn Connection, installType string, includeOfflineImages bool) error {
 	if !i.usesOfflineArtifacts() {
-		return i.installRKE2OnlineUsingScript(conn, installType)
+		return i.installRKE2OnlineUsingScript(conn, installType, includeOfflineImages)
 	}
 
 	logger.Log.Infof("[%s] Installing RKE2 %s using offline artifacts...", conn.GetHost(), installType)
@@ -565,9 +598,11 @@ func (i *Installer) installRKE2UsingScript(conn Connection, installType string, 
 	// Unified artifacts directory (no version subdirectory)
 	artifactsDir := "/tmp/rke2-artifacts"
 
-	// Check if this is a localhost installation
+	// Use the connection mode instead of host string heuristics so the
+	// bootstrap node can skip self-upload even when its inventory name is
+	// not "localhost".
 	host := conn.GetHost()
-	isLocalhost := isLocalHost(host)
+	isLocalhost := conn.IsLocal()
 
 	var artifactPath string
 	if isLocalhost {
@@ -682,8 +717,14 @@ func (i *Installer) installRKE2UsingScript(conn Connection, installType string, 
 	return nil
 }
 
-func (i *Installer) installRKE2OnlineUsingScript(conn Connection, installType string) error {
+func (i *Installer) installRKE2OnlineUsingScript(conn Connection, installType string, includeBootstrapImages bool) error {
 	logger.Log.Infof("[%s] Installing RKE2 %s using online resources...", conn.GetHost(), installType)
+
+	if includeBootstrapImages {
+		if err := i.stageOnlineBootstrapImages(conn); err != nil {
+			return err
+		}
+	}
 
 	installCmd := i.buildOnlineInstallCommand(installType)
 	logger.Log.Infof("[%s] Running online installation: %s", conn.GetHost(), i.buildOnlineInstallSummary(installType))
@@ -735,6 +776,49 @@ func (i *Installer) installRKE2OnlineUsingScript(conn Connection, installType st
 	}
 
 	logger.Log.Infof("[%s] RKE2 %s installed and started", conn.GetHost(), installType)
+	return nil
+}
+
+func (i *Installer) stageOnlineBootstrapImages(conn Connection) error {
+	if _, _, err := conn.RunCommand(fmt.Sprintf("mkdir -p %s", RKE2AgentImagesDir)); err != nil {
+		return fmt.Errorf("failed to create online bootstrap image directory: %w", err)
+	}
+
+	arch := detectLocalArch()
+	if !conn.IsLocal() {
+		detectedArch, err := detectRemoteArch(conn)
+		if err != nil {
+			return fmt.Errorf("failed to detect remote architecture for online bootstrap images: %w", err)
+		}
+		arch = detectedArch
+	}
+
+	imagePkgs, err := selectOnlineBootstrapImagePackages(i.version, i.rainbondVersion, arch)
+	if err != nil {
+		return err
+	}
+
+	for _, imagePkg := range imagePkgs {
+		localPath := filepath.Join(i.onlineBootstrapDir, imagePkg.Name)
+		if _, err := os.Stat(localPath); err != nil {
+			return fmt.Errorf("online bootstrap image %s not found in %s: %w", imagePkg.Name, i.onlineBootstrapDir, err)
+		}
+
+		remotePath := filepath.Join(RKE2AgentImagesDir, imagePkg.Name)
+		logger.Log.Infof("[%s] Staging online bootstrap image %s to %s", conn.GetHost(), imagePkg.Name, remotePath)
+		if conn.IsLocal() {
+			cmd := fmt.Sprintf("cp %s %s", localPath, remotePath)
+			if _, _, err := conn.RunCommand(cmd); err != nil {
+				return fmt.Errorf("failed to stage online bootstrap image %s locally: %w", imagePkg.Name, err)
+			}
+			continue
+		}
+
+		if err := conn.Upload(localPath, remotePath); err != nil {
+			return fmt.Errorf("failed to upload online bootstrap image %s: %w", imagePkg.Name, err)
+		}
+	}
+
 	return nil
 }
 
@@ -942,7 +1026,9 @@ func (i *Installer) waitServerReadyWithReporter(conn Connection, ctx diagnostics
 		snap, _ := diagnostics.CollectServerSnapshot(conn, ctx)
 		stage := determineServerWaitStage(snap)
 
-		if stage == diagnostics.StageWaitKubeSystemPods && snap.KubeSystemTotalPods > 0 && snap.KubeSystemReadyPods >= snap.KubeSystemTotalPods {
+		if stage == diagnostics.StageWaitKubeSystemPods && snap.KubeSystemTotalPods > 0 &&
+			(snap.KubeSystemReadyPods >= snap.KubeSystemTotalPods ||
+				(i.allowDeferredSystemAddons && hasOnlyDeferredSystemAddonsPending(snap))) {
 			progress.Success("RKE2 server is ready")
 			return nil
 		}
@@ -968,6 +1054,38 @@ func determineServerWaitStage(snap diagnostics.ProbeSnapshot) diagnostics.Stage 
 		return diagnostics.StageWaitAPIReady
 	}
 	return diagnostics.StageWaitKubeSystemPods
+}
+
+func hasOnlyDeferredSystemAddonsPending(snap diagnostics.ProbeSnapshot) bool {
+	if len(snap.NotReadyPods) == 0 {
+		return false
+	}
+
+	for _, pod := range snap.NotReadyPods {
+		if !isDeferredSystemAddonPod(pod.Name) {
+			return false
+		}
+	}
+
+	return true
+}
+
+func isDeferredSystemAddonPod(name string) bool {
+	deferredPrefixes := []string{
+		"helm-install-rke2-",
+		"rke2-coredns-rke2-coredns-autoscaler-",
+		"rke2-metrics-server-",
+		"rke2-snapshot-controller-",
+		"rke2-snapshot-validation-webhook-",
+	}
+
+	for _, prefix := range deferredPrefixes {
+		if strings.HasPrefix(name, prefix) {
+			return true
+		}
+	}
+
+	return false
 }
 
 func (i *Installer) buildFailureDiagnosis(conn Connection, stage diagnostics.Stage, ctx diagnostics.Context, serviceName string, outputs ...string) *diagnostics.Diagnosis {

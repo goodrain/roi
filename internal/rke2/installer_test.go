@@ -2,6 +2,8 @@ package rke2
 
 import (
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -19,6 +21,7 @@ type scriptedResponse struct {
 
 type scriptedConnection struct {
 	host      string
+	local     bool
 	responses map[string][]scriptedResponse
 	commands  []string
 	uploads   []string
@@ -54,6 +57,10 @@ func (s *scriptedConnection) ReadFile(path string) (string, error) {
 
 func (s *scriptedConnection) GetHost() string {
 	return s.host
+}
+
+func (s *scriptedConnection) IsLocal() bool {
+	return s.local
 }
 
 func TestWaitServerReadyWithReporterShowsProgress(t *testing.T) {
@@ -156,20 +163,126 @@ func TestWaitServerReadyWithReporterShowsProgress(t *testing.T) {
 	}
 }
 
+func TestWaitServerReadyWithReporterAllowsDeferredSystemAddons(t *testing.T) {
+	t.Parallel()
+	logger.InitForTest()
+
+	conn := &scriptedConnection{
+		host: "master1",
+		responses: map[string][]scriptedResponse{
+			"systemctl is-active rke2-server": {
+				{stdout: "active\n"},
+				{stdout: "active\n"},
+				{stdout: "active\n"},
+			},
+			"test -f /etc/rancher/rke2/rke2.yaml": {
+				{stdout: "yes\n"},
+				{stdout: "yes\n"},
+				{stdout: "yes\n"},
+			},
+			"grep -q ':9345 '": {
+				{stdout: "yes\n"},
+				{stdout: "yes\n"},
+				{stdout: "yes\n"},
+			},
+			"grep -q ':6443 '": {
+				{stdout: "yes\n"},
+				{stdout: "yes\n"},
+				{stdout: "yes\n"},
+			},
+			"/var/lib/rancher/rke2/bin/kubectl --kubeconfig /etc/rancher/rke2/rke2.yaml get nodes --no-headers": {
+				{stdout: "master1 Ready control-plane 1m v1.30.0\n"},
+				{stdout: "master1 Ready control-plane 1m v1.30.0\n"},
+				{stdout: "master1 Ready control-plane 1m v1.30.0\n"},
+			},
+			"/var/lib/rancher/rke2/bin/kubectl --kubeconfig /etc/rancher/rke2/rke2.yaml get pods -n kube-system --no-headers": {
+				{stdout: "coredns-abc 1/1 Running 0 1m\nhelm-install-rke2-metrics-server-5vqp7 0/1 Pending 0 1m\nhelm-install-rke2-snapshot-controller-rn48w 0/1 Pending 0 1m\nrke2-coredns-rke2-coredns-autoscaler-abc 0/1 Pending 0 1m\n"},
+				{stdout: "coredns-abc 1/1 Running 0 1m\nhelm-install-rke2-metrics-server-5vqp7 0/1 Pending 0 1m\nhelm-install-rke2-snapshot-controller-rn48w 0/1 Pending 0 1m\nrke2-coredns-rke2-coredns-autoscaler-abc 0/1 Pending 0 1m\n"},
+				{stdout: "coredns-abc 1/1 Running 0 1m\nhelm-install-rke2-metrics-server-5vqp7 0/1 Pending 0 1m\nhelm-install-rke2-snapshot-controller-rn48w 0/1 Pending 0 1m\nrke2-coredns-rke2-coredns-autoscaler-abc 0/1 Pending 0 1m\n"},
+			},
+			"df -Pk /var/lib/rancher/rke2": {
+				{stdout: "Filesystem 1024-blocks Used Available Capacity Mounted on\n/dev/vda1 104857600 52428800 52428800 50% /\n"},
+				{stdout: "Filesystem 1024-blocks Used Available Capacity Mounted on\n/dev/vda1 104857600 52428800 52428800 50% /\n"},
+			},
+			"free -m": {
+				{stdout: "               total        used        free      shared  buff/cache   available\nMem:            4096        2048         256          64        1792        1024\n"},
+				{stdout: "               total        used        free      shared  buff/cache   available\nMem:            4096        2048         256          64        1792        1024\n"},
+			},
+			"test -f /etc/rancher/rke2/registries.yaml": {
+				{stdout: "yes\n"},
+				{stdout: "yes\n"},
+			},
+			"systemctl status rke2-server --no-pager -l": {
+				{stdout: "Active: active (running)\n"},
+				{stdout: "Active: active (running)\n"},
+			},
+			"journalctl -u rke2-server -n 200 --no-pager": {
+				{stdout: "startup ok\n"},
+				{stdout: "startup ok\n"},
+			},
+		},
+	}
+
+	var outputs []string
+	installer := NewInstaller("v1.30.0", "token")
+	installer.SetAllowDeferredSystemAddons(true)
+	err := installer.waitServerReadyWithReporter(
+		conn,
+		diagnostics.Context{Role: diagnostics.RoleServer, Host: "master1", StepTitle: "Install first server"},
+		3*time.Second,
+		time.Millisecond,
+		func(msg string) {
+			outputs = append(outputs, msg)
+		},
+	)
+	if err != nil {
+		t.Fatalf("waitServerReadyWithReporter() error = %v", err)
+	}
+
+	joined := strings.Join(outputs, "\n")
+	if !strings.Contains(joined, "success: [master1] RKE2 server is ready") {
+		t.Fatalf("got output=%q, want success with deferred addons pending", joined)
+	}
+}
+
 func TestInstallRKE2UsingScriptUsesOnlineCommandInOnlineMode(t *testing.T) {
 	t.Parallel()
 	logger.InitForTest()
 
 	conn := &scriptedConnection{
 		host:      "master1",
+		local:     true,
 		responses: map[string][]scriptedResponse{},
+	}
+
+	stagingDir := t.TempDir()
+	arch := detectLocalArch()
+	for _, name := range []string{
+		"rke2-images.linux-" + arch + ".tar.zst",
+		"rainbond-images-" + arch + ".tar.zst",
+	} {
+		if err := os.WriteFile(filepath.Join(stagingDir, name), []byte("stub"), 0644); err != nil {
+			t.Fatalf("WriteFile(%s) error = %v", name, err)
+		}
 	}
 
 	installer := NewInstallerWithMirror("v1.30.4+rke2r1", "token", RKE2BinaryURLCN)
 	installer.SetPackageMode("online")
+	installer.SetRainbondVersion("v6.7.1-release")
+	installer.SetOnlineBootstrapDir(stagingDir)
 
 	if err := installer.installRKE2UsingScript(conn, "server", true); err != nil {
 		t.Fatalf("installRKE2UsingScript() error = %v, want nil", err)
+	}
+
+	for _, want := range []string{
+		"mkdir -p /var/lib/rancher/rke2/agent/images",
+		"cp " + filepath.Join(stagingDir, "rke2-images.linux-"+arch+".tar.zst") + " /var/lib/rancher/rke2/agent/images/rke2-images.linux-" + arch + ".tar.zst",
+		"cp " + filepath.Join(stagingDir, "rainbond-images-"+arch+".tar.zst") + " /var/lib/rancher/rke2/agent/images/rainbond-images-" + arch + ".tar.zst",
+	} {
+		if !containsCommandSubstring(conn.commands, want) {
+			t.Fatalf("commands=%v, want %q", conn.commands, want)
+		}
 	}
 
 	if !containsCommandSubstring(conn.commands, "INSTALL_RKE2_ARTIFACT_URL='https://pkg.rainbond.com/rke2/releases/download' sh /tmp/rke2-install.sh") {
@@ -272,6 +385,99 @@ func TestInstallRKE2UsingScriptSkipsImageUploadsForAdditionalNodeInOfflineMode(t
 		if !containsUpload(conn.uploads, want) {
 			t.Fatalf("uploads=%v, want %q", conn.uploads, want)
 		}
+	}
+}
+
+func TestInstallRKE2UsingScriptSkipsSelfUploadForLocalBootstrapNode(t *testing.T) {
+	t.Parallel()
+	logger.InitForTest()
+
+	conn := &scriptedConnection{
+		host:      "node-1",
+		local:     true,
+		responses: map[string][]scriptedResponse{},
+	}
+
+	installer := NewInstaller("v1.30.4+rke2r1", "token")
+	installer.SetPackageMode("offline")
+
+	if err := installer.installRKE2UsingScript(conn, "server", true); err != nil {
+		t.Fatalf("installRKE2UsingScript() error = %v, want nil", err)
+	}
+
+	if len(conn.uploads) != 0 {
+		t.Fatalf("uploads=%v, want no uploads for local bootstrap node", conn.uploads)
+	}
+	if !containsCommandSubstring(conn.commands, "INSTALL_RKE2_ARTIFACT_PATH=/tmp/rke2-artifacts") {
+		t.Fatalf("commands=%v, want offline artifact path command", conn.commands)
+	}
+}
+
+func TestInstallAgentWaitsForAgentServiceToBecomeActive(t *testing.T) {
+	logger.InitForTest()
+
+	conn := &scriptedConnection{
+		host: "worker1",
+		responses: map[string][]scriptedResponse{
+			"which rke2 2>/dev/null": {
+				{err: errors.New("not found")},
+			},
+			"systemctl is-active rke2-agent": {
+				{stdout: "inactive\n"},
+				{stdout: "active\n"},
+			},
+			"systemctl status rke2-agent --no-pager -l": {
+				{stdout: "Active: active (running)\n"},
+			},
+			"journalctl -u rke2-agent -n 200 --no-pager": {
+				{stdout: "startup ok\n"},
+			},
+		},
+	}
+
+	installer := NewInstallerWithMirror("v1.30.4+rke2r1", "token", RKE2BinaryURLCN)
+	installer.SetPackageMode("online")
+
+	if err := installer.InstallAgent(conn, "https://server:9345", "worker1", "10.0.0.11", "10.0.0.11"); err != nil {
+		t.Fatalf("InstallAgent() error = %v", err)
+	}
+
+	if !containsCommandSubstring(conn.commands, "systemctl is-active rke2-agent") {
+		t.Fatalf("commands=%v, want agent service readiness check", conn.commands)
+	}
+}
+
+func TestInstallAgentContinuesWhenInitialServiceWaitTimesOut(t *testing.T) {
+	logger.InitForTest()
+
+	conn := &scriptedConnection{
+		host: "worker1",
+		responses: map[string][]scriptedResponse{
+			"which rke2 2>/dev/null": {
+				{err: errors.New("not found")},
+			},
+		},
+	}
+
+	originalWait := waitForAgentServiceReadyStep
+	defer func() {
+		waitForAgentServiceReadyStep = originalWait
+	}()
+
+	waitCalls := 0
+	waitForAgentServiceReadyStep = func(conn Connection, nodeName, address string, timeout int) error {
+		waitCalls++
+		return errors.New("timeout waiting for rke2-agent service to become active")
+	}
+
+	installer := NewInstallerWithMirror("v1.30.4+rke2r1", "token", RKE2BinaryURLCN)
+	installer.SetPackageMode("online")
+
+	if err := installer.InstallAgent(conn, "https://server:9345", "worker1", "10.0.0.11", "10.0.0.11"); err != nil {
+		t.Fatalf("InstallAgent() error = %v, want nil when the initial service wait only times out", err)
+	}
+	if waitCalls != 1 {
+		t.Fatalf("waitCalls = %d, want 1", waitCalls)
 	}
 }
 

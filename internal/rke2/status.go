@@ -132,6 +132,26 @@ func WaitForAdditionalServerReady(nodeConn, clusterConn Connection, nodeName, ad
 	)
 }
 
+// WaitForAgentServiceReady waits for the local rke2-agent service to become active before moving on.
+func WaitForAgentServiceReady(conn Connection, nodeName, address string, timeout int) error {
+	ctx := diagnostics.Context{
+		Operation: diagnostics.OperationUp,
+		Role:      diagnostics.RoleAgent,
+		Host:      nodeName,
+		Address:   address,
+		StepTitle: "Wait agent service active",
+	}
+	return waitForAgentServiceReadyWithReporter(
+		conn,
+		ctx,
+		time.Duration(timeout)*time.Second,
+		2*time.Second,
+		func(msg string) {
+			fmt.Println(msg)
+		},
+	)
+}
+
 func waitForAdditionalServerReadyWithReporter(nodeConn, clusterConn Connection, nodeName, address string, timeout, interval time.Duration, report func(string)) error {
 	if report == nil {
 		report = func(string) {}
@@ -180,6 +200,39 @@ func waitForAdditionalServerReadyWithReporter(nodeConn, clusterConn Connection, 
 	}
 
 	return fmt.Errorf("timeout waiting for server %s to join cluster", nodeName)
+}
+
+func waitForAgentServiceReadyWithReporter(conn Connection, ctx diagnostics.Context, timeout, interval time.Duration, report func(string)) error {
+	if report == nil {
+		report = func(string) {}
+	}
+
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		if IsAgentRunning(conn) {
+			return nil
+		}
+		time.Sleep(interval)
+	}
+
+	snap, _ := diagnostics.CollectAgentSnapshot(conn, ctx)
+	diag := &diagnostics.Diagnosis{
+		Stage: diagnostics.StageWaitServiceActive,
+		PossibleCauses: []string{
+			"RKE2 agent service did not become active in time.",
+		},
+		WhatToCheck: []string{
+			"Check the rke2-agent service status and recent journal logs.",
+			"Confirm registry, network, and system prerequisites on the worker node.",
+		},
+		DetailCommands: diagnostics.BuildDetailCommands(ctx, RKE2AgentService),
+	}
+	diag.EvidenceLines = append(diag.EvidenceLines, fmt.Sprintf("service_active=%t", snap.ServiceActive))
+	diag.EvidenceLines = append(diag.EvidenceLines, limitedLines(snap.ServiceStatusLines, 2)...)
+	diag.EvidenceLines = append(diag.EvidenceLines, limitedLines(snap.JournalHighlights, 4)...)
+
+	report(diagnostics.RenderFailureSummary(ctx, diag))
+	return diagnostics.Wrap(fmt.Errorf("timeout waiting for rke2-agent service to become active"), diagnostics.StageWaitServiceActive, ctx, diag)
 }
 
 func waitForNodesWithReporter(conn Connection, expectedCount int, ctx diagnostics.Context, timeout, interval time.Duration, report func(string)) error {
@@ -245,6 +298,13 @@ func waitLabel(value bool, yes, no string) string {
 		return yes
 	}
 	return no
+}
+
+func limitedLines(lines []string, limit int) []string {
+	if limit <= 0 || len(lines) <= limit {
+		return append([]string(nil), lines...)
+	}
+	return append([]string(nil), lines[:limit]...)
 }
 
 // PrintStatus prints cluster status in a readable format

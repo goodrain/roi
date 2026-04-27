@@ -5,7 +5,8 @@ type Cluster struct {
 	Hosts       []HostConfig      `yaml:"hosts"`
 	RoleGroups  RoleGroups        `yaml:"roleGroups"`
 	InstallMode InstallModeConfig `yaml:"installMode,omitempty"` // Installation mode (online/offline/auto)
-	Kubernetes  KubernetesConfig  `yaml:"kubernetes,omitempty"`  // Kubernetes config (optional, uses defaults if not specified)
+	ROI         ROIConfig         `yaml:"roi,omitempty"`
+	Kubernetes  KubernetesConfig  `yaml:"kubernetes,omitempty"` // Kubernetes config (optional, uses defaults if not specified)
 	Storage     StorageConfig     `yaml:"storage,omitempty"`
 	Registry    RegistryConfig    `yaml:"registry,omitempty"`
 	Database    DatabaseConfig    `yaml:"database,omitempty"`
@@ -29,7 +30,7 @@ type RoleGroups struct {
 	Etcd       []string `yaml:"etcd,omitempty"`        // etcd nodes
 	Master     []string `yaml:"master,omitempty"`      // master nodes (control-plane)
 	Worker     []string `yaml:"worker,omitempty"`      // worker nodes
-	NFSServer  []string `yaml:"nfs-server,omitempty"`  // NFS server node (only one allowed)
+	NFSServer  []string `yaml:"nfs-server,omitempty"`  // Internal NFS node (only one allowed)
 	RbdGateway []string `yaml:"rbd-gateway,omitempty"` // Rainbond gateway nodes
 	RbdChaos   []string `yaml:"rbd-chaos,omitempty"`   // Rainbond chaos nodes
 }
@@ -38,6 +39,12 @@ type RoleGroups struct {
 type InstallModeConfig struct {
 	OfflinePkgDir string        `yaml:"offlinePkgDir,omitempty"` // Offline package directory (default: ./)
 	Mirrors       MirrorsConfig `yaml:"mirrors,omitempty"`       // Mirror repositories for online mode
+}
+
+// ROIConfig defines ROI runtime metadata and telemetry configuration.
+type ROIConfig struct {
+	EnterpriseID     string `yaml:"enterpriseID,omitempty"`
+	RequestServerURL string `yaml:"requestServerURL,omitempty"`
 }
 
 // MirrorsConfig defines mirror repositories for different components
@@ -82,7 +89,7 @@ func (c *StorageOfflineConfig) IsOfflineMode() bool {
 // NFSConfig defines NFS storage configuration
 type NFSConfig struct {
 	Enabled      bool        `yaml:"enabled"`
-	Server       string      `yaml:"server,omitempty"` // External NFS server IP (leave empty to use internal nfs-server node from roleGroups)
+	Server       string      `yaml:"server,omitempty"` // External NFS server IP (leave empty to use the internal roleGroups.nfs-server node)
 	SharePath    string      `yaml:"sharePath"`        // NFS share path (e.g., /share/kubernetes)
 	StorageClass NFSSCConfig `yaml:"storageClass,omitempty"`
 }

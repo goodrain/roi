@@ -22,6 +22,9 @@ type Connection interface {
 
 	// GetHost returns the host address
 	GetHost() string
+
+	// IsLocal reports whether commands execute on the current machine without SSH.
+	IsLocal() bool
 }
 
 // ScopeConnectionAdapter adapts scope.SSHConnectionImpl to Connection interface
@@ -61,6 +64,11 @@ func (a *ScopeConnectionAdapter) ReadFile(path string) (string, error) {
 // GetHost returns the host address
 func (a *ScopeConnectionAdapter) GetHost() string {
 	return a.host
+}
+
+// IsLocal reports whether the underlying scope connection executes locally.
+func (a *ScopeConnectionAdapter) IsLocal() bool {
+	return a.conn.IsLocal()
 }
 
 // Helper functions for common operations

@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/rainbond/rainbond-offline-installer/pkg/cluster/status"
 	"github.com/rainbond/rainbond-offline-installer/pkg/config/v1alpha1"
 	"github.com/rainbond/rainbond-offline-installer/pkg/logger"
 	"github.com/rainbond/rainbond-offline-installer/pkg/scope"
@@ -15,7 +14,7 @@ func AddSingleNode(clusterScope *scope.ClusterScope, nodeName string, skipConfir
 	cluster := clusterScope.Cluster
 
 	// Step 1: Validate node exists in config
-	logger.Log.Info("=== Validating Node Configuration ===")
+	logAddNodeSection("Validating Node Configuration")
 	nodeHost := cluster.FindHost(nodeName)
 	if nodeHost == nil {
 		return fmt.Errorf("node '%s' not found in cluster.yaml", nodeName)
@@ -30,10 +29,8 @@ func AddSingleNode(clusterScope *scope.ClusterScope, nodeName string, skipConfir
 	logger.Log.Infof("  Roles: %v", roles)
 
 	// Step 2: Detect cluster status
-	logger.Log.Info("")
-	logger.Log.Info("=== Detecting Cluster Status ===")
-	detector := status.NewDetector(cluster, clusterScope.SSHManager)
-	clusterStatus, err := detector.DetectClusterStatus()
+	logAddNodeSection("Detecting Cluster Status")
+	clusterStatus, err := detectClusterStatusStep(cluster, clusterScope.SSHManager)
 	if err != nil {
 		return fmt.Errorf("failed to detect cluster status: %w", err)
 	}
@@ -52,12 +49,10 @@ func AddSingleNode(clusterScope *scope.ClusterScope, nodeName string, skipConfir
 		return fmt.Errorf("node '%s' already exists in the cluster", nodeName)
 	}
 
-	logger.Log.Info("")
 	logger.Log.Infof("✓ Node '%s' is not in cluster, ready to add", nodeName)
 
 	// Step 4: Confirmation prompt
 	if !skipConfirm {
-		logger.Log.Info("")
 		logger.Log.Infof("This will add node '%s' with roles %v to the cluster", nodeName, roles)
 		fmt.Print("Continue with addition? [y/N]: ")
 
@@ -72,23 +67,20 @@ func AddSingleNode(clusterScope *scope.ClusterScope, nodeName string, skipConfir
 	}
 
 	// Step 5: Prepare system dependencies
-	logger.Log.Info("")
-	logger.Log.Info("=== Preparing System Dependencies ===")
-	if err := PrepareSystemDependencies(clusterScope, []*v1alpha1.HostConfig{nodeHost}); err != nil {
+	logAddNodeSection("Preparing System Dependencies")
+	if err := prepareSystemDependenciesStep(clusterScope, []*v1alpha1.HostConfig{nodeHost}); err != nil {
 		logger.Log.Warnf("Failed to prepare dependencies: %v (continuing anyway)", err)
 	}
 
 	// Step 6: Prepare node
-	logger.Log.Info("")
-	logger.Log.Info("=== Preparing Node ===")
-	if err := PrepareNodeSystem(clusterScope, nodeHost); err != nil {
+	logAddNodeSection("Preparing Node")
+	if err := prepareNodeSystemStep(clusterScope, nodeHost); err != nil {
 		return fmt.Errorf("failed to prepare node: %w", err)
 	}
 
 	// Step 7: Install RKE2
-	logger.Log.Info("")
-	logger.Log.Info("=== Installing RKE2 ===")
-	if err := installRKE2OnNode(clusterScope, nodeHost, clusterStatus); err != nil {
+	logAddNodeNodePhase(nodeName, 1, 1, "Installing RKE2")
+	if err := installNodeStep(clusterScope, nodeHost, clusterStatus, ""); err != nil {
 		logger.Log.Info(renderAddNodeSummary("Add node summary", []NodeSummary{
 			{Name: nodeName, Status: "failed", Stage: "install rke2"},
 		}))
@@ -96,9 +88,8 @@ func AddSingleNode(clusterScope *scope.ClusterScope, nodeName string, skipConfir
 	}
 
 	// Step 8: Wait for node to be ready
-	logger.Log.Info("")
-	logger.Log.Info("=== Waiting for Node to be Ready ===")
-	if err := waitForNodesReady(clusterScope, []*v1alpha1.HostConfig{nodeHost}, clusterStatus); err != nil {
+	logAddNodeSection("Waiting for Node to be Ready")
+	if err := waitNodesReadyStep(clusterScope, []*v1alpha1.HostConfig{nodeHost}, clusterStatus); err != nil {
 		logger.Log.Info(renderAddNodeSummary("Add node summary", []NodeSummary{
 			{Name: nodeName, Status: "failed", Stage: "wait node ready"},
 		}))
@@ -106,9 +97,8 @@ func AddSingleNode(clusterScope *scope.ClusterScope, nodeName string, skipConfir
 	}
 
 	// Step 9: Configure node
-	logger.Log.Info("")
-	logger.Log.Info("=== Configuring Node ===")
-	if err := configureNewNodes(clusterScope, []*v1alpha1.HostConfig{nodeHost}, clusterStatus); err != nil {
+	logAddNodeSection("Configuring Node")
+	if err := configureNodesStep(clusterScope, []*v1alpha1.HostConfig{nodeHost}, clusterStatus); err != nil {
 		logger.Log.Warnf("Failed to configure node: %v", err)
 	}
 

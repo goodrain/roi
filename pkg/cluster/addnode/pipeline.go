@@ -11,14 +11,33 @@ import (
 	"github.com/rainbond/rainbond-offline-installer/pkg/scope"
 )
 
+type ExecutionOptions struct {
+	SkipConfirm bool
+	PackageMode string
+}
+
+var (
+	detectClusterStatusStep = func(cluster *v1alpha1.Cluster, sshManager scope.SSHManager) (*status.ClusterStatus, error) {
+		return status.NewDetector(cluster, sshManager).DetectClusterStatus()
+	}
+	prepareRKE2ArtifactsStep = func(cluster *v1alpha1.Cluster, packageMode string) error {
+		return rke2.NewService(cluster, packageMode).PrepareLocal()
+	}
+	prepareSystemDependenciesStep = PrepareSystemDependencies
+	prepareNodesConcurrentlyStep  = PrepareNodesConcurrently
+	prepareNodeSystemStep         = PrepareNodeSystem
+	installNodeStep               = installRKE2OnNode
+	waitNodesReadyStep            = waitForNodesReady
+	configureNodesStep            = configureNewNodes
+)
+
 // AddAllNodes adds all new nodes to an existing cluster
 func AddAllNodes(clusterScope *scope.ClusterScope, skipConfirm bool) error {
 	cluster := clusterScope.Cluster
 
 	// Step 1: Detect cluster status
 	logger.Log.Info("=== Detecting Cluster Status ===")
-	detector := status.NewDetector(cluster, clusterScope.SSHManager)
-	clusterStatus, err := detector.DetectClusterStatus()
+	clusterStatus, err := detectClusterStatusStep(cluster, clusterScope.SSHManager)
 	if err != nil {
 		return fmt.Errorf("failed to detect cluster status: %w", err)
 	}
@@ -28,11 +47,10 @@ func AddAllNodes(clusterScope *scope.ClusterScope, skipConfirm bool) error {
 	}
 
 	logger.Log.Success("✓ Cluster detected (Kubernetes %s)", clusterStatus.Version)
-	logger.Log.Infof("  Existing nodes: %d", len(clusterStatus.Nodes)/2) // Divided by 2 because we store by both name and IP
+	logger.Log.Infof("  Existing nodes: %d", len(clusterStatus.Snapshot().Nodes))
 
 	// Step 2: Calculate node differences
-	logger.Log.Info("")
-	logger.Log.Info("=== Calculating Node Differences ===")
+	logAddNodeSection("Calculating Node Differences")
 	diff, err := CalculateNodeDiff(cluster, clusterStatus)
 	if err != nil {
 		return fmt.Errorf("failed to calculate node diff: %w", err)
@@ -43,12 +61,6 @@ func AddAllNodes(clusterScope *scope.ClusterScope, skipConfirm bool) error {
 		return nil
 	}
 
-	logger.Log.Infof("New nodes to add: %d", len(diff.NewNodes))
-	for _, node := range diff.NewNodes {
-		roles := cluster.GetHostRoles(node.Name)
-		logger.Log.Infof("  - %s (%s) [%v]", node.Name, node.InternalAddress, roles)
-	}
-
 	if len(diff.OrphanedNodes) > 0 {
 		logger.Log.Warnf("Warning: %d orphaned nodes found in cluster:", len(diff.OrphanedNodes))
 		for _, nodeName := range diff.OrphanedNodes {
@@ -56,10 +68,28 @@ func AddAllNodes(clusterScope *scope.ClusterScope, skipConfirm bool) error {
 		}
 	}
 
+	return AddNodes(clusterScope, diff.NewNodes, clusterStatus, ExecutionOptions{
+		SkipConfirm: skipConfirm,
+	})
+}
+
+func AddNodes(clusterScope *scope.ClusterScope, nodes []*v1alpha1.HostConfig, clusterStatus *status.ClusterStatus, opts ExecutionOptions) error {
+	cluster := clusterScope.Cluster
+
+	if len(nodes) == 0 {
+		logger.Log.Info("No new nodes to add")
+		return nil
+	}
+
+	logger.Log.Infof("New nodes to add: %d", len(nodes))
+	for _, node := range nodes {
+		roles := cluster.GetHostRoles(node.Name)
+		logger.Log.Infof("  - %s (%s) [%v]", node.Name, node.InternalAddress, roles)
+	}
+
 	// Step 2.5: Confirmation prompt
-	if !skipConfirm {
-		logger.Log.Info("")
-		logger.Log.Infof("This will add %d new node(s) to the cluster", len(diff.NewNodes))
+	if !opts.SkipConfirm {
+		logger.Log.Infof("This will add %d new node(s) to the cluster", len(nodes))
 		fmt.Print("Continue with addition? [y/N]: ")
 
 		var response string
@@ -72,43 +102,47 @@ func AddAllNodes(clusterScope *scope.ClusterScope, skipConfirm bool) error {
 		}
 	}
 
-	// Step 3: Prepare system dependencies
-	logger.Log.Info("")
-	logger.Log.Info("=== Preparing System Dependencies ===")
-	if err := PrepareSystemDependencies(clusterScope, diff.NewNodes); err != nil {
+	// Step 3: Prepare RKE2 artifacts before touching target nodes so offline mode
+	// fails fast when the local package set is incomplete.
+	logAddNodeSection("Preparing RKE2 Artifacts")
+	if err := prepareRKE2ArtifactsStep(cluster, opts.PackageMode); err != nil {
+		return fmt.Errorf("failed to prepare RKE2 artifacts: %w", err)
+	}
+
+	if strings.EqualFold(strings.TrimSpace(opts.PackageMode), "offline") {
+		logAddNodeSection("Validating Offline Node Prerequisites")
+		if err := validateOfflineExpandPrerequisites(clusterScope, nodes); err != nil {
+			return err
+		}
+	}
+
+	// Step 4: Prepare system dependencies
+	logAddNodeSection("Preparing System Dependencies")
+	if err := prepareSystemDependenciesStep(clusterScope, nodes); err != nil {
 		logger.Log.Warnf("Failed to prepare dependencies: %v (continuing anyway)", err)
 	}
 
-	// Step 4: Prepare new nodes (concurrent)
-	logger.Log.Info("")
-	logger.Log.Info("=== Preparing New Nodes ===")
-	if len(diff.NewNodes) > 1 {
-		logger.Log.Infof("Preparing %d nodes concurrently...", len(diff.NewNodes))
-		if err := PrepareNodesConcurrently(clusterScope, diff.NewNodes); err != nil {
+	// Step 5: Prepare new nodes (concurrent)
+	logAddNodeSection("Preparing New Nodes")
+	if len(nodes) > 1 {
+		logger.Log.Infof("Preparing %d nodes concurrently...", len(nodes))
+		if err := prepareNodesConcurrentlyStep(clusterScope, nodes); err != nil {
 			return fmt.Errorf("failed to prepare nodes: %w", err)
 		}
 	} else {
-		for _, node := range diff.NewNodes {
-			if err := PrepareNodeSystem(clusterScope, node); err != nil {
+		for _, node := range nodes {
+			if err := prepareNodeSystemStep(clusterScope, node); err != nil {
 				return fmt.Errorf("failed to prepare node %s: %w", node.Name, err)
 			}
 		}
 	}
 
-	// Step 5: Prepare RKE2 offline artifacts
-	logger.Log.Info("")
-	logger.Log.Info("=== Installing RKE2 ===")
-	rke2Service := rke2.NewService(cluster, "")
-	if err := rke2Service.PrepareLocal(); err != nil {
-		return fmt.Errorf("failed to prepare RKE2 artifacts: %w", err)
-	}
-
 	// Step 6: Install RKE2 on new nodes sequentially to keep terminal output grouped per node
-	nodeSummaries := make([]NodeSummary, 0, len(diff.NewNodes))
-	for i, node := range diff.NewNodes {
-		logger.Log.Info("")
-		logger.Log.Infof("Adding node %d/%d: %s", i+1, len(diff.NewNodes), node.Name)
-		if err := installRKE2OnNode(clusterScope, node, clusterStatus); err != nil {
+	logAddNodeSection("Installing RKE2")
+	nodeSummaries := make([]NodeSummary, 0, len(nodes))
+	for i, node := range nodes {
+		logAddNodeNodePhase(node.Name, i+1, len(nodes), "Installing RKE2")
+		if err := installNodeStep(clusterScope, node, clusterStatus, opts.PackageMode); err != nil {
 			nodeSummaries = append(nodeSummaries, NodeSummary{
 				Name:   node.Name,
 				Status: "failed",
@@ -125,9 +159,8 @@ func AddAllNodes(clusterScope *scope.ClusterScope, skipConfirm bool) error {
 	}
 
 	// Step 7: Wait for nodes to be ready
-	logger.Log.Info("")
-	logger.Log.Info("=== Waiting for Nodes to be Ready ===")
-	if err := waitForNodesReady(clusterScope, diff.NewNodes, clusterStatus); err != nil {
+	logAddNodeSection("Waiting for Nodes to be Ready")
+	if err := waitNodesReadyStep(clusterScope, nodes, clusterStatus); err != nil {
 		for i := range nodeSummaries {
 			if nodeSummaries[i].Status == "success" {
 				nodeSummaries[i].Stage = "ready"
@@ -138,9 +171,8 @@ func AddAllNodes(clusterScope *scope.ClusterScope, skipConfirm bool) error {
 	}
 
 	// Step 8: Configure new nodes (labels, etc)
-	logger.Log.Info("")
-	logger.Log.Info("=== Configuring New Nodes ===")
-	if err := configureNewNodes(clusterScope, diff.NewNodes, clusterStatus); err != nil {
+	logAddNodeSection("Configuring New Nodes")
+	if err := configureNodesStep(clusterScope, nodes, clusterStatus); err != nil {
 		logger.Log.Warnf("Failed to configure nodes: %v", err)
 	}
 
@@ -148,13 +180,23 @@ func AddAllNodes(clusterScope *scope.ClusterScope, skipConfirm bool) error {
 		nodeSummaries[i].Stage = ""
 	}
 	logger.Log.Info(renderAddNodeSummary("Add node summary", nodeSummaries))
-	logger.Log.Success("✓ Successfully added %d nodes to cluster", len(diff.NewNodes))
+	logger.Log.Success("✓ Successfully added %d nodes to cluster", len(nodes))
 
 	return nil
 }
 
+func logAddNodeSection(title string) {
+	logger.Log.Infof("[add-nodes] %s", title)
+	logger.Log.Info(strings.Repeat("-", 50))
+}
+
+func logAddNodeNodePhase(nodeName string, current, total int, title string) {
+	logger.Log.Infof("[%s][%d/%d] %s", nodeName, current, total, title)
+	logger.Log.Info(strings.Repeat("-", 50))
+}
+
 // installRKE2OnNode installs RKE2 on a node and joins it to the cluster
-func installRKE2OnNode(clusterScope *scope.ClusterScope, host *v1alpha1.HostConfig, clusterStatus *status.ClusterStatus) error {
+func installRKE2OnNode(clusterScope *scope.ClusterScope, host *v1alpha1.HostConfig, clusterStatus *status.ClusterStatus, packageMode string) error {
 	cluster := clusterScope.Cluster
 
 	// Determine node type based on roles
@@ -180,19 +222,19 @@ func installRKE2OnNode(clusterScope *scope.ClusterScope, host *v1alpha1.HostConf
 	if hasMaster && hasEtcd {
 		// Full server node (master + etcd)
 		logger.Log.Infof("Installing RKE2 server (master+etcd) on: %s", host.Name)
-		return installMasterNode(clusterScope, host, clusterStatus)
+		return installMasterNode(clusterScope, host, clusterStatus, packageMode)
 	} else if hasEtcd && !hasMaster {
 		// Etcd-only node
 		logger.Log.Infof("Installing RKE2 server (etcd-only) on: %s", host.Name)
-		return installEtcdNode(clusterScope, host, clusterStatus)
+		return installEtcdNode(clusterScope, host, clusterStatus, packageMode)
 	} else if hasMaster && !hasEtcd {
 		// Master-only node (control-plane only, no etcd)
 		logger.Log.Infof("Installing RKE2 server (control-plane-only) on: %s", host.Name)
-		return installMasterNode(clusterScope, host, clusterStatus)
+		return installMasterNode(clusterScope, host, clusterStatus, packageMode)
 	} else if hasWorker {
 		// Worker node
 		logger.Log.Infof("Installing RKE2 agent (worker) on: %s", host.Name)
-		return installWorkerNode(clusterScope, host, clusterStatus)
+		return installWorkerNode(clusterScope, host, clusterStatus, packageMode)
 	} else {
 		return fmt.Errorf("node %s has no valid role (master, etcd, or worker)", host.Name)
 	}

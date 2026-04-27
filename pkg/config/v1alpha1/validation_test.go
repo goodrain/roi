@@ -62,6 +62,25 @@ func TestValidateStorageRequiresExistingStorageClassName(t *testing.T) {
 	}
 }
 
+func TestValidateStorageRejectsExternalNFSRoleGroup(t *testing.T) {
+	cluster := newValidClusterForValidation()
+	cluster.Storage.NFS = NFSConfig{
+		Enabled:   true,
+		Server:    "10.0.0.99",
+		SharePath: "/volume1/k8s",
+	}
+	cluster.RoleGroups.NFSServer = []string{"master1"}
+
+	cluster.ApplyDefaults()
+	err := cluster.Validate()
+	if err == nil {
+		t.Fatal("expected validation to fail when external NFS is configured together with roleGroups.nfs-server")
+	}
+	if !strings.Contains(err.Error(), "spec.roleGroups.nfs-server") {
+		t.Fatalf("expected roleGroups.nfs-server error, got %v", err)
+	}
+}
+
 func newValidClusterForRegistryValidation() *Cluster {
 	return &Cluster{
 		Hosts: []HostConfig{
@@ -76,6 +95,35 @@ func newValidClusterForRegistryValidation() *Cluster {
 				Address:  "10.0.0.11",
 				User:     "root",
 				Password: "secret",
+			},
+		},
+		RoleGroups: RoleGroups{
+			Etcd:   []string{"master1"},
+			Master: []string{"master1"},
+			Worker: []string{"worker1"},
+		},
+		Rainbond: RainbondConfig{
+			Version: "v6.7.1",
+		},
+	}
+}
+
+func newValidMultiNodeClusterForValidation() *Cluster {
+	return &Cluster{
+		Hosts: []HostConfig{
+			{
+				Name:            "master1",
+				Address:         "10.0.0.10",
+				InternalAddress: "10.0.0.10",
+				User:            "root",
+				Password:        "secret",
+			},
+			{
+				Name:            "worker1",
+				Address:         "10.0.0.11",
+				InternalAddress: "10.0.0.11",
+				User:            "root",
+				Password:        "secret",
 			},
 		},
 		RoleGroups: RoleGroups{
@@ -109,6 +157,112 @@ func TestValidateRegistryRequiresExternalRegistryFields(t *testing.T) {
 		if !strings.Contains(err.Error(), want) {
 			t.Fatalf("expected error to contain %q, got %v", want, err)
 		}
+	}
+}
+
+func TestValidateDatabaseRejectsImplicitLocalPathForMultiNodeMySQLPersistence(t *testing.T) {
+	cluster := newValidMultiNodeClusterForValidation()
+	cluster.Database.MySQL.Enabled = true
+	cluster.Database.MySQL.MasterPassword = "RootPassword123!"
+	cluster.Database.MySQL.ReplicationPassword = "ReplPassword123!"
+
+	cluster.ApplyDefaults()
+	err := cluster.Validate()
+	if err == nil {
+		t.Fatal("expected validation to fail when multi-node MySQL would fall back to local-path storage")
+	}
+	if !strings.Contains(err.Error(), "spec.database.mysql: multi-node MySQL persistence requires a shared storage source") {
+		t.Fatalf("expected shared storage source error, got %v", err)
+	}
+}
+
+func TestValidateDatabaseRejectsComponentSpecificStorageClassForMySQL(t *testing.T) {
+	cluster := newValidMultiNodeClusterForValidation()
+	cluster.Database.MySQL.Enabled = true
+	cluster.Database.MySQL.MasterPassword = "RootPassword123!"
+	cluster.Database.MySQL.ReplicationPassword = "ReplPassword123!"
+	cluster.Database.MySQL.Persistence.StorageClass = "ceph-rbd"
+
+	cluster.ApplyDefaults()
+	err := cluster.Validate()
+	if err == nil {
+		t.Fatal("expected validation to fail when MySQL persistence.storageClass is specified")
+	}
+	if !strings.Contains(err.Error(), "spec.database.mysql.persistence.storageClass") {
+		t.Fatalf("expected component storage class validation error, got %v", err)
+	}
+}
+
+func TestValidateDatabaseAllowsDisabledPersistenceForMultiNodeMySQL(t *testing.T) {
+	cluster := newValidMultiNodeClusterForValidation()
+	cluster.Database.MySQL.Enabled = true
+	cluster.Database.MySQL.MasterPassword = "RootPassword123!"
+	cluster.Database.MySQL.ReplicationPassword = "ReplPassword123!"
+	disabled := false
+	cluster.Database.MySQL.Persistence.Enabled = &disabled
+
+	cluster.ApplyDefaults()
+	if err := cluster.Validate(); err != nil {
+		t.Fatalf("expected validation to pass when MySQL persistence is disabled, got %v", err)
+	}
+}
+
+func TestValidateDatabaseAllowsMultiNodeMySQLWithNFSStorageClass(t *testing.T) {
+	cluster := newValidMultiNodeClusterForValidation()
+	cluster.Database.MySQL.Enabled = true
+	cluster.Database.MySQL.MasterPassword = "RootPassword123!"
+	cluster.Database.MySQL.ReplicationPassword = "ReplPassword123!"
+	cluster.Storage.NFS = NFSConfig{
+		Enabled:   true,
+		SharePath: "/nfs-data/k8s",
+		StorageClass: NFSSCConfig{
+			Enabled: true,
+		},
+	}
+	cluster.RoleGroups.NFSServer = []string{"worker1"}
+
+	cluster.ApplyDefaults()
+	if err := cluster.Validate(); err != nil {
+		t.Fatalf("expected validation to pass with NFS storage class enabled, got %v", err)
+	}
+}
+
+func TestValidateDatabaseAllowsMultiNodeMySQLWithExistingStorageClass(t *testing.T) {
+	cluster := newValidMultiNodeClusterForValidation()
+	cluster.Database.MySQL.Enabled = true
+	cluster.Database.MySQL.MasterPassword = "RootPassword123!"
+	cluster.Database.MySQL.ReplicationPassword = "ReplPassword123!"
+	cluster.Storage.ExistingStorageClass = ExistingStorageClassConfig{
+		Enabled: true,
+		Name:    "ceph-rbd",
+	}
+
+	cluster.ApplyDefaults()
+	if err := cluster.Validate(); err != nil {
+		t.Fatalf("expected validation to pass with existing storage class, got %v", err)
+	}
+}
+
+func TestValidateRoleGroupsRejectsMultiNodeClusterWithoutWorker(t *testing.T) {
+	cluster := &Cluster{
+		Hosts: []HostConfig{
+			{Name: "node1", Address: "10.0.0.1", InternalAddress: "10.0.0.1", User: "root", Password: "secret"},
+			{Name: "node2", Address: "10.0.0.2", InternalAddress: "10.0.0.2", User: "root", Password: "secret"},
+		},
+		RoleGroups: RoleGroups{
+			Etcd:   []string{"node1"},
+			Master: []string{"node1", "node2"},
+		},
+		Rainbond: RainbondConfig{Version: "v6.7.1"},
+	}
+
+	cluster.ApplyDefaults()
+	err := cluster.Validate()
+	if err == nil {
+		t.Fatal("expected validation to fail when multi-node cluster has no worker nodes")
+	}
+	if !strings.Contains(err.Error(), "spec.roleGroups.worker") {
+		t.Fatalf("expected worker validation error, got %v", err)
 	}
 }
 

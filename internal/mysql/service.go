@@ -428,10 +428,6 @@ func ConvertClusterToMySQLConfig(cluster *v1alpha1.Cluster) *MySQLConfig {
 		// 默认存储大小
 		config.Persistence.Size = "5Gi"
 
-		// 允许用户覆盖persistence配置(如果有明确设置)
-		if cluster.Database.MySQL.Persistence.StorageClass != "" {
-			config.Persistence.StorageClass = cluster.Database.MySQL.Persistence.StorageClass
-		}
 		if cluster.Database.MySQL.Persistence.Size != "" {
 			config.Persistence.Size = cluster.Database.MySQL.Persistence.Size
 		}

@@ -2,6 +2,7 @@ package addnode
 
 import (
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/rainbond/rainbond-offline-installer/internal/rke2"
@@ -12,8 +13,13 @@ import (
 	"github.com/rainbond/rainbond-offline-installer/pkg/scope"
 )
 
+var (
+	waitForWorkerNodesReadyStep = waitForWorkerNodesReadyClusterFirst
+	waitForNodesReadyLegacyStep = waitForNodesReadyLegacy
+)
+
 // installWorkerNode installs RKE2 agent on a worker node
-func installWorkerNode(clusterScope *scope.ClusterScope, host *v1alpha1.HostConfig, clusterStatus *status.ClusterStatus) error {
+func installWorkerNode(clusterScope *scope.ClusterScope, host *v1alpha1.HostConfig, clusterStatus *status.ClusterStatus, packageMode string) error {
 	cluster := clusterScope.Cluster
 
 	conn, err := clusterScope.SSHManager.Connect(host)
@@ -22,7 +28,7 @@ func installWorkerNode(clusterScope *scope.ClusterScope, host *v1alpha1.HostConf
 	}
 
 	// Create RKE2 service
-	rke2Service := rke2.NewService(cluster, "")
+	rke2Service := rke2.NewService(cluster, packageMode)
 
 	// Server URL for joining
 	serverURL := clusterStatus.APIServerEndpoint
@@ -39,6 +45,90 @@ func installWorkerNode(clusterScope *scope.ClusterScope, host *v1alpha1.HostConf
 
 // waitForNodesReady waits for nodes to become ready in the cluster
 func waitForNodesReady(clusterScope *scope.ClusterScope, nodes []*v1alpha1.HostConfig, clusterStatus *status.ClusterStatus) error {
+	workerNodes := make([]*v1alpha1.HostConfig, 0, len(nodes))
+	for _, node := range nodes {
+		if clusterScope.Cluster.HasRole(node.Name, "worker") &&
+			!clusterScope.Cluster.HasRole(node.Name, "master") &&
+			!clusterScope.Cluster.HasRole(node.Name, "etcd") {
+			workerNodes = append(workerNodes, node)
+		}
+	}
+	if len(workerNodes) > 0 && len(workerNodes) == len(nodes) {
+		return waitForWorkerNodesReadyStep(clusterScope, workerNodes)
+	}
+	return waitForNodesReadyLegacyStep(clusterScope, nodes, clusterStatus)
+}
+
+func waitForWorkerNodesReadyClusterFirst(clusterScope *scope.ClusterScope, nodes []*v1alpha1.HostConfig) error {
+	masterHost := clusterScope.Cluster.GetFirstMaster()
+	masterConn, err := clusterScope.SSHManager.Connect(masterHost)
+	if err != nil {
+		return fmt.Errorf("failed to connect to master: %w", err)
+	}
+
+	adapter := rke2.NewConnection(masterConn.(*scope.SSHConnectionImpl), masterHost.Name)
+	return waitForWorkerNodesReadyClusterFirstWithReporter(
+		adapter,
+		nodes,
+		10*time.Minute,
+		10*time.Second,
+		func(host *v1alpha1.HostConfig) (rke2.Connection, error) {
+			nodeConn, err := clusterScope.SSHManager.Connect(host)
+			if err != nil {
+				return nil, err
+			}
+			return rke2.NewConnection(nodeConn.(*scope.SSHConnectionImpl), host.Name), nil
+		},
+		func(msg string) {
+			fmt.Println(msg)
+		},
+	)
+}
+
+func waitForWorkerNodesReadyClusterFirstWithReporter(clusterConn rke2.Connection, workers []*v1alpha1.HostConfig, timeout, interval time.Duration, connect func(*v1alpha1.HostConfig) (rke2.Connection, error), report func(string)) error {
+	if report == nil {
+		report = func(string) {}
+	}
+
+	workerNames := make([]string, 0, len(workers))
+	targetNodes := make(map[string]struct{}, len(workers))
+	for _, worker := range workers {
+		workerNames = append(workerNames, worker.Name)
+		targetNodes[worker.Name] = struct{}{}
+	}
+
+	ctx := diagnostics.Context{
+		Operation: diagnostics.OperationAddNode,
+		Role:      diagnostics.RoleServer,
+		Host:      clusterConn.GetHost(),
+		StepTitle: "Wait added workers ready",
+	}
+	progress := diagnostics.NewStepProgressReporter(ctx, report)
+	deadline := time.Now().Add(timeout)
+
+	for time.Now().Before(deadline) {
+		snap, err := collectWorkerClusterSnapshot(clusterConn, workerNames, targetNodes)
+		if err == nil {
+			if snap.RegisteredCount >= len(workerNames) && snap.ReadyCount >= len(workerNames) {
+				progress.Success(fmt.Sprintf("All %d worker nodes are ready", len(workerNames)))
+				return nil
+			}
+			progress.Advance(diagnostics.StageWaitClusterReady, snap)
+		}
+		time.Sleep(interval)
+	}
+
+	reports, err := rke2.RenderWorkerFailureReports(clusterConn, workers, connect, ctx.StepTitle)
+	if err == nil {
+		for _, failureReport := range reports {
+			report(failureReport)
+		}
+	}
+
+	return fmt.Errorf("timeout waiting for worker nodes to be ready")
+}
+
+func waitForNodesReadyLegacy(clusterScope *scope.ClusterScope, nodes []*v1alpha1.HostConfig, clusterStatus *status.ClusterStatus) error {
 	masterHost := clusterScope.Cluster.GetFirstMaster()
 	masterConn, err := clusterScope.SSHManager.Connect(masterHost)
 	if err != nil {
@@ -167,4 +257,73 @@ func addNodeServiceName(role diagnostics.Role) string {
 		return rke2.RKE2AgentService
 	}
 	return rke2.RKE2ServerService
+}
+
+func collectWorkerClusterSnapshot(clusterConn rke2.Connection, workerNames []string, targetNodes map[string]struct{}) (diagnostics.ProbeSnapshot, error) {
+	snap := diagnostics.ProbeSnapshot{
+		ExpectedNodes: len(workerNames),
+		ReasonCounts:  make(map[string]int),
+	}
+
+	readiness, err := rke2.GetNodeReadiness(clusterConn, workerNames)
+	if err != nil {
+		return snap, err
+	}
+
+	for _, workerName := range workerNames {
+		state := readiness[workerName]
+		if state.Registered {
+			snap.RegisteredCount++
+		}
+		if state.Ready {
+			snap.ReadyCount++
+			continue
+		}
+		snap.NotReadyNodes = append(snap.NotReadyNodes, workerName)
+	}
+
+	podCmd := fmt.Sprintf("%s/kubectl --kubeconfig %s get pods -n kube-system -o wide --no-headers", rke2.RKE2BinDir, rke2.RKE2KubeconfigFile)
+	stdout, _, err := clusterConn.RunCommand(podCmd)
+	if err != nil {
+		return snap, nil
+	}
+
+	for _, line := range strings.Split(strings.TrimSpace(stdout), "\n") {
+		fields := strings.Fields(strings.TrimSpace(line))
+		if len(fields) < 7 {
+			continue
+		}
+		nodeName := fields[6]
+		if _, ok := targetNodes[nodeName]; !ok {
+			continue
+		}
+
+		pod := diagnostics.PodStatus{
+			Name:   fields[0],
+			Status: fields[2],
+			Reason: fields[2],
+		}
+		snap.KubeSystemTotalPods++
+		if isTargetPodReady(fields[1], fields[2]) {
+			pod.Ready = true
+			snap.KubeSystemReadyPods++
+			continue
+		}
+
+		snap.NotReadyPods = append(snap.NotReadyPods, pod)
+		snap.ReasonCounts[pod.Reason]++
+	}
+
+	return snap, nil
+}
+
+func isTargetPodReady(readyColumn, status string) bool {
+	if status == "Completed" {
+		return true
+	}
+	parts := strings.SplitN(readyColumn, "/", 2)
+	if len(parts) != 2 {
+		return false
+	}
+	return parts[0] == parts[1]
 }

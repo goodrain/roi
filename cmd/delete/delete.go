@@ -8,11 +8,10 @@ import (
 func NewDeleteCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "delete",
-		Short: "Delete resources (nodes, cluster, rainbond)",
-		Long:  "Delete resources from the cluster.",
+		Short: "Delete resources (cluster, rainbond)",
+		Long:  "Delete cluster-wide resources.",
 	}
 
-	cmd.AddCommand(newDeleteNodeCmd())
 	cmd.AddCommand(newDeleteRainbondCmd())
 	cmd.AddCommand(newDeleteClusterCmd())
 
