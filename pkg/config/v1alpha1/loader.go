@@ -3,6 +3,7 @@ package v1alpha1
 import (
 	"fmt"
 	"os"
+	"strings"
 
 	"github.com/rainbond/rainbond-offline-installer/pkg/version"
 	"gopkg.in/yaml.v3"
@@ -17,6 +18,10 @@ func LoadConfig(path string) (*Cluster, error) {
 
 	if legacyLVMConfigured(data) {
 		return nil, fmt.Errorf("storage.lvm is no longer supported; please remove it from the configuration and use NFS or existingStorageClass instead")
+	}
+
+	if unsupportedFields := unsupportedRegistryRuntimeFields(data); len(unsupportedFields) > 0 {
+		return nil, fmt.Errorf("%s", strings.Join(unsupportedFields, "; "))
 	}
 
 	var cluster Cluster
@@ -53,6 +58,31 @@ func legacyLVMConfigured(data []byte) bool {
 	return exists
 }
 
+func unsupportedRegistryRuntimeFields(data []byte) []string {
+	var raw map[string]interface{}
+	if err := yaml.Unmarshal(data, &raw); err != nil {
+		return nil
+	}
+
+	registry, ok := raw["registry"].(map[string]interface{})
+	if !ok {
+		return nil
+	}
+
+	unsupported := []string{}
+	if _, exists := registry["privateRegistry"]; exists {
+		unsupported = append(unsupported, "registry.privateRegistry is no longer supported; please remove it")
+	}
+	if _, exists := registry["insecureRegistries"]; exists {
+		unsupported = append(unsupported, "registry.insecureRegistries is no longer supported; please remove it")
+	}
+	if _, exists := registry["auths"]; exists {
+		unsupported = append(unsupported, "registry.auths is no longer supported; please remove it")
+	}
+
+	return unsupported
+}
+
 // ApplyDefaults sets default values for unspecified fields
 func (c *Cluster) ApplyDefaults() {
 	// Default Kubernetes settings
@@ -69,6 +99,13 @@ func (c *Cluster) ApplyDefaults() {
 	}
 
 	// Rainbond namespace is hardcoded to "rbd-system" in the code
+
+	if c.Registry.External.Enabled {
+		c.Registry.External.Scheme = strings.TrimSpace(strings.ToLower(c.Registry.External.Scheme))
+		if c.Registry.External.Scheme == "" {
+			c.Registry.External.Scheme = "https"
+		}
+	}
 
 	// Default NFS settings
 	// StorageClass.Enabled defaults to true if not specified

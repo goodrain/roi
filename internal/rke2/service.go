@@ -37,6 +37,7 @@ func NewService(cluster *v1alpha1.Cluster, packageMode string) *Service {
 	installer := NewInstallerWithMirror(rke2Version, RKE2DefaultToken, mirrorBaseURL)
 	installer.SetPackageMode(packageMode)
 	installer.SetRainbondVersion(cluster.Rainbond.Version)
+	installer.SetRegistryConfig(NewRegistryConfigForCluster(cluster))
 	installer.SetAllowDeferredSystemAddons(clusterHasDedicatedWorkerHosts(cluster))
 
 	return &Service{

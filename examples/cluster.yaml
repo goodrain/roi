@@ -106,6 +106,10 @@ registry:
     # namespace: admin
     # username: admin
     # password: admin
+    # scheme defaults to https; set to http for an HTTP registry.
+    # scheme: http
+    # Only for HTTPS registries with self-signed or untrusted certificates.
+    # insecureSkipVerify: false
 
 # Rainbond configuration
 rainbond:

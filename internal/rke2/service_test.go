@@ -22,6 +22,84 @@ func TestNewServiceDefaultsOnlineBootstrapDirToOfflinePackages(t *testing.T) {
 	}
 }
 
+func TestNewServiceConfiguresHTTPExternalRegistryForContainerd(t *testing.T) {
+	t.Parallel()
+
+	cluster := &v1alpha1.Cluster{
+		Registry: v1alpha1.RegistryConfig{
+			External: v1alpha1.ExternalRegistryConfig{
+				Enabled:   true,
+				Domain:    "registry.example.com",
+				Namespace: "rainbond",
+				Username:  "rainbond",
+				Password:  "secret",
+				Scheme:    "http",
+			},
+		},
+	}
+	cluster.ApplyDefaults()
+
+	service := NewService(cluster, "offline")
+	cfg := service.installer.registryConfig
+
+	mirror, ok := cfg.Mirrors["registry.example.com"]
+	if !ok {
+		t.Fatalf("registry mirror missing for external registry: %#v", cfg.Mirrors)
+	}
+	if got, want := mirror.Endpoint, []string{"http://registry.example.com"}; len(got) != len(want) || got[0] != want[0] {
+		t.Fatalf("external registry endpoint = %#v, want %#v", got, want)
+	}
+
+	config, ok := cfg.Configs["registry.example.com"]
+	if !ok {
+		t.Fatalf("registry config missing for external registry: %#v", cfg.Configs)
+	}
+	if config.Auth == nil || config.Auth.Username != "rainbond" || config.Auth.Password != "secret" {
+		t.Fatalf("external registry auth = %#v, want username/password", config.Auth)
+	}
+	if config.TLS != nil {
+		t.Fatalf("external HTTP registry TLS config = %#v, want nil", config.TLS)
+	}
+}
+
+func TestNewServiceConfiguresHTTPSSkipVerifyExternalRegistryForContainerd(t *testing.T) {
+	t.Parallel()
+
+	cluster := &v1alpha1.Cluster{
+		Registry: v1alpha1.RegistryConfig{
+			External: v1alpha1.ExternalRegistryConfig{
+				Enabled:            true,
+				Domain:             "registry.example.com",
+				Namespace:          "rainbond",
+				Username:           "rainbond",
+				Password:           "secret",
+				Scheme:             "https",
+				InsecureSkipVerify: true,
+			},
+		},
+	}
+	cluster.ApplyDefaults()
+
+	service := NewService(cluster, "offline")
+	cfg := service.installer.registryConfig
+
+	mirror, ok := cfg.Mirrors["registry.example.com"]
+	if !ok {
+		t.Fatalf("registry mirror missing for external registry: %#v", cfg.Mirrors)
+	}
+	if got, want := mirror.Endpoint, []string{"https://registry.example.com"}; len(got) != len(want) || got[0] != want[0] {
+		t.Fatalf("external registry endpoint = %#v, want %#v", got, want)
+	}
+
+	config, ok := cfg.Configs["registry.example.com"]
+	if !ok {
+		t.Fatalf("registry config missing for external registry: %#v", cfg.Configs)
+	}
+	if config.TLS == nil || !config.TLS.InsecureSkipVerify {
+		t.Fatalf("external registry TLS config = %#v, want insecure skip verify", config.TLS)
+	}
+}
+
 func TestPrepareLocalOnlineBootstrapsRKE2AndRainbondImagesOnFirstServer(t *testing.T) {
 	logger.InitForTest()
 

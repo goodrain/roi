@@ -3,8 +3,10 @@ package rke2
 import (
 	"bytes"
 	"fmt"
+	"strings"
 
 	"github.com/rainbond/rainbond-offline-installer/internal/rke2/templates"
+	"github.com/rainbond/rainbond-offline-installer/pkg/config/v1alpha1"
 )
 
 // GenerateServerConfig generates RKE2 server configuration
@@ -104,4 +106,51 @@ func NewDefaultRegistryConfig() *RegistryConfig {
 			},
 		},
 	}
+}
+
+// NewRegistryConfigForCluster creates the RKE2 registry configuration for a cluster.
+func NewRegistryConfigForCluster(cluster *v1alpha1.Cluster) *RegistryConfig {
+	cfg := NewDefaultRegistryConfig()
+	if cluster == nil || !cluster.Registry.External.Enabled {
+		return cfg
+	}
+
+	applyExternalRegistryConfig(cfg, cluster.Registry.External)
+	return cfg
+}
+
+func applyExternalRegistryConfig(cfg *RegistryConfig, external v1alpha1.ExternalRegistryConfig) {
+	domain := strings.TrimSpace(external.Domain)
+	if domain == "" {
+		return
+	}
+
+	scheme := strings.TrimSpace(strings.ToLower(external.Scheme))
+	if scheme == "" {
+		scheme = "https"
+	}
+
+	if cfg.Mirrors == nil {
+		cfg.Mirrors = make(map[string]Mirror)
+	}
+	if cfg.Configs == nil {
+		cfg.Configs = make(map[string]Config)
+	}
+
+	cfg.Mirrors[domain] = Mirror{
+		Endpoint: []string{fmt.Sprintf("%s://%s", scheme, domain)},
+	}
+
+	config := Config{
+		Auth: &AuthConfig{
+			Username: external.Username,
+			Password: external.Password,
+		},
+	}
+	if scheme == "https" && external.InsecureSkipVerify {
+		config.TLS = &TLSConfig{
+			InsecureSkipVerify: true,
+		}
+	}
+	cfg.Configs[domain] = config
 }

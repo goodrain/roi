@@ -160,6 +160,70 @@ func TestValidateRegistryRequiresExternalRegistryFields(t *testing.T) {
 	}
 }
 
+func TestValidateRegistryRejectsUnsupportedExternalRegistryScheme(t *testing.T) {
+	cluster := newValidClusterForValidation()
+	cluster.Registry.External = ExternalRegistryConfig{
+		Enabled:   true,
+		Domain:    "registry.example.com",
+		Namespace: "rainbond",
+		Username:  "rainbond",
+		Password:  "secret",
+		Scheme:    "ftp",
+	}
+
+	cluster.ApplyDefaults()
+	err := cluster.Validate()
+	if err == nil {
+		t.Fatal("expected validation to fail when external registry scheme is unsupported")
+	}
+	if !strings.Contains(err.Error(), "spec.registry.external.scheme") {
+		t.Fatalf("expected scheme validation error, got %v", err)
+	}
+}
+
+func TestValidateRegistryRejectsHTTPWithInsecureSkipVerify(t *testing.T) {
+	cluster := newValidClusterForValidation()
+	cluster.Registry.External = ExternalRegistryConfig{
+		Enabled:            true,
+		Domain:             "registry.example.com",
+		Namespace:          "rainbond",
+		Username:           "rainbond",
+		Password:           "secret",
+		Scheme:             "http",
+		InsecureSkipVerify: true,
+	}
+
+	cluster.ApplyDefaults()
+	err := cluster.Validate()
+	if err == nil {
+		t.Fatal("expected validation to fail when HTTP registry sets insecureSkipVerify")
+	}
+	if !strings.Contains(err.Error(), "insecureSkipVerify only applies to HTTPS") {
+		t.Fatalf("expected insecureSkipVerify validation error, got %v", err)
+	}
+}
+
+func TestValidateRegistryRejectsExternalRegistryDomainWithScheme(t *testing.T) {
+	cluster := newValidClusterForValidation()
+	cluster.Registry.External = ExternalRegistryConfig{
+		Enabled:   true,
+		Domain:    "http://registry.example.com",
+		Namespace: "rainbond",
+		Username:  "rainbond",
+		Password:  "secret",
+		Scheme:    "http",
+	}
+
+	cluster.ApplyDefaults()
+	err := cluster.Validate()
+	if err == nil {
+		t.Fatal("expected validation to fail when external registry domain includes a URL scheme")
+	}
+	if !strings.Contains(err.Error(), "domain must not include http:// or https://") {
+		t.Fatalf("expected domain scheme validation error, got %v", err)
+	}
+}
+
 func TestValidateDatabaseRejectsImplicitLocalPathForMultiNodeMySQLPersistence(t *testing.T) {
 	cluster := newValidMultiNodeClusterForValidation()
 	cluster.Database.MySQL.Enabled = true

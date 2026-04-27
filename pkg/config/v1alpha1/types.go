@@ -112,25 +112,18 @@ type ExistingStorageClassConfig struct {
 
 // RegistryConfig defines image registry configuration
 type RegistryConfig struct {
-	External           ExternalRegistryConfig  `yaml:"external,omitempty"`
-	PrivateRegistry    string                  `yaml:"privateRegistry,omitempty"`    // External private registry
-	InsecureRegistries []string                `yaml:"insecureRegistries,omitempty"` // Insecure registries
-	Auths              map[string]RegistryAuth `yaml:"auths,omitempty"`              // Registry authentication
-}
-
-// RegistryAuth defines registry authentication
-type RegistryAuth struct {
-	Username string `yaml:"username"`
-	Password string `yaml:"password"`
+	External ExternalRegistryConfig `yaml:"external,omitempty"`
 }
 
 // ExternalRegistryConfig defines an external image registry for Rainbond imageHub.
 type ExternalRegistryConfig struct {
-	Enabled   bool   `yaml:"enabled"`
-	Domain    string `yaml:"domain,omitempty"`
-	Namespace string `yaml:"namespace,omitempty"`
-	Username  string `yaml:"username,omitempty"`
-	Password  string `yaml:"password,omitempty"`
+	Enabled            bool   `yaml:"enabled"`
+	Domain             string `yaml:"domain,omitempty"`
+	Namespace          string `yaml:"namespace,omitempty"`
+	Username           string `yaml:"username,omitempty"`
+	Password           string `yaml:"password,omitempty"`
+	Scheme             string `yaml:"scheme,omitempty"`
+	InsecureSkipVerify bool   `yaml:"insecureSkipVerify,omitempty"`
 }
 
 // DatabaseConfig defines database configuration

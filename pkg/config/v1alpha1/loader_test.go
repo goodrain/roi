@@ -44,6 +44,90 @@ rainbond:
 	}
 }
 
+func TestLoadConfigRejectsUnsupportedRegistryRuntimeFields(t *testing.T) {
+	t.Helper()
+
+	dir := t.TempDir()
+	configPath := filepath.Join(dir, "cluster.yaml")
+	config := `hosts:
+  - name: node1
+    address: 10.0.0.1
+    internalAddress: 10.0.0.1
+    user: root
+    password: secret
+roleGroups:
+  etcd: [node1]
+  master: [node1]
+  worker: [node1]
+registry:
+  privateRegistry: registry.example.com
+  insecureRegistries:
+    - registry.example.com
+  auths:
+    registry.example.com:
+      username: rainbond
+      password: secret
+rainbond:
+  version: v6.7.1
+`
+	if err := os.WriteFile(configPath, []byte(config), 0644); err != nil {
+		t.Fatalf("WriteFile() error = %v", err)
+	}
+
+	_, err := LoadConfig(configPath)
+	if err == nil {
+		t.Fatal("LoadConfig() error = nil, want unsupported registry runtime field rejection")
+	}
+	for _, want := range []string{
+		"registry.privateRegistry is no longer supported",
+		"registry.insecureRegistries is no longer supported",
+		"registry.auths is no longer supported",
+	} {
+		if !strings.Contains(err.Error(), want) {
+			t.Fatalf("LoadConfig() error = %v, want %q", err, want)
+		}
+	}
+}
+
+func TestLoadConfigDefaultsExternalRegistrySchemeToHTTPS(t *testing.T) {
+	t.Helper()
+
+	dir := t.TempDir()
+	configPath := filepath.Join(dir, "cluster.yaml")
+	config := `hosts:
+  - name: node1
+    address: 10.0.0.1
+    internalAddress: 10.0.0.1
+    user: root
+    password: secret
+roleGroups:
+  etcd: [node1]
+  master: [node1]
+  worker: [node1]
+registry:
+  external:
+    enabled: true
+    domain: registry.example.com
+    namespace: rainbond
+    username: rainbond
+    password: secret
+rainbond:
+  version: v6.7.1
+`
+	if err := os.WriteFile(configPath, []byte(config), 0644); err != nil {
+		t.Fatalf("WriteFile() error = %v", err)
+	}
+
+	cluster, err := LoadConfig(configPath)
+	if err != nil {
+		t.Fatalf("LoadConfig() error = %v, want nil", err)
+	}
+
+	if got := cluster.Registry.External.Scheme; got != "https" {
+		t.Fatalf("registry.external.scheme = %q, want %q", got, "https")
+	}
+}
+
 func TestLoadConfigRequiresExplicitNFSRoleForInternalNFS(t *testing.T) {
 	t.Helper()
 

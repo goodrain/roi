@@ -162,6 +162,10 @@ hosts:
       namespace: admin
       username: admin
       password: admin
+      # scheme 默认为 https；HTTP 仓库显式设置为 http
+      # scheme: http
+      # 仅用于 HTTPS 自签名证书或不受信证书
+      # insecureSkipVerify: false
 
   # 数据库配置
   database:
@@ -185,7 +189,9 @@ hosts:
 - `storage.nfs.storageClass.enabled=false` 时，ROI 不会再从 NFS 自动推导 MySQL/Rainbond 的默认 StorageClass。
 - 如果配置了 `storage.existingStorageClass.name`，MySQL 和 Rainbond 会把它作为默认 StorageClass。
 - 如果组件级单独指定了 StorageClass，组件级配置优先。
-- 如果启用了 `registry.external`，ROI 会为 Rainbond 生成 `Cluster.imageHub` 配置，并覆盖 `rainbond.values.Cluster.imageHub`。
+- 如果启用了 `registry.external`，ROI 会为 Rainbond 生成 `Cluster.imageHub` 配置，并覆盖 `rainbond.values.Cluster.imageHub`；同时会为 RKE2/containerd 生成对应的 `registries.yaml` endpoint 和 auth。
+- `registry.external.domain` 只写域名或 `host:port`，不要带 `http://` 或 `https://`；`registry.external.scheme` 默认为 `https`，HTTP 仓库需显式设置为 `http`。
+- `registry.external.insecureSkipVerify=true` 只适用于 `scheme: https` 的自签名证书或不受信证书；如果 `scheme: http` 同时设置该字段，配置校验会报错。
 
 #### 3.3 执行部署
 

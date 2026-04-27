@@ -290,6 +290,12 @@ func (c *Cluster) validateRegistry() error {
 	if c.Registry.External.Enabled {
 		if c.Registry.External.Domain == "" {
 			errs = append(errs, "spec.registry.external.domain is required when external registry is enabled")
+		} else {
+			if strings.Contains(c.Registry.External.Domain, "://") {
+				errs = append(errs, "spec.registry.external.domain must not include http:// or https://; set registry.external.scheme instead")
+			} else if strings.Contains(c.Registry.External.Domain, "/") {
+				errs = append(errs, "spec.registry.external.domain must be a registry host or host:port without a path")
+			}
 		}
 		if c.Registry.External.Namespace == "" {
 			errs = append(errs, "spec.registry.external.namespace is required when external registry is enabled")
@@ -299,6 +305,12 @@ func (c *Cluster) validateRegistry() error {
 		}
 		if c.Registry.External.Password == "" {
 			errs = append(errs, "spec.registry.external.password is required when external registry is enabled")
+		}
+		if c.Registry.External.Scheme != "http" && c.Registry.External.Scheme != "https" {
+			errs = append(errs, "spec.registry.external.scheme must be either 'http' or 'https'")
+		}
+		if c.Registry.External.Scheme == "http" && c.Registry.External.InsecureSkipVerify {
+			errs = append(errs, "spec.registry.external.insecureSkipVerify only applies to HTTPS; remove it when registry.external.scheme is http")
 		}
 	}
 
