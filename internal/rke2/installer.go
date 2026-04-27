@@ -507,6 +507,10 @@ func (i *Installer) InstallServer(conn Connection, isFirstServer bool, hostName,
 func (i *Installer) InstallAgent(conn Connection, serverURL string, hostName, internalIP, externalIP string) error {
 	logger.Log.Infof("[%s] Installing RKE2 agent...", conn.GetHost())
 
+	if IsServerRunning(conn) {
+		return fmt.Errorf("rke2-server is active on agent node %s; drain and delete the node from the cluster, then uninstall RKE2 before installing it as an agent", conn.GetHost())
+	}
+
 	// Check if RKE2 is already installed
 	if IsInstalled(conn) {
 		installedVersion, err := GetVersion(conn)
@@ -522,6 +526,9 @@ func (i *Installer) InstallAgent(conn Connection, serverURL string, hostName, in
 			// Check if agent service is already running
 			if IsAgentRunning(conn) {
 				logger.Log.Infof("[%s] RKE2 agent is already running, skipping installation", conn.GetHost())
+				if err := i.disableServerServiceOnAgent(conn); err != nil {
+					return err
+				}
 				return nil
 			}
 
@@ -554,6 +561,10 @@ func (i *Installer) InstallAgent(conn Connection, serverURL string, hostName, in
 		return err
 	}
 
+	if err := i.disableServerServiceOnAgent(conn); err != nil {
+		return err
+	}
+
 	// Treat the early agent-service probe as advisory. Slower nodes can still
 	// join successfully during the later cluster-level readiness wait.
 	if err := waitForAgentServiceReadyStep(conn, hostName, externalIP, 30); err != nil {
@@ -561,6 +572,24 @@ func (i *Installer) InstallAgent(conn Connection, serverURL string, hostName, in
 	}
 
 	logger.Log.Infof("[%s] RKE2 agent installed successfully", conn.GetHost())
+	return nil
+}
+
+func (i *Installer) disableServerServiceOnAgent(conn Connection) error {
+	logger.Log.Infof("[%s] Disabling rke2-server service on agent node...", conn.GetHost())
+
+	commands := []string{
+		fmt.Sprintf("systemctl disable %s 2>/dev/null || true", RKE2ServerService),
+		fmt.Sprintf("systemctl mask --force %s", RKE2ServerService),
+		"systemctl daemon-reload",
+	}
+	for _, cmd := range commands {
+		if _, _, err := conn.RunCommand(cmd); err != nil {
+			return fmt.Errorf("failed to disable %s on agent node %s: %w", RKE2ServerService, conn.GetHost(), err)
+		}
+	}
+
+	logger.Log.Infof("[%s] rke2-server service is masked on agent node", conn.GetHost())
 	return nil
 }
 

@@ -419,6 +419,9 @@ func TestInstallAgentWaitsForAgentServiceToBecomeActive(t *testing.T) {
 	conn := &scriptedConnection{
 		host: "worker1",
 		responses: map[string][]scriptedResponse{
+			"systemctl is-active rke2-server": {
+				{stdout: "inactive\n"},
+			},
 			"which rke2 2>/dev/null": {
 				{err: errors.New("not found")},
 			},
@@ -447,12 +450,114 @@ func TestInstallAgentWaitsForAgentServiceToBecomeActive(t *testing.T) {
 	}
 }
 
+func TestInstallAgentMasksServerServiceAfterInstall(t *testing.T) {
+	logger.InitForTest()
+
+	conn := &scriptedConnection{
+		host: "worker1",
+		responses: map[string][]scriptedResponse{
+			"systemctl is-active rke2-server": {
+				{stdout: "inactive\n"},
+			},
+			"which rke2 2>/dev/null": {
+				{err: errors.New("not found")},
+			},
+			"systemctl is-active rke2-agent": {
+				{stdout: "active\n"},
+			},
+		},
+	}
+
+	installer := NewInstallerWithMirror("v1.30.4+rke2r1", "token", RKE2BinaryURLCN)
+	installer.SetPackageMode("online")
+
+	if err := installer.InstallAgent(conn, "https://server:9345", "worker1", "10.0.0.11", "10.0.0.11"); err != nil {
+		t.Fatalf("InstallAgent() error = %v", err)
+	}
+
+	for _, want := range []string{
+		"systemctl disable rke2-server 2>/dev/null || true",
+		"systemctl mask --force rke2-server",
+		"systemctl daemon-reload",
+	} {
+		if !containsCommandSubstring(conn.commands, want) {
+			t.Fatalf("commands=%v, want %q", conn.commands, want)
+		}
+	}
+}
+
+func TestInstallAgentMasksServerServiceWhenAgentAlreadyRunning(t *testing.T) {
+	logger.InitForTest()
+
+	conn := &scriptedConnection{
+		host: "worker1",
+		responses: map[string][]scriptedResponse{
+			"systemctl is-active rke2-server": {
+				{stdout: "inactive\n"},
+			},
+			"which rke2 2>/dev/null": {
+				{},
+			},
+			"rke2 --version 2>/dev/null | head -1": {
+				{stdout: "rke2 version v1.30.4+rke2r1 (abcdef)\n"},
+			},
+			"systemctl is-active rke2-agent": {
+				{stdout: "active\n"},
+			},
+		},
+	}
+
+	installer := NewInstallerWithMirror("v1.30.4+rke2r1", "token", RKE2BinaryURLCN)
+	installer.SetPackageMode("online")
+
+	if err := installer.InstallAgent(conn, "https://server:9345", "worker1", "10.0.0.11", "10.0.0.11"); err != nil {
+		t.Fatalf("InstallAgent() error = %v", err)
+	}
+
+	if containsCommandSubstring(conn.commands, "INSTALL_RKE2_TYPE='agent'") {
+		t.Fatalf("commands=%v, did not want reinstall when agent is already running", conn.commands)
+	}
+	if !containsCommandSubstring(conn.commands, "systemctl mask --force rke2-server") {
+		t.Fatalf("commands=%v, want rke2-server to be masked even when agent is already running", conn.commands)
+	}
+}
+
+func TestInstallAgentRefusesWhenServerServiceIsActive(t *testing.T) {
+	logger.InitForTest()
+
+	conn := &scriptedConnection{
+		host: "worker1",
+		responses: map[string][]scriptedResponse{
+			"systemctl is-active rke2-server": {
+				{stdout: "active\n"},
+			},
+		},
+	}
+
+	installer := NewInstallerWithMirror("v1.30.4+rke2r1", "token", RKE2BinaryURLCN)
+	installer.SetPackageMode("online")
+
+	err := installer.InstallAgent(conn, "https://server:9345", "worker1", "10.0.0.11", "10.0.0.11")
+	if err == nil {
+		t.Fatal("InstallAgent() error = nil, want active server service rejection")
+	}
+	if !strings.Contains(err.Error(), "rke2-server is active") {
+		t.Fatalf("InstallAgent() error = %v, want rke2-server active message", err)
+	}
+	if containsCommandSubstring(conn.commands, "INSTALL_RKE2_TYPE='agent'") {
+		t.Fatalf("commands=%v, did not want agent install after active server detection", conn.commands)
+	}
+}
+
 func TestInstallAgentContinuesWhenInitialServiceWaitTimesOut(t *testing.T) {
 	logger.InitForTest()
 
 	conn := &scriptedConnection{
 		host: "worker1",
 		responses: map[string][]scriptedResponse{
+			"systemctl is-active rke2-server": {
+				{stdout: "inactive\n"},
+			},
 			"which rke2 2>/dev/null": {
 				{err: errors.New("not found")},
 			},
