@@ -33,6 +33,15 @@ type Service struct {
 	checker    *Checker
 }
 
+type cnbRegistryTarget struct {
+	Domain             string
+	Namespace          string
+	Username           string
+	Password           string
+	Scheme             string
+	InsecureSkipVerify bool
+}
+
 // NewService creates a new source build service
 func NewService(config *Config) *Service {
 	kubeconfigPath := config.KubeconfigPath
@@ -413,14 +422,12 @@ func (s *Service) ensureCNBImagePackage() (string, error) {
 	return "", fmt.Errorf("CNB images package not found: %s, please run 'roi download' first", packagePath)
 }
 
-// loadCNBImages loads CNB images into containerd on chaos nodes and pushes to goodrain.me
+// loadCNBImages loads CNB images into containerd on chaos nodes and pushes them to Rainbond's image hub.
 func (s *Service) loadCNBImages(chaosNodes []*v1alpha1.HostConfig) error {
 	const (
 		cnbImagesRemotePath = "/tmp/cnb-images.tar.zst"
 		ctrBin              = "/var/lib/rancher/rke2/bin/ctr"
 		containerdSock      = "/run/k3s/containerd/containerd.sock"
-		registryUser        = "admin"
-		registryPass        = "admin1234"
 	)
 
 	expectedImages := packages.GetCNBImages(s.config.Arch)
@@ -477,21 +484,24 @@ func (s *Service) loadCNBImages(chaosNodes []*v1alpha1.HostConfig) error {
 		conn.RunCommand(cleanCmd)
 	}
 
-	// Push CNB images to goodrain.me from first node
+	// Push CNB images to the configured registry from first node
 	firstNode := chaosNodes[0]
 	firstConn, err := s.sshManager.Connect(firstNode)
 	if err != nil {
 		return fmt.Errorf("failed to connect to %s: %w", firstNode.Name, err)
 	}
 
-	mappings := packages.GetCNBImageMappings(s.config.Arch)
+	registryTarget := s.cnbRegistryTarget()
+	mappings := retargetCNBImageMappings(packages.GetCNBImageMappings(s.config.Arch), registryTarget)
 	for i, mapping := range mappings {
 		progress := fmt.Sprintf("[%d/%d]", i+1, len(mappings))
 
 		// Check if target image already in registry
 		registryCheckCmd := fmt.Sprintf(
-			"curl -s -o /dev/null -w '%%{http_code}' --user %s:%s http://goodrain.me/v2/%s/manifests/%s 2>/dev/null",
-			registryUser, registryPass,
+			"curl -s -o /dev/null -w '%%{http_code}' %s--user %s:%s %s://%s/v2/%s/manifests/%s 2>/dev/null",
+			curlInsecureFlag(registryTarget),
+			registryTarget.Username, registryTarget.Password,
+			registryTarget.Scheme, registryTarget.Domain,
 			extractImageName(mapping.TargetImage),
 			extractImageTag(mapping.TargetImage))
 		httpCode, _, _ := firstConn.RunCommand(registryCheckCmd)
@@ -518,8 +528,9 @@ func (s *Service) loadCNBImages(chaosNodes []*v1alpha1.HostConfig) error {
 		spinner := logger.NewSpinner(spinnerMsg)
 		spinner.Start()
 
-		pushCmd := fmt.Sprintf("%s -a %s -n k8s.io images push --plain-http --user %s:%s %s 2>&1",
-			ctrBin, containerdSock, registryUser, registryPass, mapping.TargetImage)
+		pushCmd := fmt.Sprintf("%s -a %s -n k8s.io images push %s--user %s:%s %s 2>&1",
+			ctrBin, containerdSock, ctrRegistryFlags(registryTarget),
+			registryTarget.Username, registryTarget.Password, mapping.TargetImage)
 		stdout, stderr, err := firstConn.RunCommand(pushCmd)
 		spinner.Stop()
 
@@ -538,6 +549,79 @@ func (s *Service) loadCNBImages(chaosNodes []*v1alpha1.HostConfig) error {
 	}
 
 	return nil
+}
+
+func (s *Service) cnbRegistryTarget() cnbRegistryTarget {
+	target := cnbRegistryTarget{
+		Domain:   "goodrain.me",
+		Username: "admin",
+		Password: "admin1234",
+		Scheme:   "http",
+	}
+
+	if s.config == nil || s.config.Cluster == nil || !s.config.Cluster.Registry.External.Enabled {
+		return target
+	}
+
+	external := s.config.Cluster.Registry.External
+	domain := strings.TrimSpace(external.Domain)
+	if domain == "" {
+		return target
+	}
+
+	scheme := strings.ToLower(strings.TrimSpace(external.Scheme))
+	if scheme == "" {
+		scheme = "https"
+	}
+
+	return cnbRegistryTarget{
+		Domain:             domain,
+		Namespace:          strings.Trim(strings.TrimSpace(external.Namespace), "/"),
+		Username:           external.Username,
+		Password:           external.Password,
+		Scheme:             scheme,
+		InsecureSkipVerify: external.InsecureSkipVerify,
+	}
+}
+
+func retargetCNBImageMappings(mappings []packages.ImageMapping, target cnbRegistryTarget) []packages.ImageMapping {
+	retargeted := make([]packages.ImageMapping, 0, len(mappings))
+	for _, mapping := range mappings {
+		mapping.TargetImage = target.targetImage(mapping.TargetImage)
+		retargeted = append(retargeted, mapping)
+	}
+	return retargeted
+}
+
+func (target cnbRegistryTarget) targetImage(imageRef string) string {
+	imagePath := imageRef
+	if idx := strings.Index(imagePath, "/"); idx != -1 {
+		imagePath = imagePath[idx+1:]
+	}
+
+	prefix := strings.TrimSuffix(target.Domain, "/")
+	if target.Namespace != "" {
+		prefix += "/" + target.Namespace
+	}
+	return prefix + "/" + imagePath
+}
+
+func curlInsecureFlag(target cnbRegistryTarget) string {
+	if target.Scheme == "https" && target.InsecureSkipVerify {
+		return "-k "
+	}
+	return ""
+}
+
+func ctrRegistryFlags(target cnbRegistryTarget) string {
+	switch {
+	case target.Scheme == "http":
+		return "--plain-http "
+	case target.Scheme == "https" && target.InsecureSkipVerify:
+		return "--skip-verify "
+	default:
+		return ""
+	}
 }
 
 // setupCNB downloads, distributes, and extracts CNB packages on chaos nodes

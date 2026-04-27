@@ -91,6 +91,41 @@ func TestLoadCNBImagesImportsWithoutUnpack(t *testing.T) {
 	}
 }
 
+func TestLoadCNBImagesPushesToExternalRegistryWhenConfigured(t *testing.T) {
+	t.Parallel()
+	logger.InitForTest()
+
+	service, chaosNodes, manager := newTestService(t)
+	service.config.Cluster.Registry.External = v1alpha1.ExternalRegistryConfig{
+		Enabled:   true,
+		Domain:    "registry.example.com:5000",
+		Namespace: "rainbond",
+		Username:  "registry-user",
+		Password:  "registry-pass",
+		Scheme:    "http",
+	}
+	conn := manager.connections["chaos-1"]
+
+	if err := service.loadCNBImages(chaosNodes); err != nil {
+		t.Fatalf("loadCNBImages() error = %v", err)
+	}
+
+	wantCheck := "curl -s -o /dev/null -w '%{http_code}' --user registry-user:registry-pass http://registry.example.com:5000/v2/rainbond/ubuntu-noble-builder/manifests/0.0.98 2>/dev/null"
+	if !containsCommand(conn.commands, wantCheck) {
+		t.Fatalf("loadCNBImages() commands = %v, want registry check %q", conn.commands, wantCheck)
+	}
+
+	wantTag := "/var/lib/rancher/rke2/bin/ctr -a /run/k3s/containerd/containerd.sock -n k8s.io images tag registry.cn-hangzhou.aliyuncs.com/goodrain/ubuntu-noble-builder:0.0.98 registry.example.com:5000/rainbond/ubuntu-noble-builder:0.0.98"
+	if !containsCommand(conn.commands, wantTag) {
+		t.Fatalf("loadCNBImages() commands = %v, want tag %q", conn.commands, wantTag)
+	}
+
+	wantPush := "/var/lib/rancher/rke2/bin/ctr -a /run/k3s/containerd/containerd.sock -n k8s.io images push --plain-http --user registry-user:registry-pass registry.example.com:5000/rainbond/ubuntu-noble-builder:0.0.98 2>&1"
+	if !containsCommand(conn.commands, wantPush) {
+		t.Fatalf("loadCNBImages() commands = %v, want push %q", conn.commands, wantPush)
+	}
+}
+
 func newTestService(t *testing.T) (*Service, []*v1alpha1.HostConfig, *fakeSSHManager) {
 	t.Helper()
 
