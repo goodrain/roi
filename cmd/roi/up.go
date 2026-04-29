@@ -466,8 +466,9 @@ func runUp(cmd *cobra.Command, args []string) error {
 	reporter.CompleteInstall()
 	flushTelemetry(reporter)
 
-	// Show success message
-	showSuccessMessage(cluster, mode)
+	if shouldShowSuccessMessage(phases) {
+		showSuccessMessage(cluster, mode)
+	}
 
 	return nil
 }
@@ -1046,6 +1047,15 @@ func executePhase(executor *install.Executor, phase string) error {
 	default:
 		return fmt.Errorf("unknown phase: %s", phase)
 	}
+}
+
+func shouldShowSuccessMessage(phases []string) bool {
+	for _, phase := range phases {
+		if phase == "rainbond" {
+			return true
+		}
+	}
+	return false
 }
 
 // showSuccessMessage displays post-installation information

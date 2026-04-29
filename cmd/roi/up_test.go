@@ -393,6 +393,38 @@ func TestDisplayInstallationPlanShowsBootstrapNode(t *testing.T) {
 	}
 }
 
+func TestShouldShowSuccessMessageOnlyForRainbondPhase(t *testing.T) {
+	tests := []struct {
+		name   string
+		phases []string
+		want   bool
+	}{
+		{
+			name:   "rke2 stage only",
+			phases: []string{"prepare", "rke2"},
+			want:   false,
+		},
+		{
+			name:   "full install",
+			phases: []string{"prepare", "rke2", "rainbond"},
+			want:   true,
+		},
+		{
+			name:   "rainbond stage selection",
+			phases: []string{"prepare", "rainbond"},
+			want:   true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := shouldShowSuccessMessage(tt.phases); got != tt.want {
+				t.Fatalf("shouldShowSuccessMessage(%v) = %v, want %v", tt.phases, got, tt.want)
+			}
+		})
+	}
+}
+
 func TestEnsureEnterpriseIDPersistsGeneratedValue(t *testing.T) {
 	cluster := v1alpha1.GenerateSingleNodeConfig("172.16.0.169", "root", "node1")
 	cluster.ApplyDefaults()
