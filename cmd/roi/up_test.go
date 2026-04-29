@@ -512,7 +512,7 @@ roleGroups:
   etcd: [node1]
   master: [node1]
 rainbond:
-  version: v6.7.1
+  version: v6.7.2
 `
 	if err := os.WriteFile(configPath, []byte(strings.TrimSpace(raw)+"\n"), 0644); err != nil {
 		t.Fatalf("WriteFile() error = %v", err)
@@ -596,7 +596,7 @@ roleGroups:
   etcd: [node1]
   master: [node1]
 rainbond:
-  version: v6.7.1
+  version: v6.7.2
 `
 	if err := os.WriteFile(configPath, []byte(strings.TrimSpace(raw)+"\n"), 0644); err != nil {
 		t.Fatalf("WriteFile() error = %v", err)
@@ -624,7 +624,7 @@ roleGroups:
   etcd: [node1]
   master: [node1]
 rainbond:
-  version: v6.7.1
+  version: v6.7.2
 `
 	if err := os.WriteFile(configPath, []byte(strings.TrimSpace(raw)+"\n"), 0644); err != nil {
 		t.Fatalf("WriteFile() error = %v", err)
@@ -672,7 +672,7 @@ roleGroups:
   etcd: [node1]
   master: [node1]
 rainbond:
-  version: v6.7.1
+  version: v6.7.2
 `
 	if err := os.WriteFile(configPath, []byte(strings.TrimSpace(raw)+"\n"), 0600); err != nil {
 		t.Fatalf("WriteFile() error = %v", err)
