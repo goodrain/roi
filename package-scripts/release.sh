@@ -33,7 +33,7 @@ download_image() {
     docker pull --platform linux/"$1" "${image}"
   done
 
-  docker save "${image_list[@]}" | zstd -T0 -19 -o rainbond-images-"${SHORT_VERSION}"-"$1".tar.zst
+  docker save --platform linux/"$1" "${image_list[@]}" | zstd -T0 -19 -o rainbond-images-"${SHORT_VERSION}"-"$1".tar.zst
 
   for image in "${image_list[@]}"; do
     docker rmi -f "${image}"
