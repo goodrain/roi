@@ -1,6 +1,7 @@
 package preflight
 
 import (
+	"errors"
 	"strings"
 	"testing"
 )
@@ -56,6 +57,33 @@ func TestHostValidatorAddsNTPBlockerWhenUnsynchronized(t *testing.T) {
 	}
 	if !strings.Contains(report.Blockers[0].Message, "System time not synchronized") {
 		t.Fatalf("expected NTP blocker message, got %#v", report.Blockers)
+	}
+}
+
+func TestHostValidatorAddsTimeSyncInspectionBlockerWhenTimedatectlFails(t *testing.T) {
+	cluster := validPreflightCluster()
+	manager := &fakeSSHManager{
+		connections: map[string]*fakeSSHConnection{
+			"node1": {
+				alive: true,
+				results: withCommandOverrides(healthyPrepareCommands(), map[string]fakeCommandResult{
+					"timedatectl show --property=NTPSynchronized --value 2>/dev/null": {err: errors.New("exit status 1")},
+				}),
+			},
+		},
+	}
+
+	report := NewReport()
+	validator := NewHostValidator(cluster, manager)
+
+	if err := validator.Validate(report); err != nil {
+		t.Fatalf("Validate() error = %v", err)
+	}
+	if len(report.Blockers) == 0 {
+		t.Fatal("expected time sync inspection blocker, got none")
+	}
+	if !strings.Contains(report.Blockers[0].Message, "failed to inspect time synchronization status") {
+		t.Fatalf("expected time sync inspection blocker message, got %#v", report.Blockers)
 	}
 }
 

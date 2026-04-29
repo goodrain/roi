@@ -93,9 +93,17 @@ func (v *HostValidator) checkInternalAddressBinding(conn scope.SSHConnection, ho
 	}
 
 	cmd := fmt.Sprintf("ip -o addr show | grep -F -w '%s' >/dev/null && echo present || echo missing", internalAddress)
-	stdout, _, err := conn.RunCommand(cmd)
+	stdout, stderr, err := conn.RunCommand(cmd)
 	if err != nil {
-		return err
+		addHostInspectionBlocker(
+			report,
+			"host.internal_address.inspect_failed",
+			hostName,
+			fmt.Sprintf("failed to inspect whether internalAddress %s is bound to a local interface", internalAddress),
+			stderr,
+			err,
+		)
+		return nil
 	}
 
 	if strings.TrimSpace(stdout) != "present" {
@@ -106,9 +114,10 @@ func (v *HostValidator) checkInternalAddressBinding(conn scope.SSHConnection, ho
 }
 
 func (v *HostValidator) checkArchitecture(conn scope.SSHConnection, hostName string, report *Report) error {
-	stdout, _, err := conn.RunCommand("uname -m")
+	stdout, stderr, err := conn.RunCommand("uname -m")
 	if err != nil {
-		return err
+		addHostInspectionBlocker(report, "host.arch.inspect_failed", hostName, "failed to detect architecture", stderr, err)
+		return nil
 	}
 
 	arch := strings.TrimSpace(stdout)
@@ -122,9 +131,10 @@ func (v *HostValidator) checkArchitecture(conn scope.SSHConnection, hostName str
 }
 
 func (v *HostValidator) checkKernel(conn scope.SSHConnection, hostName string, report *Report) error {
-	stdout, _, err := conn.RunCommand("uname -r")
+	stdout, stderr, err := conn.RunCommand("uname -r")
 	if err != nil {
-		return err
+		addHostInspectionBlocker(report, "host.kernel.inspect_failed", hostName, "failed to detect kernel version", stderr, err)
+		return nil
 	}
 
 	kernel := strings.TrimSpace(stdout)
@@ -152,9 +162,10 @@ func (v *HostValidator) checkSystemd(conn scope.SSHConnection, hostName string, 
 }
 
 func (v *HostValidator) checkTimeSync(conn scope.SSHConnection, hostName string, report *Report) error {
-	stdout, _, err := conn.RunCommand("timedatectl show --property=NTPSynchronized --value 2>/dev/null")
+	stdout, stderr, err := conn.RunCommand("timedatectl show --property=NTPSynchronized --value 2>/dev/null")
 	if err != nil {
-		return err
+		addHostInspectionBlocker(report, "host.ntp.inspect_failed", hostName, "failed to inspect time synchronization status", stderr, err)
+		return nil
 	}
 
 	if strings.TrimSpace(stdout) != "yes" {
@@ -165,9 +176,10 @@ func (v *HostValidator) checkTimeSync(conn scope.SSHConnection, hostName string,
 }
 
 func (v *HostValidator) checkDNS(conn scope.SSHConnection, hostName string, report *Report) error {
-	stdout, _, err := conn.RunCommand("test -f /etc/resolv.conf && cat /etc/resolv.conf")
+	stdout, stderr, err := conn.RunCommand("test -f /etc/resolv.conf && cat /etc/resolv.conf")
 	if err != nil {
-		return err
+		addHostInspectionBlocker(report, "host.dns.inspect_failed", hostName, "failed to inspect DNS configuration from /etc/resolv.conf", stderr, err)
+		return nil
 	}
 
 	content := strings.TrimSpace(stdout)
@@ -195,16 +207,18 @@ func (v *HostValidator) checkDNS(conn scope.SSHConnection, hostName string, repo
 }
 
 func (v *HostValidator) checkExistingKubernetesState(conn scope.SSHConnection, hostName string, report *Report) error {
-	stdout, _, err := conn.RunCommand(rke2InstalledCommand)
+	stdout, stderr, err := conn.RunCommand(rke2InstalledCommand)
 	if err != nil {
-		return err
+		addHostInspectionBlocker(report, "host.rke2.inspect_failed", hostName, "failed to inspect whether RKE2 is already installed", stderr, err)
+		return nil
 	}
 	rke2Installed := strings.TrimSpace(stdout) == "installed"
 
 	if rke2Installed {
-		versionOut, _, err := conn.RunCommand(rke2VersionCommand)
+		versionOut, stderr, err := conn.RunCommand(rke2VersionCommand)
 		if err != nil {
-			return err
+			addHostInspectionBlocker(report, "host.rke2.version.inspect_failed", hostName, "failed to inspect installed RKE2 version", stderr, err)
+			return nil
 		}
 		installedVersion := strings.TrimSpace(versionOut)
 		if installedVersion != "" && !strings.Contains(installedVersion, v.cluster.Kubernetes.Version) {
@@ -215,9 +229,17 @@ func (v *HostValidator) checkExistingKubernetesState(conn scope.SSHConnection, h
 
 	for _, serviceName := range conflictingKubernetesServices {
 		statusCmd := kubernetesServiceStatusCommand(serviceName)
-		stdout, _, err = conn.RunCommand(statusCmd)
+		stdout, stderr, err = conn.RunCommand(statusCmd)
 		if err != nil {
-			return err
+			addHostInspectionBlocker(
+				report,
+				"host.kubernetes_service.inspect_failed",
+				hostName,
+				fmt.Sprintf("failed to inspect Kubernetes service state for %s", serviceName),
+				stderr,
+				err,
+			)
+			return nil
 		}
 		if strings.TrimSpace(stdout) == "active" {
 			report.AddBlocker("host.kubernetes_service.conflict", hostName, fmt.Sprintf("detected active Kubernetes service %s on this host; uninstall non-RKE2 Kubernetes services before installation", serviceName))
@@ -225,6 +247,19 @@ func (v *HostValidator) checkExistingKubernetesState(conn scope.SSHConnection, h
 	}
 
 	return nil
+}
+
+func addHostInspectionBlocker(report *Report, code, hostName, message, stderr string, err error) {
+	if report == nil {
+		return
+	}
+
+	detail := err.Error()
+	if trimmed := strings.TrimSpace(stderr); trimmed != "" {
+		detail = fmt.Sprintf("%s: %s", detail, trimmed)
+	}
+
+	report.AddBlocker(code, hostName, fmt.Sprintf("%s: %s", message, detail))
 }
 
 func kubernetesServiceStatusCommand(serviceName string) string {
