@@ -29,7 +29,7 @@ storage:
       node1:
         - /dev/sdb
 rainbond:
-  version: v6.7.2
+  version: v6.7.3
 `
 	if err := os.WriteFile(configPath, []byte(config), 0644); err != nil {
 		t.Fatalf("WriteFile() error = %v", err)
@@ -68,7 +68,7 @@ registry:
       username: rainbond
       password: secret
 rainbond:
-  version: v6.7.2
+  version: v6.7.3
 `
 	if err := os.WriteFile(configPath, []byte(config), 0644); err != nil {
 		t.Fatalf("WriteFile() error = %v", err)
@@ -112,7 +112,7 @@ registry:
     username: rainbond
     password: secret
 rainbond:
-  version: v6.7.2
+  version: v6.7.3
 `
 	if err := os.WriteFile(configPath, []byte(config), 0644); err != nil {
 		t.Fatalf("WriteFile() error = %v", err)
@@ -150,7 +150,7 @@ storage:
     storageClass:
       enabled: true
 rainbond:
-  version: v6.7.2
+  version: v6.7.3
 `
 	if err := os.WriteFile(configPath, []byte(config), 0644); err != nil {
 		t.Fatalf("WriteFile() error = %v", err)
@@ -193,7 +193,7 @@ storage:
     storageClass:
       enabled: true
 rainbond:
-  version: v6.7.2
+  version: v6.7.3
 `
 	if err := os.WriteFile(configPath, []byte(config), 0644); err != nil {
 		t.Fatalf("WriteFile() error = %v", err)
@@ -237,7 +237,7 @@ storage:
     storageClass:
       enabled: true
 rainbond:
-  version: v6.7.2
+  version: v6.7.3
 `
 	if err := os.WriteFile(configPath, []byte(config), 0644); err != nil {
 		t.Fatalf("WriteFile() error = %v", err)
