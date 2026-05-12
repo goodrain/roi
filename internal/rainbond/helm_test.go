@@ -22,7 +22,7 @@ func TestPrintReleaseInfoUsesSingleLineSummaryByDefault(t *testing.T) {
 		Chart: &chart.Chart{
 			Metadata: &chart.Metadata{
 				Name:    "rainbond",
-				Version: "6.7.3",
+				Version: "6.7.4",
 			},
 		},
 		Info: &release.Info{

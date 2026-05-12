@@ -12,7 +12,7 @@ func TestPrintDeploymentStatusOmitsPodDetailsWhenReady(t *testing.T) {
 
 	status := &DeploymentStatus{
 		Namespace: "rbd-system",
-		Version:   "v6.7.3-release",
+		Version:   "v6.7.4-release",
 		Ready:     true,
 		Message:   "All 12 pods are ready",
 		Pods: []PodStatus{
