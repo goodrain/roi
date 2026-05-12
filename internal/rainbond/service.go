@@ -100,7 +100,7 @@ func (s *Service) Install() error {
 	}
 
 	// 8. 生成Helm Values（基于 chart 的默认值）
-	values := GenerateHelmValuesFromChart(chart, s.config, s.cluster)
+	values := generateHelmValuesForInstall(chart, s.config, s.cluster, s.packageMode)
 
 	// Debug: 打印Helm Values
 	s.printValuesIfDebug(values)

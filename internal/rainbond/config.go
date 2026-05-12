@@ -215,6 +215,67 @@ func GenerateHelmValuesFromChart(chartObj *chart.Chart, config *InstallConfig, c
 	return values
 }
 
+func generateHelmValuesForInstall(chartObj *chart.Chart, config *InstallConfig, cluster *v1alpha1.Cluster, packageMode string) map[string]interface{} {
+	values := GenerateHelmValuesFromChart(chartObj, config, cluster)
+	if strings.EqualFold(strings.TrimSpace(packageMode), "offline") {
+		ensureRbdAppUIDefaultEnv(values)
+	}
+	return values
+}
+
+func ensureRbdAppUIDefaultEnv(values map[string]interface{}) {
+	componentConfig := ensureMap(values, "Component")
+	rbdAppUIConfig := ensureMap(componentConfig, "rbd_app_ui")
+	if _, exists := rbdAppUIConfig["enable"]; !exists {
+		rbdAppUIConfig["enable"] = true
+	}
+
+	defaultEnv := map[string]interface{}{
+		"name":  "DISABLE_DEFAULT_APP_MARKET",
+		"value": "true",
+	}
+	rbdAppUIConfig["env"] = appendMissingEnv(rbdAppUIConfig["env"], defaultEnv)
+}
+
+func ensureMap(parent map[string]interface{}, key string) map[string]interface{} {
+	child, ok := parent[key].(map[string]interface{})
+	if !ok {
+		child = make(map[string]interface{})
+		parent[key] = child
+	}
+	return child
+}
+
+func appendMissingEnv(existing interface{}, env map[string]interface{}) []interface{} {
+	envName, _ := env["name"].(string)
+
+	switch existingEnv := existing.(type) {
+	case []interface{}:
+		for _, item := range existingEnv {
+			if envMap, ok := item.(map[string]interface{}); ok {
+				if name, _ := envMap["name"].(string); name == envName {
+					return existingEnv
+				}
+			}
+		}
+		return append(existingEnv, env)
+	case []map[string]interface{}:
+		envList := make([]interface{}, 0, len(existingEnv)+1)
+		for _, envMap := range existingEnv {
+			if name, _ := envMap["name"].(string); name == envName {
+				for _, item := range existingEnv {
+					envList = append(envList, item)
+				}
+				return envList
+			}
+			envList = append(envList, envMap)
+		}
+		return append(envList, env)
+	default:
+		return []interface{}{env}
+	}
+}
+
 // copyMap 深拷贝 map
 func copyMap(src map[string]interface{}) map[string]interface{} {
 	if src == nil {

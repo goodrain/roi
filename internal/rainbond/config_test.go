@@ -181,6 +181,86 @@ func TestGenerateHelmValuesFromChartExternalRegistryOverridesImageHub(t *testing
 	}
 }
 
+func TestGenerateHelmValuesForInstallAddsDefaultAppMarketEnvInOfflineMode(t *testing.T) {
+	cluster := newTestClusterForRainbond()
+
+	values := generateHelmValuesForInstall(&chart.Chart{
+		Values: map[string]interface{}{
+			"Component": map[string]interface{}{
+				"rbd_app_ui": map[string]interface{}{
+					"enable": true,
+				},
+			},
+			"operator": map[string]interface{}{},
+		},
+	}, ConvertClusterToInstallConfig(cluster), cluster, "offline")
+
+	if got := findComponentEnvValue(t, values, "rbd_app_ui", "DISABLE_DEFAULT_APP_MARKET"); got != "true" {
+		t.Fatalf("expected DISABLE_DEFAULT_APP_MARKET to be true, got %q", got)
+	}
+}
+
+func TestGenerateHelmValuesForInstallSkipsDefaultAppMarketEnvInOnlineMode(t *testing.T) {
+	cluster := newTestClusterForRainbond()
+
+	values := generateHelmValuesForInstall(&chart.Chart{
+		Values: map[string]interface{}{
+			"Component": map[string]interface{}{
+				"rbd_app_ui": map[string]interface{}{
+					"enable": true,
+				},
+			},
+			"operator": map[string]interface{}{},
+		},
+	}, ConvertClusterToInstallConfig(cluster), cluster, "online")
+
+	if hasComponentEnvValue(t, values, "rbd_app_ui", "DISABLE_DEFAULT_APP_MARKET") {
+		t.Fatal("expected DISABLE_DEFAULT_APP_MARKET to be omitted in online mode")
+	}
+}
+
+func TestGenerateHelmValuesForInstallKeepsExplicitDefaultAppMarketEnv(t *testing.T) {
+	cluster := newTestClusterForRainbond()
+	cluster.Rainbond.Values = map[string]interface{}{
+		"Component": map[string]interface{}{
+			"rbd_app_ui": map[string]interface{}{
+				"env": []interface{}{
+					map[string]interface{}{
+						"name":  "DISABLE_DEFAULT_APP_MARKET",
+						"value": "custom",
+					},
+				},
+			},
+		},
+	}
+
+	values := generateHelmValuesForInstall(&chart.Chart{
+		Values: map[string]interface{}{
+			"Component": map[string]interface{}{
+				"rbd_app_ui": map[string]interface{}{
+					"enable": true,
+				},
+			},
+			"operator": map[string]interface{}{},
+		},
+	}, ConvertClusterToInstallConfig(cluster), cluster, "offline")
+
+	envs := findComponentEnvList(t, values, "rbd_app_ui")
+	matches := 0
+	for _, envMap := range envs {
+		if envName, _ := envMap["name"].(string); envName == "DISABLE_DEFAULT_APP_MARKET" {
+			matches++
+		}
+	}
+
+	if matches != 1 {
+		t.Fatalf("expected exactly one DISABLE_DEFAULT_APP_MARKET env, got %d", matches)
+	}
+	if got := findComponentEnvValue(t, values, "rbd_app_ui", "DISABLE_DEFAULT_APP_MARKET"); got != "custom" {
+		t.Fatalf("expected explicit DISABLE_DEFAULT_APP_MARKET to win, got %q", got)
+	}
+}
+
 func findOperatorEnvValue(t *testing.T, values map[string]interface{}, name string) string {
 	t.Helper()
 
@@ -242,6 +322,84 @@ func hasOperatorEnvValue(values map[string]interface{}, name string) bool {
 	}
 
 	return false
+}
+
+func hasComponentEnvValue(t *testing.T, values map[string]interface{}, componentName, name string) bool {
+	t.Helper()
+
+	envs, ok := maybeComponentEnvList(t, values, componentName)
+	if !ok {
+		return false
+	}
+
+	for _, envMap := range envs {
+		if envName, _ := envMap["name"].(string); envName == name {
+			return true
+		}
+	}
+
+	return false
+}
+
+func findComponentEnvValue(t *testing.T, values map[string]interface{}, componentName, name string) string {
+	t.Helper()
+
+	for _, envMap := range findComponentEnvList(t, values, componentName) {
+		if envName, _ := envMap["name"].(string); envName == name {
+			value, _ := envMap["value"].(string)
+			return value
+		}
+	}
+
+	t.Fatalf("expected env %q to exist on %s", name, componentName)
+	return ""
+}
+
+func findComponentEnvList(t *testing.T, values map[string]interface{}, componentName string) []map[string]interface{} {
+	t.Helper()
+
+	envs, ok := maybeComponentEnvList(t, values, componentName)
+	if !ok {
+		t.Fatalf("expected Component.%s.env slice, got <nil>", componentName)
+	}
+	return envs
+}
+
+func maybeComponentEnvList(t *testing.T, values map[string]interface{}, componentName string) ([]map[string]interface{}, bool) {
+	t.Helper()
+
+	component, ok := values["Component"].(map[string]interface{})
+	if !ok {
+		t.Fatalf("expected Component config, got %#v", values["Component"])
+	}
+
+	componentConfig, ok := component[componentName].(map[string]interface{})
+	if !ok {
+		t.Fatalf("expected Component.%s config, got %#v", componentName, component[componentName])
+	}
+
+	if _, exists := componentConfig["env"]; !exists {
+		return nil, false
+	}
+
+	switch envs := componentConfig["env"].(type) {
+	case []interface{}:
+		result := make([]map[string]interface{}, 0, len(envs))
+		for _, item := range envs {
+			envMap, ok := item.(map[string]interface{})
+			if !ok {
+				continue
+			}
+			result = append(result, envMap)
+		}
+		return result, true
+	case []map[string]interface{}:
+		return envs, true
+	default:
+		t.Fatalf("expected Component.%s.env slice, got %#v", componentName, componentConfig["env"])
+	}
+
+	return nil, false
 }
 
 func findClusterMapValue(t *testing.T, values map[string]interface{}, key string) map[string]interface{} {
