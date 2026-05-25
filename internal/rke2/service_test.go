@@ -1,6 +1,7 @@
 package rke2
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/rainbond/rainbond-offline-installer/pkg/config/v1alpha1"
@@ -247,6 +248,63 @@ func TestInstallFirstServerWithConnectionCopiesKubectlToUsrLocalBin(t *testing.T
 		if !containsCommandSubstring(conn.commands, want) {
 			t.Fatalf("commands=%v, want substring %q", conn.commands, want)
 		}
+	}
+}
+
+func TestJoinServerURLUsesInternalAddressWhenPublicAddressDiffers(t *testing.T) {
+	t.Parallel()
+
+	cluster := &v1alpha1.Cluster{
+		Hosts: []v1alpha1.HostConfig{
+			{
+				Name:            "master1",
+				Address:         "203.0.113.10",
+				InternalAddress: "10.0.0.10",
+				User:            "root",
+				Password:        "secret",
+			},
+		},
+		RoleGroups: v1alpha1.RoleGroups{
+			Etcd:   []string{"master1"},
+			Master: []string{"master1"},
+			Worker: []string{"master1"},
+		},
+	}
+	cluster.ApplyDefaults()
+
+	service := NewService(cluster, "offline")
+	got := service.joinServerURL(cluster.GetFirstServer())
+	if want := "https://10.0.0.10:9345"; got != want {
+		t.Fatalf("joinServerURL() = %q, want %q", got, want)
+	}
+	if strings.Contains(got, "203.0.113.10") {
+		t.Fatalf("joinServerURL() = %q, must not use public SSH address for RKE2 join", got)
+	}
+}
+
+func TestJoinServerURLFallsBackToAddressWhenInternalAddressMissing(t *testing.T) {
+	t.Parallel()
+
+	cluster := &v1alpha1.Cluster{
+		Hosts: []v1alpha1.HostConfig{
+			{
+				Name:     "master1",
+				Address:  "10.0.0.10",
+				User:     "root",
+				Password: "secret",
+			},
+		},
+		RoleGroups: v1alpha1.RoleGroups{
+			Etcd:   []string{"master1"},
+			Master: []string{"master1"},
+		},
+	}
+	cluster.ApplyDefaults()
+
+	service := NewService(cluster, "offline")
+	got := service.joinServerURL(cluster.GetFirstServer())
+	if want := "https://10.0.0.10:9345"; got != want {
+		t.Fatalf("joinServerURL() = %q, want %q", got, want)
 	}
 }
 

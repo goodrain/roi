@@ -59,6 +59,53 @@ func TestDetectClusterStatusIncludesLiveRKE2Role(t *testing.T) {
 	}
 }
 
+func TestDetectClusterStatusUsesInternalAddressForJoinEndpoint(t *testing.T) {
+	logger.InitForTest()
+
+	cluster := &v1alpha1.Cluster{
+		Hosts: []v1alpha1.HostConfig{
+			{Name: "master-1", Address: "203.0.113.10", InternalAddress: "10.0.0.10", User: "root", Password: "secret"},
+			{Name: "worker-1", Address: "203.0.113.11", InternalAddress: "10.0.0.11", User: "root", Password: "secret"},
+		},
+		RoleGroups: v1alpha1.RoleGroups{
+			Master: []string{"master-1"},
+			Etcd:   []string{"master-1"},
+			Worker: []string{"worker-1"},
+		},
+	}
+
+	manager := &fakeSSHManager{
+		connections: map[string]*fakeSSHConnection{
+			"master-1": newFakeStatusConnection(map[string]fakeCommandResult{
+				clusterExistsCommand():     {stdout: "exists\n"},
+				kubernetesVersionCommand(): {stdout: "v1.31.6+rke2r1\n"},
+				nodeListCommand(): {
+					stdout: "master-1 v1.31.6+rke2r1 10.0.0.10 true True\n",
+				},
+				serverTokenCommand():      {stdout: "token\n"},
+				rke2ServerActiveCommand(): {stdout: "active\n"},
+				rke2AgentActiveCommand():  {stdout: "inactive\n"},
+			}),
+		},
+	}
+
+	detector := NewDetector(cluster, manager)
+	clusterStatus, err := detector.DetectClusterStatus()
+	if err != nil {
+		t.Fatalf("DetectClusterStatus() error = %v, want nil", err)
+	}
+
+	if got, want := clusterStatus.APIServerEndpoint, "https://10.0.0.10:9345"; got != want {
+		t.Fatalf("APIServerEndpoint = %q, want %q", got, want)
+	}
+	if strings.Contains(clusterStatus.APIServerEndpoint, "203.0.113.10") {
+		t.Fatalf("APIServerEndpoint = %q, must not use public SSH address for RKE2 join", clusterStatus.APIServerEndpoint)
+	}
+	if got, want := clusterStatus.FirstMasterIP, "10.0.0.10"; got != want {
+		t.Fatalf("FirstMasterIP = %q, want %q", got, want)
+	}
+}
+
 func TestDetectClusterStatusIncludesReadyState(t *testing.T) {
 	logger.InitForTest()
 

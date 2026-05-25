@@ -271,6 +271,20 @@ func isLocalHostAddress(address string) bool {
 	return false
 }
 
+func (s *Service) joinServerURL(server *v1alpha1.HostConfig) string {
+	return fmt.Sprintf("https://%s:9345", joinServerAddress(server))
+}
+
+func joinServerAddress(server *v1alpha1.HostConfig) string {
+	if server == nil {
+		return ""
+	}
+	if addr := strings.TrimSpace(server.InternalAddress); addr != "" {
+		return addr
+	}
+	return strings.TrimSpace(server.Address)
+}
+
 // InstallAdditionalServer installs RKE2 on additional server nodes
 func (s *Service) InstallAdditionalServer(conn scope.SSHConnection, hostConfig *v1alpha1.HostConfig, serverURL string) error {
 	logger.Log.Info("Installing RKE2 on additional server...")
@@ -531,12 +545,7 @@ func (s *Service) InstallCluster(sshManager scope.SSHManager) error {
 
 	// 4. Install additional servers (etcd + master nodes, excluding first server)
 	allServers := s.cluster.GetAllServerHosts()
-	// Use internalAddress for server URL if available
-	serverAddr := firstServer.Address
-	if firstServer.InternalAddress != "" {
-		serverAddr = firstServer.InternalAddress
-	}
-	serverURL := fmt.Sprintf("https://%s:9345", serverAddr)
+	serverURL := s.joinServerURL(firstServer)
 
 	logger.Log.Info("Step 2/4  Install additional servers")
 	for _, server := range allServers {

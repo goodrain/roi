@@ -50,7 +50,8 @@ func (d *Detector) DetectClusterStatus() (*ClusterStatus, error) {
 		return nil, fmt.Errorf("failed to connect to master: %w", err)
 	}
 
-	status.FirstMasterIP = masterHost.InternalAddress
+	masterJoinAddress := joinServerAddress(masterHost)
+	status.FirstMasterIP = masterJoinAddress
 
 	// Step 2: Check if cluster exists
 	logger.Log.Info("Checking cluster existence...")
@@ -99,9 +100,19 @@ func (d *Detector) DetectClusterStatus() (*ClusterStatus, error) {
 	}
 
 	// Step 6: Get API server endpoint
-	status.APIServerEndpoint = fmt.Sprintf("https://%s:9345", masterHost.InternalAddress)
+	status.APIServerEndpoint = fmt.Sprintf("https://%s:9345", masterJoinAddress)
 
 	return status, nil
+}
+
+func joinServerAddress(host *v1alpha1.HostConfig) string {
+	if host == nil {
+		return ""
+	}
+	if addr := strings.TrimSpace(host.InternalAddress); addr != "" {
+		return addr
+	}
+	return strings.TrimSpace(host.Address)
 }
 
 // checkClusterExists checks if the RKE2 cluster exists
