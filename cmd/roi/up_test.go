@@ -174,6 +174,14 @@ func TestNewUpCommandKeepsFlagRegistrationOrder(t *testing.T) {
 	}
 }
 
+func TestNewUpCommandDoesNotPrintUsageForRuntimeErrors(t *testing.T) {
+	cmd := NewUpCommand()
+
+	if !cmd.SilenceUsage {
+		t.Fatal("roi up should not print command usage when installation returns a runtime error")
+	}
+}
+
 func TestParsePruneNodesFlag(t *testing.T) {
 	tests := []struct {
 		name string

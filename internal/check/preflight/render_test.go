@@ -37,3 +37,18 @@ func TestRenderReportLinesIncludesSummaryAndFindings(t *testing.T) {
 		t.Fatalf("renderReportLines() should not show raw auto-remediated blocker message, got %q", joined)
 	}
 }
+
+func TestSummarizeBlockingIssuesIncludesFirstConcreteFinding(t *testing.T) {
+	t.Parallel()
+
+	report := NewReport()
+	report.AddBlocker("host.ntp.unsynchronized", "node1", "System time not synchronized, may cause certificate validation failures")
+	report.AddBlocker("host.dns.missing", "node2", "No nameserver found in /etc/resolv.conf")
+	report.AddRemediableBlocker("host.sysctl.missing", "node1", "system sysctl configuration is missing")
+
+	got := SummarizeBlockingIssues(report)
+	want := "3 blocking issues; first: [node1] System time not synchronized, may cause certificate validation failures"
+	if got != want {
+		t.Fatalf("SummarizeBlockingIssues() = %q, want %q", got, want)
+	}
+}

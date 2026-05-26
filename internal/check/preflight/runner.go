@@ -91,7 +91,7 @@ func (r *Runner) Run() (*Report, error) {
 		return report, err
 	}
 	if report.HasHardBlockers() {
-		return report, fmt.Errorf("prepare validation found blocking issues")
+		return report, fmt.Errorf("prepare validation found blocking issues: %s", SummarizeBlockingIssues(report))
 	}
 
 	if err := r.Remediate(report); err != nil {
@@ -101,7 +101,7 @@ func (r *Runner) Run() (*Report, error) {
 		return report, err
 	}
 	if report.HasBlockers() {
-		return report, fmt.Errorf("prepare did not resolve all blocking issues")
+		return report, fmt.Errorf("prepare did not resolve all blocking issues: %s", SummarizeBlockingIssues(report))
 	}
 
 	return report, nil

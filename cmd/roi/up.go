@@ -73,8 +73,9 @@ var (
 // NewUpCommand creates the 'roi up' command for cluster installation
 func NewUpCommand() *cobra.Command {
 	cmd := &cobra.Command{
-		Use:   "up",
-		Short: "Install Rainbond cluster",
+		Use:          "up",
+		Short:        "Install Rainbond cluster",
+		SilenceUsage: true,
 		Long: `Install Rainbond cluster from configuration file.
 
 Configuration File:

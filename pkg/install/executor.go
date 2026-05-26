@@ -129,7 +129,7 @@ func (e *Executor) phasePrepare() error {
 	}
 	if report.HasHardBlockers() {
 		e.logPrepareReport(report)
-		return fmt.Errorf("prepare validation found blocking issues")
+		return fmt.Errorf("prepare validation found blocking issues: %s", preflight.SummarizeBlockingIssues(report))
 	}
 
 	logger.Log.Info("message: [prepare] Remediate")
@@ -146,7 +146,7 @@ func (e *Executor) phasePrepare() error {
 
 	e.logPrepareReport(report)
 	if report.HasBlockers() {
-		return fmt.Errorf("prepare did not resolve all blocking issues")
+		return fmt.Errorf("prepare did not resolve all blocking issues: %s", preflight.SummarizeBlockingIssues(report))
 	}
 
 	logger.Log.Success("Prepare completed")

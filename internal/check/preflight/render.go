@@ -107,3 +107,37 @@ func RenderLogLines(report *Report) []RenderedLogLine {
 	}
 	return rendered
 }
+
+// SummarizeBlockingIssues renders a short error-safe summary for callers that
+// need to return an error after the detailed report has already been logged.
+func SummarizeBlockingIssues(report *Report) string {
+	findings := blockingFindings(report)
+	count := len(findings)
+	if count == 0 {
+		return "no blocking issues"
+	}
+
+	first := findings[0]
+	host := first.Host
+	if host == "" {
+		host = "prepare"
+	}
+
+	word := "issues"
+	if count == 1 {
+		word = "issue"
+	}
+	return fmt.Sprintf("%d blocking %s; first: [%s] %s", count, word, host, first.Message)
+}
+
+func blockingFindings(report *Report) []Finding {
+	if report == nil {
+		return nil
+	}
+
+	findings := make([]Finding, 0, len(report.Blockers)+len(report.RemediableBlockers)+len(report.VerificationFailures))
+	findings = append(findings, report.Blockers...)
+	findings = append(findings, report.RemediableBlockers...)
+	findings = append(findings, report.VerificationFailures...)
+	return findings
+}
