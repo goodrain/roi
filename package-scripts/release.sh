@@ -2,7 +2,7 @@
 
 set -euo pipefail
 
-VERSION=${VERSION:-v6.8.0-release}
+VERSION=${VERSION:-v6.8.1-release}
 IMAGE_DOMAIN=registry.cn-hangzhou.aliyuncs.com
 IMAGE_NAMESPACE=goodrain
 
