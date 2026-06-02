@@ -14,6 +14,9 @@ const (
 	rke2InstalledCommand = "command -v rke2 >/dev/null 2>&1 && echo installed || echo missing"
 	rke2VersionCommand   = "rke2 --version 2>/dev/null | head -1"
 	kubeletStatusCommand = "systemctl is-active kubelet 2>/dev/null || echo inactive"
+	hostEpochCommand     = "date +%s"
+
+	maxAllowedClockSkewSeconds int64 = 60
 )
 
 var conflictingKubernetesServices = []string{
@@ -28,6 +31,16 @@ var conflictingKubernetesServices = []string{
 type HostValidator struct {
 	cluster    *v1alpha1.Cluster
 	sshManager scope.SSHManager
+}
+
+type hostClockFact struct {
+	host  string
+	epoch int64
+}
+
+type hostConnection struct {
+	host string
+	conn scope.SSHConnection
 }
 
 // NewHostValidator creates a host validator.
@@ -49,6 +62,7 @@ func (v *HostValidator) Validate(report *Report) error {
 		return nil
 	}
 
+	hostConnections := make([]hostConnection, 0, len(v.cluster.Hosts))
 	for i := range v.cluster.Hosts {
 		host := &v.cluster.Hosts[i]
 		conn, err := v.sshManager.Connect(host)
@@ -60,6 +74,7 @@ func (v *HostValidator) Validate(report *Report) error {
 			report.AddBlocker("host.connect.dead", host.Name, fmt.Sprintf("connection to %s is not alive", host.Name))
 			continue
 		}
+		hostConnections = append(hostConnections, hostConnection{host: host.Name, conn: conn})
 
 		if err := v.checkArchitecture(conn, host.Name, report); err != nil {
 			return err
@@ -84,6 +99,9 @@ func (v *HostValidator) Validate(report *Report) error {
 		}
 	}
 
+	if err := v.checkClockSkew(hostConnections, report); err != nil {
+		return err
+	}
 	return nil
 }
 
@@ -164,14 +182,60 @@ func (v *HostValidator) checkSystemd(conn scope.SSHConnection, hostName string, 
 func (v *HostValidator) checkTimeSync(conn scope.SSHConnection, hostName string, report *Report) error {
 	stdout, stderr, err := conn.RunCommand("timedatectl show --property=NTPSynchronized --value 2>/dev/null")
 	if err != nil {
-		addHostInspectionBlocker(report, "host.ntp.inspect_failed", hostName, "failed to inspect time synchronization status", stderr, err)
+		report.AddWarning("host.ntp.inspect_failed", hostName, inspectionFindingMessage("failed to inspect time synchronization status; falling back to node clock skew check", stderr, err))
+	} else if strings.TrimSpace(stdout) != "yes" {
+		report.AddWarning("host.ntp.unsynchronized", hostName, "time synchronization is not confirmed by timedatectl; falling back to node clock skew check")
+	}
+	return nil
+}
+
+func (v *HostValidator) checkClockSkew(hostConnections []hostConnection, report *Report) error {
+	clockFacts := make([]hostClockFact, 0, len(hostConnections))
+	for _, hostConn := range hostConnections {
+		stdout, stderr, err := hostConn.conn.RunCommand(hostEpochCommand)
+		if err != nil {
+			addHostInspectionBlocker(report, "host.clock.inspect_failed", hostConn.host, "failed to inspect system clock", stderr, err)
+			continue
+		}
+
+		epoch, err := strconv.ParseInt(strings.TrimSpace(stdout), 10, 64)
+		if err != nil {
+			report.AddBlocker("host.clock.unparseable", hostConn.host, fmt.Sprintf("system clock value could not be parsed: %s", strings.TrimSpace(stdout)))
+			continue
+		}
+
+		clockFacts = append(clockFacts, hostClockFact{host: hostConn.host, epoch: epoch})
+	}
+
+	if len(clockFacts) < 2 {
 		return nil
 	}
 
-	if strings.TrimSpace(stdout) != "yes" {
-		report.AddBlocker("host.ntp.unsynchronized", hostName, "System time not synchronized, may cause certificate validation failures")
+	minFact := clockFacts[0]
+	maxFact := clockFacts[0]
+	for _, fact := range clockFacts[1:] {
+		if fact.epoch < minFact.epoch {
+			minFact = fact
+		}
+		if fact.epoch > maxFact.epoch {
+			maxFact = fact
+		}
 	}
 
+	skew := maxFact.epoch - minFact.epoch
+	if skew > maxAllowedClockSkewSeconds {
+		report.AddBlocker(
+			"host.clock.skew",
+			"prepare",
+			fmt.Sprintf(
+				"System clock skew across nodes is %d seconds, exceeding the allowed %d seconds; earliest: [%s], latest: [%s]",
+				skew,
+				maxAllowedClockSkewSeconds,
+				minFact.host,
+				maxFact.host,
+			),
+		)
+	}
 	return nil
 }
 
@@ -254,12 +318,16 @@ func addHostInspectionBlocker(report *Report, code, hostName, message, stderr st
 		return
 	}
 
+	report.AddBlocker(code, hostName, inspectionFindingMessage(message, stderr, err))
+}
+
+func inspectionFindingMessage(message, stderr string, err error) string {
 	detail := err.Error()
 	if trimmed := strings.TrimSpace(stderr); trimmed != "" {
 		detail = fmt.Sprintf("%s: %s", detail, trimmed)
 	}
 
-	report.AddBlocker(code, hostName, fmt.Sprintf("%s: %s", message, detail))
+	return fmt.Sprintf("%s: %s", message, detail)
 }
 
 func kubernetesServiceStatusCommand(serviceName string) string {

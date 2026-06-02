@@ -33,7 +33,7 @@ func TestHostValidatorAddsDNSBlockerWhenNoNameserverConfigured(t *testing.T) {
 	}
 }
 
-func TestHostValidatorAddsNTPBlockerWhenUnsynchronized(t *testing.T) {
+func TestHostValidatorAddsNTPWarningWhenUnsynchronizedButClockSkewAcceptable(t *testing.T) {
 	cluster := validPreflightCluster()
 	manager := &fakeSSHManager{
 		connections: map[string]*fakeSSHConnection{
@@ -52,15 +52,57 @@ func TestHostValidatorAddsNTPBlockerWhenUnsynchronized(t *testing.T) {
 	if err := validator.Validate(report); err != nil {
 		t.Fatalf("Validate() error = %v", err)
 	}
-	if len(report.Blockers) == 0 {
-		t.Fatal("expected NTP blocker, got none")
+	if len(report.Blockers) != 0 {
+		t.Fatalf("expected no NTP blocker when only timedatectl reports unsynchronized, got %#v", report.Blockers)
 	}
-	if !strings.Contains(report.Blockers[0].Message, "System time not synchronized") {
-		t.Fatalf("expected NTP blocker message, got %#v", report.Blockers)
+	if len(report.Warnings) == 0 {
+		t.Fatal("expected NTP warning, got none")
+	}
+	if !strings.Contains(report.Warnings[0].Message, "time synchronization is not confirmed") {
+		t.Fatalf("expected NTP warning message, got %#v", report.Warnings)
 	}
 }
 
-func TestHostValidatorAddsTimeSyncInspectionBlockerWhenTimedatectlFails(t *testing.T) {
+func TestHostValidatorAddsBlockerWhenNodeClockSkewExceedsLimit(t *testing.T) {
+	cluster := validPreflightCluster()
+	cluster.Hosts = append(cluster.Hosts, cluster.Hosts[0])
+	cluster.Hosts[1].Name = "node2"
+	cluster.Hosts[1].Address = "10.0.0.2"
+	cluster.Hosts[1].InternalAddress = "10.0.0.2"
+
+	manager := &fakeSSHManager{
+		connections: map[string]*fakeSSHConnection{
+			"node1": {
+				alive: true,
+				results: withCommandOverrides(healthyPrepareCommands(), map[string]fakeCommandResult{
+					"date +%s": {stdout: "1000\n"},
+				}),
+			},
+			"node2": {
+				alive: true,
+				results: withCommandOverrides(healthyPrepareCommands(), map[string]fakeCommandResult{
+					internalAddressBoundCommand("10.0.0.2"): {stdout: "present\n"},
+					"date +%s":                              {stdout: "1061\n"},
+				}),
+			},
+		},
+	}
+
+	report := NewReport()
+	validator := NewHostValidator(cluster, manager)
+
+	if err := validator.Validate(report); err != nil {
+		t.Fatalf("Validate() error = %v", err)
+	}
+	if len(report.Blockers) == 0 {
+		t.Fatal("expected clock skew blocker, got none")
+	}
+	if !strings.Contains(report.Blockers[0].Message, "System clock skew across nodes") {
+		t.Fatalf("expected clock skew blocker message, got %#v", report.Blockers)
+	}
+}
+
+func TestHostValidatorAddsTimeSyncInspectionWarningWhenTimedatectlFails(t *testing.T) {
 	cluster := validPreflightCluster()
 	manager := &fakeSSHManager{
 		connections: map[string]*fakeSSHConnection{
@@ -79,11 +121,14 @@ func TestHostValidatorAddsTimeSyncInspectionBlockerWhenTimedatectlFails(t *testi
 	if err := validator.Validate(report); err != nil {
 		t.Fatalf("Validate() error = %v", err)
 	}
-	if len(report.Blockers) == 0 {
-		t.Fatal("expected time sync inspection blocker, got none")
+	if len(report.Blockers) != 0 {
+		t.Fatalf("expected no time sync inspection blocker, got %#v", report.Blockers)
 	}
-	if !strings.Contains(report.Blockers[0].Message, "failed to inspect time synchronization status") {
-		t.Fatalf("expected time sync inspection blocker message, got %#v", report.Blockers)
+	if len(report.Warnings) == 0 {
+		t.Fatal("expected time sync inspection warning, got none")
+	}
+	if !strings.Contains(report.Warnings[0].Message, "failed to inspect time synchronization status") {
+		t.Fatalf("expected time sync inspection warning message, got %#v", report.Warnings)
 	}
 }
 
