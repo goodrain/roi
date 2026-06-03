@@ -32,19 +32,18 @@ func (s *SysctlOptimizer) Optimize(hostConfig *HostOptimizeConfig) (*StepResult,
 		return result, err
 	}
 
-	// Check if already optimized
-	stdout, _, _ := conn.RunCommand("grep -q 'Rainbond System Optimization' /etc/sysctl.conf")
-	if stdout != "" {
-		result.Skipped = true
-		result.Success = true
-		result.Message = "System parameters already optimized, skipped"
-		return result, nil
-	}
-
 	// Load required kernel modules
 	if err := s.loadKernelModules(conn); err != nil {
 		result.Message = fmt.Sprintf("Failed to load kernel modules: %v", err)
 		return result, err
+	}
+
+	// Check if already optimized
+	if _, _, err := conn.RunCommand("grep -q 'Rainbond System Optimization' /etc/sysctl.conf"); err == nil {
+		result.Skipped = true
+		result.Success = true
+		result.Message = "System parameters already optimized, skipped"
+		return result, nil
 	}
 
 	// Generate sysctl configuration
@@ -72,8 +71,7 @@ func (s *SysctlOptimizer) loadKernelModules(conn scope.SSHConnection) error {
 
 	for _, module := range RequiredKernelModules {
 		// Check if module is already loaded
-		stdout, _, _ := conn.RunCommand(fmt.Sprintf("lsmod | grep -q %s", module))
-		if stdout != "" {
+		if _, _, err := conn.RunCommand(fmt.Sprintf("lsmod | grep -q %s", module)); err == nil {
 			logger.Log.Debugf("Kernel module %s already loaded", module)
 			continue
 		}
@@ -114,14 +112,14 @@ func (s *SysctlOptimizer) generateSysctlConfig(params map[string]string) string 
 
 	// Organize parameters by category
 	categories := map[string][]string{
-		"Network Bridge Settings":      {"net.bridge", "net.ipv4.ip_forward", "net.ipv4.conf.all.forwarding"},
-		"Neighbor Table Settings":      {"net.ipv4.neigh"},
-		"Performance Monitoring":       {"kernel.perf"},
-		"Filesystem Limits":            {"fs."},
-		"Network Performance Tuning":   {"net.core", "net.ipv4.tcp"},
-		"IPv6 Settings":                {"net.ipv6"},
-		"Memory Settings":              {"vm."},
-		"Security Settings":            {"net.ipv4.conf"},
+		"Network Bridge Settings":    {"net.bridge", "net.ipv4.ip_forward", "net.ipv4.conf.all.forwarding"},
+		"Neighbor Table Settings":    {"net.ipv4.neigh"},
+		"Performance Monitoring":     {"kernel.perf"},
+		"Filesystem Limits":          {"fs."},
+		"Network Performance Tuning": {"net.core", "net.ipv4.tcp"},
+		"IPv6 Settings":              {"net.ipv6"},
+		"Memory Settings":            {"vm."},
+		"Security Settings":          {"net.ipv4.conf"},
 	}
 
 	for category, prefixes := range categories {

@@ -68,15 +68,6 @@ func (v *SystemSettingsValidator) Validate(report *Report) error {
 		if err := v.checkSELinux(conn, host.Name, report); err != nil {
 			return err
 		}
-		if err := v.checkConfiguredFile(conn, host.Name, sysctlConfiguredCommand, "system sysctl configuration is missing", "host.sysctl.missing", report); err != nil {
-			return err
-		}
-		if err := v.checkConfiguredFile(conn, host.Name, modulesConfiguredCommand, "kernel module autoload configuration is missing", "host.modules.missing", report); err != nil {
-			return err
-		}
-		if err := v.checkConfiguredFile(conn, host.Name, limitsConfiguredCommand, "system limits configuration is missing", "host.limits.missing", report); err != nil {
-			return err
-		}
 		if err := v.checkNetworkManager(conn, host.Name, report); err != nil {
 			return err
 		}
@@ -228,9 +219,6 @@ func (r *SafeOptimizeRemediator) Name() string {
 // Remediate applies safe automatic fixes and records them.
 func (r *SafeOptimizeRemediator) Remediate(report *Report) error {
 	if r == nil || r.cluster == nil || r.sshManager == nil {
-		return nil
-	}
-	if len(report.RemediableBlockers) == 0 {
 		return nil
 	}
 

@@ -1,12 +1,15 @@
 package preflight
 
 import (
+	"errors"
 	"strings"
 	"testing"
 
 	"github.com/rainbond/rainbond-offline-installer/pkg/logger"
 	"github.com/rainbond/rainbond-offline-installer/pkg/scope"
 )
+
+var errMissingForTest = errors.New("missing")
 
 const (
 	networkManagerPresentCommandForTest         = "systemctl cat NetworkManager.service >/dev/null 2>&1 && echo present || echo missing"
@@ -49,6 +52,67 @@ func TestRunnerConfiguresNetworkManagerForRKE2CanalDuringPrepare(t *testing.T) {
 	}
 	if len(report.VerificationFailures) != 0 {
 		t.Fatalf("expected NetworkManager remediation to verify cleanly, got %#v", report.VerificationFailures)
+	}
+}
+
+func TestRunnerRemediatesSystemOptimizationWithoutValidationFindings(t *testing.T) {
+	logger.InitForTest()
+
+	cluster := validPreflightCluster()
+	manager := &fakeSSHManager{
+		connections: map[string]*fakeSSHConnection{
+			"node1": {
+				alive: true,
+				results: withCommandOverrides(healthyPrepareCommands(), map[string]fakeCommandResult{
+					sysctlConfiguredCommand:                                   {stdout: "missing\n"},
+					modulesConfiguredCommand:                                  {stdout: "missing\n"},
+					limitsConfiguredCommand:                                   {stdout: "missing\n"},
+					"grep -q 'Rainbond System Optimization' /etc/sysctl.conf": {err: errMissingForTest},
+				}),
+			},
+		},
+	}
+
+	report, err := NewRunner(&scope.ClusterScope{Cluster: cluster, SSHManager: manager}).Run()
+	if err != nil {
+		t.Fatalf("Run() error = %v, report = %#v", err, report)
+	}
+	if hasFindingCode(report.RemediableBlockers, "host.sysctl.missing") ||
+		hasFindingCode(report.RemediableBlockers, "host.modules.missing") ||
+		hasFindingCode(report.RemediableBlockers, "host.limits.missing") {
+		t.Fatalf("system optimization should not be reported as validation findings, got %#v", report.RemediableBlockers)
+	}
+	if len(report.VerificationFailures) != 0 {
+		t.Fatalf("expected system optimization remediation to verify cleanly, got %#v", report.VerificationFailures)
+	}
+}
+
+func TestSystemSettingsValidatorDoesNotReportSystemOptimizationAsValidationFinding(t *testing.T) {
+	cluster := validPreflightCluster()
+	manager := &fakeSSHManager{
+		connections: map[string]*fakeSSHConnection{
+			"node1": {
+				alive: true,
+				results: withCommandOverrides(healthyPrepareCommands(), map[string]fakeCommandResult{
+					sysctlConfiguredCommand:                                   {stdout: "missing\n"},
+					modulesConfiguredCommand:                                  {stdout: "missing\n"},
+					limitsConfiguredCommand:                                   {stdout: "missing\n"},
+					"grep -q 'Rainbond System Optimization' /etc/sysctl.conf": {err: errMissingForTest},
+				}),
+			},
+		},
+	}
+
+	report := NewReport()
+	validator := NewSystemSettingsValidator(cluster, manager)
+
+	if err := validator.Validate(report); err != nil {
+		t.Fatalf("Validate() error = %v", err)
+	}
+	for _, code := range []string{"host.sysctl.missing", "host.modules.missing", "host.limits.missing"} {
+		if hasFindingCode(report.RemediableBlockers, code) {
+			t.Fatalf("Validate() should not report %s, got %#v", code, report.RemediableBlockers)
+		}
 	}
 }
 
