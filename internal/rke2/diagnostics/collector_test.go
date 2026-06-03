@@ -121,3 +121,31 @@ func TestCollectAgentSnapshot(t *testing.T) {
 		t.Fatal("expected Port10250Listening=true")
 	}
 }
+
+func TestCollectImportantLinesKeepsRemoteDialerEvenAfterNoisyFailures(t *testing.T) {
+	t.Parallel()
+
+	var b strings.Builder
+	for i := 0; i < 12; i++ {
+		b.WriteString("Jun 03 rke2[2049]: failed noisy bootstrap line\n")
+	}
+	b.WriteString(`Jun 03 rke2[2049]: time="2026-06-03T17:02:06+08:00" level=error msg="Remotedialer proxy error; reconnecting..." error="dial tcp 180.184.172.25:9345: connect: connection timed out" url="wss://180.184.172.25:9345/v1-rke2/connect"`)
+	b.WriteString("\n")
+
+	lines := collectImportantLines(b.String())
+	if !containsLine(lines, "Remotedialer proxy error") {
+		t.Fatalf("got lines=%v, want remotedialer line preserved", lines)
+	}
+	if len(lines) > 10 {
+		t.Fatalf("got %d lines, want capped highlights", len(lines))
+	}
+}
+
+func containsLine(lines []string, want string) bool {
+	for _, line := range lines {
+		if strings.Contains(line, want) {
+			return true
+		}
+	}
+	return false
+}

@@ -177,6 +177,31 @@ func TestRenderStepBlockShowsBlockingPodsAndRecentLog(t *testing.T) {
 	}
 }
 
+func TestRenderStepLinesPrefersRemoteDialerLog(t *testing.T) {
+	t.Parallel()
+
+	lines := renderStepLines(Context{Host: "master1"}, StageWaitKubeSystemPods, ProbeSnapshot{
+		KubeSystemReadyPods: 8,
+		KubeSystemTotalPods: 15,
+		NotReadyPods: []PodStatus{
+			{Name: "rke2-canal-abc", Status: "Init:CrashLoopBackOff", Reason: "Init:CrashLoopBackOff"},
+		},
+		ReasonCounts: map[string]int{"Init:CrashLoopBackOff": 1},
+		JournalHighlights: []string{
+			`time="2026-06-03T17:02:06+08:00" level=error msg="Remotedialer proxy error; reconnecting..." error="dial tcp 180.184.172.25:9345: connect: connection timed out" url="wss://180.184.172.25:9345/v1-rke2/connect"`,
+			"later noisy failed line",
+		},
+	})
+
+	joined := strings.Join(lines, "\n")
+	if !strings.Contains(joined, "Remotedialer proxy error") {
+		t.Fatalf("got lines=%q, want remotedialer log", joined)
+	}
+	if strings.Contains(joined, "stdout: [master1] later noisy failed line") {
+		t.Fatalf("got lines=%q, did not want noisy line preferred", joined)
+	}
+}
+
 func TestRenderFailureSummary(t *testing.T) {
 	t.Parallel()
 

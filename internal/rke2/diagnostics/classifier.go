@@ -47,6 +47,14 @@ func ClassifyFailure(stage Stage, ctx Context, snap ProbeSnapshot) *Diagnosis {
 			"Confirm node /etc/hosts or DNS configuration.",
 		)
 	}
+	if isRemoteDialerProxyFailure(text) {
+		add(
+			"RKE2 is trying to join a server endpoint whose supervisor port 9345 is unreachable.",
+			"Check /etc/rancher/rke2/config.yaml for an unexpected server: value.",
+			"Confirm the server IP in config.yaml is correct and reachable on TCP 9345.",
+			"For the first server, remove the server: value so it initializes the cluster instead of joining another server.",
+		)
+	}
 	if strings.Contains(text, "no space left on device") || snap.DiskAvailableKB > 0 && snap.DiskAvailableKB < 5*1024*1024 {
 		add(
 			"Node disk space is insufficient.",
@@ -61,7 +69,7 @@ func ClassifyFailure(stage Stage, ctx Context, snap ProbeSnapshot) *Diagnosis {
 			"Reduce competing workloads before retrying.",
 		)
 	}
-	if strings.Contains(text, "etcd") && (strings.Contains(text, "deadline exceeded") || strings.Contains(text, "timed out") || strings.Contains(text, "timeout")) {
+	if isEtcdTimeout(text) {
 		add(
 			"etcd startup or synchronization is failing.",
 			"Confirm etcd ports and data directory health.",
@@ -94,8 +102,32 @@ func ClassifyFailure(stage Stage, ctx Context, snap ProbeSnapshot) *Diagnosis {
 	return diag
 }
 
+func isRemoteDialerProxyFailure(text string) bool {
+	return (strings.Contains(text, "remotedialer proxy error") ||
+		strings.Contains(text, "failed to connect to proxy") ||
+		strings.Contains(text, "/v1-rke2/connect")) &&
+		(strings.Contains(text, ":9345") || strings.Contains(text, "9345"))
+}
+
+func isEtcdTimeout(text string) bool {
+	hasEtcd := strings.Contains(text, "etcdserver") ||
+		strings.Contains(text, "etcd-client") ||
+		strings.Contains(text, "etcd ")
+	hasTimeout := strings.Contains(text, "deadline exceeded") ||
+		strings.Contains(text, "timed out") ||
+		strings.Contains(text, "timeout")
+	return hasEtcd && hasTimeout
+}
+
 func buildEvidence(stage Stage, snap ProbeSnapshot) []string {
 	var lines []string
+
+	for _, line := range priorityEvidenceLines(snap.JournalHighlights) {
+		lines = append(lines, line)
+		if len(lines) >= 3 {
+			break
+		}
+	}
 
 	switch stage {
 	case StageWaitKubeSystemPods:
@@ -129,6 +161,27 @@ func buildEvidence(stage Stage, snap ProbeSnapshot) []string {
 		lines = lines[:10]
 	}
 	return dedupe(lines)
+}
+
+func priorityEvidenceLines(lines []string) []string {
+	priorities := []string{
+		"remotedialer proxy error",
+		"failed to connect to proxy",
+		"/v1-rke2/connect",
+		":9345",
+	}
+
+	var out []string
+	for _, line := range lines {
+		lower := strings.ToLower(line)
+		for _, priority := range priorities {
+			if strings.Contains(lower, priority) {
+				out = append(out, line)
+				break
+			}
+		}
+	}
+	return dedupe(out)
 }
 
 func contains(values []string, want string) bool {

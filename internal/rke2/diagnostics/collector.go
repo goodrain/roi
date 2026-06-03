@@ -186,27 +186,36 @@ func parseAvailableMemoryMB(output string) int64 {
 }
 
 func collectImportantLines(output string) []string {
-	keywords := []string{
+	priorityKeywords := []string{
+		"remotedialer", "connect to proxy", "/v1-rke2/connect", ":9345",
+	}
+	generalKeywords := []string{
 		"failed", "error", "timeout", "x509", "certificate", "no space",
 		"permission denied", "connection refused", "no such host", "imagepull",
 		"failed to pull", "not found", "etcd", "apiserver", "crashloopbackoff",
 	}
 
-	var lines []string
+	var priorityLines []string
+	var generalLines []string
 	for _, line := range strings.Split(output, "\n") {
 		trimmed := strings.TrimSpace(line)
 		if trimmed == "" {
 			continue
 		}
 		lower := strings.ToLower(trimmed)
-		for _, keyword := range keywords {
+		if hasKeyword(lower, priorityKeywords) {
+			priorityLines = append(priorityLines, trimmed)
+			continue
+		}
+		for _, keyword := range generalKeywords {
 			if strings.Contains(lower, keyword) {
-				lines = append(lines, trimmed)
+				generalLines = append(generalLines, trimmed)
 				break
 			}
 		}
 	}
 
+	lines := append(dedupeStrings(priorityLines), generalLines...)
 	if len(lines) == 0 {
 		for _, line := range strings.Split(strings.TrimSpace(output), "\n") {
 			trimmed := strings.TrimSpace(line)
@@ -220,6 +229,28 @@ func collectImportantLines(output string) []string {
 		return lines[:10]
 	}
 	return lines
+}
+
+func hasKeyword(line string, keywords []string) bool {
+	for _, keyword := range keywords {
+		if strings.Contains(line, keyword) {
+			return true
+		}
+	}
+	return false
+}
+
+func dedupeStrings(values []string) []string {
+	seen := make(map[string]struct{}, len(values))
+	out := make([]string, 0, len(values))
+	for _, value := range values {
+		if _, ok := seen[value]; ok {
+			continue
+		}
+		seen[value] = struct{}{}
+		out = append(out, value)
+	}
+	return out
 }
 
 func HighlightLines(output string) []string {

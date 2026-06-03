@@ -259,10 +259,16 @@ func formatHost(ctx Context) string {
 }
 
 func latestRelevantLine(snap ProbeSnapshot) string {
+	if line := latestPriorityLine(snap.JournalHighlights); line != "" {
+		return line
+	}
 	for i := len(snap.JournalHighlights) - 1; i >= 0; i-- {
 		if line := strings.TrimSpace(snap.JournalHighlights[i]); line != "" {
 			return line
 		}
+	}
+	if line := latestPriorityLine(snap.ServiceStatusLines); line != "" {
+		return line
 	}
 	for i := len(snap.ServiceStatusLines) - 1; i >= 0; i-- {
 		if line := strings.TrimSpace(snap.ServiceStatusLines[i]); line != "" {
@@ -270,6 +276,27 @@ func latestRelevantLine(snap ProbeSnapshot) string {
 		}
 	}
 	return ""
+}
+
+func latestPriorityLine(lines []string) string {
+	for i := len(lines) - 1; i >= 0; i-- {
+		line := strings.TrimSpace(lines[i])
+		if line == "" {
+			continue
+		}
+		if isPriorityLogLine(line) {
+			return line
+		}
+	}
+	return ""
+}
+
+func isPriorityLogLine(line string) bool {
+	lower := strings.ToLower(line)
+	return strings.Contains(lower, "remotedialer proxy error") ||
+		strings.Contains(lower, "failed to connect to proxy") ||
+		strings.Contains(lower, "/v1-rke2/connect") ||
+		strings.Contains(lower, ":9345")
 }
 
 func truncateLine(line string, limit int) string {
