@@ -133,7 +133,7 @@ func validPreflightCluster() *v1alpha1.Cluster {
 			Master: []string{"node1"},
 		},
 		Kubernetes: v1alpha1.KubernetesConfig{Version: "v1.31.6+rke2r1"},
-		Rainbond:   v1alpha1.RainbondConfig{Version: "v6.8.1"},
+		Rainbond:   v1alpha1.RainbondConfig{Version: "v6.9.0"},
 	}
 }
 
