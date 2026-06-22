@@ -33,6 +33,14 @@ func TestNewRootCommandDeleteCommandDoesNotRegisterNodeSubcommand(t *testing.T) 
 	}
 }
 
+func TestNewRootCommandSilencesCobraErrorPrinting(t *testing.T) {
+	rootCmd := NewRootCommand()
+
+	if !rootCmd.SilenceErrors {
+		t.Fatal("root command should let Main print returned errors exactly once")
+	}
+}
+
 func findSubcommand(cmd *cobra.Command, name string) *cobra.Command {
 	for _, child := range cmd.Commands() {
 		if child.Name() == name {

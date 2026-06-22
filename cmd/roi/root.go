@@ -17,8 +17,9 @@ var (
 // NewRootCommand creates the root command for ROI CLI
 func NewRootCommand() *cobra.Command {
 	cmd := &cobra.Command{
-		Use:   "roi",
-		Short: "Rainbond Offline Installer - Deploy Rainbond clusters with ease",
+		Use:           "roi",
+		Short:         "Rainbond Offline Installer - Deploy Rainbond clusters with ease",
+		SilenceErrors: true,
 		Long: `Rainbond Offline Installer (ROI) is a powerful CLI tool for deploying production-ready Rainbond clusters on Kubernetes.
 
 Quick Start:
