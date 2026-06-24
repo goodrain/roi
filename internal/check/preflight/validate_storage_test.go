@@ -83,7 +83,7 @@ func TestStorageValidatorChecksNFSPathWhenEnabled(t *testing.T) {
 				SharePath: "/nfs-data/k8s",
 			},
 		},
-		Rainbond: v1alpha1.RainbondConfig{Version: "v6.10.0"},
+		Rainbond: v1alpha1.RainbondConfig{Version: "v6.9.2"},
 	}
 
 	manager := &fakeSSHManager{
