@@ -3,7 +3,7 @@ package packages
 import "testing"
 
 func TestGetRainbondPackagesNormalizesChartVersionInURL(t *testing.T) {
-	pkgs := GetRainbondPackages("v6.9.1-release", "amd64")
+	pkgs := GetRainbondPackages("v6.10.0-release", "amd64")
 
 	var chartPkg *Package
 	for i := range pkgs {
@@ -17,7 +17,7 @@ func TestGetRainbondPackagesNormalizesChartVersionInURL(t *testing.T) {
 		t.Fatal("rainbond chart package not found")
 	}
 
-	want := "https://chart.rainbond.com/charts/rainbond-6.9.1.tgz"
+	want := "https://chart.rainbond.com/charts/rainbond-6.10.0.tgz"
 	if len(chartPkg.URLs) != 1 || chartPkg.URLs[0] != want {
 		t.Fatalf("chart URL = %v, want [%s]", chartPkg.URLs, want)
 	}

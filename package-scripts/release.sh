@@ -2,7 +2,7 @@
 
 set -euo pipefail
 
-VERSION=${VERSION:-v6.9.1-release}
+VERSION=${VERSION:-v6.10.0-release}
 IMAGE_DOMAIN=registry.cn-hangzhou.aliyuncs.com
 IMAGE_NAMESPACE=goodrain
 
@@ -33,7 +33,7 @@ download_image() {
     docker pull --platform linux/"$1" "${image}"
   done
 
-  docker save --platform linux/"$1" "${image_list[@]}" | zstd -T0 -19 -o rainbond-images-"${SHORT_VERSION}"-"$1".tar.zst
+  docker save "${image_list[@]}" | zstd -T0 -19 -o rainbond-images-"${SHORT_VERSION}"-"$1".tar.zst
 
   for image in "${image_list[@]}"; do
     docker rmi -f "${image}"
