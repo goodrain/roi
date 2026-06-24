@@ -27,6 +27,7 @@ download_image() {
     "${IMAGE_DOMAIN}/${IMAGE_NAMESPACE}/alpine:3"
     "${IMAGE_DOMAIN}/${IMAGE_NAMESPACE}/mysql:8.0.40-debian-12-r5"
     "${IMAGE_DOMAIN}/${IMAGE_NAMESPACE}/nfs-subdir-external-provisioner:v4.0.2"
+    "${IMAGE_DOMAIN}/${IMAGE_NAMESPACE}/toolbox:v1.0"
   )
 
   for image in "${image_list[@]}"; do
