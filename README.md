@@ -116,17 +116,20 @@ cp examples/cluster.yaml ./cluster.yaml
 # 节点配置
 hosts:
   - name: master1
-    address: 192.168.1.10
+    address: 203.0.113.10
+    internalAddress: 192.168.1.10
     user: root
     password: "your-password"  # 修改为实际密码
 
   - name: worker1
-    address: 192.168.1.11
+    address: 203.0.113.11
+    internalAddress: 192.168.1.11
     user: root
     password: "your-password"
 
   - name: worker2
-    address: 192.168.1.12
+    address: 203.0.113.12
+    internalAddress: 192.168.1.12
     user: root
     password: "your-password"
 
@@ -182,6 +185,7 @@ hosts:
 
 说明:
 
+- `address` 用于 ROI 连接节点；`internalAddress` 用于 RKE2 节点注册和集群内部通信。多节点环境建议始终填写所有节点互通的内网 IP。如果只填写公网 IP，但公网安全组未开放 RKE2 所需端口，agent/server 加入集群会失败。
 - `storage.nfs.enabled` 和 `storage.existingStorageClass.enabled` 只能二选一。
 - 如果 `storage.nfs.enabled=true` 且没有配置 `storage.nfs.server`，必须显式配置 `roleGroups.nfs-server`。
 - 如果配置了 `storage.nfs.server`，表示使用外部 NFS，此时不要再配置 `roleGroups.nfs-server`。
