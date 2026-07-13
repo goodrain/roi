@@ -114,5 +114,5 @@ func buildRecoverConfigFromKubeconfig(ctx context.Context, kubeconfigPath, sshUs
 		return nil, fmt.Errorf("failed to create Kubernetes client: %w", err)
 	}
 
-	return configrecover.BuildCluster(ctx, client, configrecover.Options{SSHUser: sshUser})
+	return configrecover.BuildCluster(ctx, configrecover.NewKubernetesReader(client), configrecover.Options{SSHUser: sshUser})
 }

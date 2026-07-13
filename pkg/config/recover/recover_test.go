@@ -8,11 +8,10 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	storagev1 "k8s.io/api/storage/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/client-go/kubernetes/fake"
 )
 
 func TestBuildClusterRecoversHostsAndBasicRolesFromNodes(t *testing.T) {
-	client := fake.NewSimpleClientset(
+	client := testReader(
 		node("master1", "10.0.0.10", map[string]string{
 			"node-role.kubernetes.io/control-plane": "true",
 		}),
@@ -52,7 +51,7 @@ func TestBuildClusterRecoversHostsAndBasicRolesFromNodes(t *testing.T) {
 }
 
 func TestBuildClusterKeepsWorkerRoleOnMixedControlPlaneNode(t *testing.T) {
-	client := fake.NewSimpleClientset(
+	client := testReader(
 		node("server1", "10.0.0.10", map[string]string{
 			"node-role.kubernetes.io/control-plane": "true",
 			"node-role.kubernetes.io/worker":        "true",
@@ -70,7 +69,7 @@ func TestBuildClusterKeepsWorkerRoleOnMixedControlPlaneNode(t *testing.T) {
 }
 
 func TestBuildClusterRecoversInternalNFSFromProvisionerDeployment(t *testing.T) {
-	client := fake.NewSimpleClientset(
+	client := testReader(
 		node("master1", "10.0.0.10", map[string]string{
 			"node-role.kubernetes.io/control-plane": "true",
 		}),
@@ -102,7 +101,7 @@ func TestBuildClusterRecoversInternalNFSFromProvisionerDeployment(t *testing.T) 
 }
 
 func TestBuildClusterRecoversExternalNFSFromProvisionerDeployment(t *testing.T) {
-	client := fake.NewSimpleClientset(
+	client := testReader(
 		node("master1", "10.0.0.10", map[string]string{
 			"node-role.kubernetes.io/control-plane": "true",
 		}),
@@ -126,7 +125,7 @@ func TestBuildClusterRecoversExternalNFSFromProvisionerDeployment(t *testing.T) 
 }
 
 func TestBuildClusterUsesDefaultStorageClassWhenNFSIsAbsent(t *testing.T) {
-	client := fake.NewSimpleClientset(
+	client := testReader(
 		node("master1", "10.0.0.10", map[string]string{
 			"node-role.kubernetes.io/control-plane": "true",
 		}),
@@ -157,7 +156,7 @@ func TestBuildClusterUsesDefaultStorageClassWhenNFSIsAbsent(t *testing.T) {
 }
 
 func TestBuildClusterWarnsWhenNodeAddressIsMissing(t *testing.T) {
-	client := fake.NewSimpleClientset(
+	client := testReader(
 		&corev1.Node{
 			ObjectMeta: metav1.ObjectMeta{
 				Name: "isolated",
@@ -179,7 +178,7 @@ func TestBuildClusterWarnsWhenNodeAddressIsMissing(t *testing.T) {
 }
 
 func TestBuildClusterWarnsWhenRainbondVersionFallsBackToDefault(t *testing.T) {
-	client := fake.NewSimpleClientset(
+	client := testReader(
 		node("master1", "10.0.0.10", map[string]string{
 			"node-role.kubernetes.io/control-plane": "true",
 		}),
@@ -199,7 +198,7 @@ func TestBuildClusterWarnsWhenRainbondVersionFallsBackToDefault(t *testing.T) {
 }
 
 func TestBuildClusterRecoversRainbondEnterpriseIDAndVersion(t *testing.T) {
-	client := fake.NewSimpleClientset(
+	client := testReader(
 		node("master1", "10.0.0.10", map[string]string{
 			"node-role.kubernetes.io/control-plane": "true",
 		}),
@@ -314,4 +313,47 @@ func assertStringSlice(t *testing.T, got, want []string) {
 			t.Fatalf("slice = %v, want %v", got, want)
 		}
 	}
+}
+
+type memoryReader struct {
+	nodes          []corev1.Node
+	deployments    map[string][]appsv1.Deployment
+	storageClasses []storagev1.StorageClass
+	pods           map[string][]corev1.Pod
+}
+
+func testReader(objects ...interface{}) Reader {
+	reader := &memoryReader{
+		deployments: make(map[string][]appsv1.Deployment),
+		pods:        make(map[string][]corev1.Pod),
+	}
+	for _, object := range objects {
+		switch value := object.(type) {
+		case *corev1.Node:
+			reader.nodes = append(reader.nodes, *value)
+		case *appsv1.Deployment:
+			reader.deployments[value.Namespace] = append(reader.deployments[value.Namespace], *value)
+		case *storagev1.StorageClass:
+			reader.storageClasses = append(reader.storageClasses, *value)
+		case *corev1.Pod:
+			reader.pods[value.Namespace] = append(reader.pods[value.Namespace], *value)
+		}
+	}
+	return reader
+}
+
+func (r *memoryReader) ListNodes(context.Context) ([]corev1.Node, error) {
+	return append([]corev1.Node(nil), r.nodes...), nil
+}
+
+func (r *memoryReader) ListDeployments(_ context.Context, namespace string) ([]appsv1.Deployment, error) {
+	return append([]appsv1.Deployment(nil), r.deployments[namespace]...), nil
+}
+
+func (r *memoryReader) ListStorageClasses(context.Context) ([]storagev1.StorageClass, error) {
+	return append([]storagev1.StorageClass(nil), r.storageClasses...), nil
+}
+
+func (r *memoryReader) ListPods(_ context.Context, namespace string) ([]corev1.Pod, error) {
+	return append([]corev1.Pod(nil), r.pods[namespace]...), nil
 }

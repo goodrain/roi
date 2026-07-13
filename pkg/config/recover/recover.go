@@ -9,6 +9,7 @@ import (
 	"github.com/rainbond/rainbond-offline-installer/pkg/config/v1alpha1"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	storagev1 "k8s.io/api/storage/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
 )
@@ -31,17 +32,34 @@ type Result struct {
 	Warnings []string
 }
 
+// Reader provides the live Kubernetes resources needed to recover cluster.yaml.
+type Reader interface {
+	ListNodes(ctx context.Context) ([]corev1.Node, error)
+	ListDeployments(ctx context.Context, namespace string) ([]appsv1.Deployment, error)
+	ListStorageClasses(ctx context.Context) ([]storagev1.StorageClass, error)
+	ListPods(ctx context.Context, namespace string) ([]corev1.Pod, error)
+}
+
+type kubernetesReader struct {
+	client kubernetes.Interface
+}
+
+// NewKubernetesReader adapts a Kubernetes clientset to the recovery reader.
+func NewKubernetesReader(client kubernetes.Interface) Reader {
+	return kubernetesReader{client: client}
+}
+
 // BuildCluster inspects the live Kubernetes cluster and builds a cluster.yaml draft.
-func BuildCluster(ctx context.Context, client kubernetes.Interface, opts Options) (*Result, error) {
-	if client == nil {
-		return nil, fmt.Errorf("kubernetes client is nil")
+func BuildCluster(ctx context.Context, reader Reader, opts Options) (*Result, error) {
+	if reader == nil {
+		return nil, fmt.Errorf("kubernetes reader is nil")
 	}
 
-	nodes, err := client.CoreV1().Nodes().List(ctx, metav1.ListOptions{})
+	nodes, err := reader.ListNodes(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("failed to list Kubernetes nodes: %w", err)
 	}
-	if len(nodes.Items) == 0 {
+	if len(nodes) == 0 {
 		return nil, fmt.Errorf("no Kubernetes nodes found")
 	}
 
@@ -50,12 +68,12 @@ func BuildCluster(ctx context.Context, client kubernetes.Interface, opts Options
 		sshUser = defaultSSHUser
 	}
 
-	sort.Slice(nodes.Items, func(i, j int) bool {
-		return nodes.Items[i].Name < nodes.Items[j].Name
+	sort.Slice(nodes, func(i, j int) bool {
+		return nodes[i].Name < nodes[j].Name
 	})
 
 	cluster := &v1alpha1.Cluster{
-		Hosts:    make([]v1alpha1.HostConfig, 0, len(nodes.Items)),
+		Hosts:    make([]v1alpha1.HostConfig, 0, len(nodes)),
 		Rainbond: v1alpha1.RainbondConfig{},
 	}
 	warnings := []string{
@@ -63,7 +81,7 @@ func BuildCluster(ctx context.Context, client kubernetes.Interface, opts Options
 		"roleGroups.etcd was inferred from control-plane nodes; review it before changing cluster topology",
 	}
 
-	for _, node := range nodes.Items {
+	for _, node := range nodes {
 		address := nodeAddress(node, corev1.NodeInternalIP)
 		if address == "" {
 			address = nodeAddress(node, corev1.NodeExternalIP)
@@ -91,13 +109,13 @@ func BuildCluster(ctx context.Context, client kubernetes.Interface, opts Options
 		}
 	}
 
-	if err := recoverNFS(ctx, client, cluster); err != nil {
+	if err := recoverNFS(ctx, reader, cluster); err != nil {
 		warnings = append(warnings, err.Error())
 	}
-	if err := recoverDefaultStorageClass(ctx, client, cluster); err != nil {
+	if err := recoverDefaultStorageClass(ctx, reader, cluster); err != nil {
 		warnings = append(warnings, err.Error())
 	}
-	rainbondVersionRecovered, err := recoverRainbondMetadata(ctx, client, cluster)
+	rainbondVersionRecovered, err := recoverRainbondMetadata(ctx, reader, cluster)
 	if err != nil {
 		warnings = append(warnings, err.Error())
 	}
@@ -109,6 +127,38 @@ func BuildCluster(ctx context.Context, client kubernetes.Interface, opts Options
 	}
 
 	return &Result{Cluster: cluster, Warnings: warnings}, nil
+}
+
+func (r kubernetesReader) ListNodes(ctx context.Context) ([]corev1.Node, error) {
+	nodes, err := r.client.CoreV1().Nodes().List(ctx, metav1.ListOptions{})
+	if err != nil {
+		return nil, err
+	}
+	return nodes.Items, nil
+}
+
+func (r kubernetesReader) ListDeployments(ctx context.Context, namespace string) ([]appsv1.Deployment, error) {
+	deployments, err := r.client.AppsV1().Deployments(namespace).List(ctx, metav1.ListOptions{})
+	if err != nil {
+		return nil, err
+	}
+	return deployments.Items, nil
+}
+
+func (r kubernetesReader) ListStorageClasses(ctx context.Context) ([]storagev1.StorageClass, error) {
+	storageClasses, err := r.client.StorageV1().StorageClasses().List(ctx, metav1.ListOptions{})
+	if err != nil {
+		return nil, err
+	}
+	return storageClasses.Items, nil
+}
+
+func (r kubernetesReader) ListPods(ctx context.Context, namespace string) ([]corev1.Pod, error) {
+	pods, err := r.client.CoreV1().Pods(namespace).List(ctx, metav1.ListOptions{})
+	if err != nil {
+		return nil, err
+	}
+	return pods.Items, nil
 }
 
 func nodeAddress(node corev1.Node, addressType corev1.NodeAddressType) string {
@@ -131,13 +181,13 @@ func isWorkerNode(node corev1.Node) bool {
 	return hasWorker || !isControlPlaneNode(node)
 }
 
-func recoverNFS(ctx context.Context, client kubernetes.Interface, cluster *v1alpha1.Cluster) error {
-	deployments, err := client.AppsV1().Deployments(kubeSystemNS).List(ctx, metav1.ListOptions{})
+func recoverNFS(ctx context.Context, reader Reader, cluster *v1alpha1.Cluster) error {
+	deployments, err := reader.ListDeployments(ctx, kubeSystemNS)
 	if err != nil {
 		return fmt.Errorf("failed to inspect NFS provisioner deployment: %w", err)
 	}
 
-	for _, deployment := range deployments.Items {
+	for _, deployment := range deployments {
 		if deployment.Name != "nfs-subdir-external-provisioner" {
 			continue
 		}
@@ -164,20 +214,20 @@ func recoverNFS(ctx context.Context, client kubernetes.Interface, cluster *v1alp
 	return nil
 }
 
-func recoverDefaultStorageClass(ctx context.Context, client kubernetes.Interface, cluster *v1alpha1.Cluster) error {
+func recoverDefaultStorageClass(ctx context.Context, reader Reader, cluster *v1alpha1.Cluster) error {
 	if cluster.Storage.NFS.Enabled {
 		return nil
 	}
 
-	storageClasses, err := client.StorageV1().StorageClasses().List(ctx, metav1.ListOptions{})
+	storageClasses, err := reader.ListStorageClasses(ctx)
 	if err != nil {
 		return fmt.Errorf("failed to inspect StorageClasses: %w", err)
 	}
 
-	sort.Slice(storageClasses.Items, func(i, j int) bool {
-		return storageClasses.Items[i].Name < storageClasses.Items[j].Name
+	sort.Slice(storageClasses, func(i, j int) bool {
+		return storageClasses[i].Name < storageClasses[j].Name
 	})
-	for _, storageClass := range storageClasses.Items {
+	for _, storageClass := range storageClasses {
 		if !isDefaultStorageClass(storageClass.Annotations) {
 			continue
 		}
@@ -189,12 +239,12 @@ func recoverDefaultStorageClass(ctx context.Context, client kubernetes.Interface
 	return nil
 }
 
-func recoverRainbondMetadata(ctx context.Context, client kubernetes.Interface, cluster *v1alpha1.Cluster) (bool, error) {
-	deployments, err := client.AppsV1().Deployments(rbdSystemNS).List(ctx, metav1.ListOptions{})
+func recoverRainbondMetadata(ctx context.Context, reader Reader, cluster *v1alpha1.Cluster) (bool, error) {
+	deployments, err := reader.ListDeployments(ctx, rbdSystemNS)
 	if err != nil {
 		return false, fmt.Errorf("failed to inspect Rainbond deployments: %w", err)
 	}
-	for _, deployment := range deployments.Items {
+	for _, deployment := range deployments {
 		if deployment.Name != "rainbond-operator" {
 			continue
 		}
@@ -205,11 +255,11 @@ func recoverRainbondMetadata(ctx context.Context, client kubernetes.Interface, c
 		break
 	}
 
-	pods, err := client.CoreV1().Pods(rbdSystemNS).List(ctx, metav1.ListOptions{})
+	pods, err := reader.ListPods(ctx, rbdSystemNS)
 	if err != nil {
 		return false, fmt.Errorf("failed to inspect Rainbond pods: %w", err)
 	}
-	for _, pod := range pods.Items {
+	for _, pod := range pods {
 		for _, container := range pod.Spec.Containers {
 			if version := rainbondVersionFromImage(container.Image); version != "" {
 				cluster.Rainbond.Version = version
