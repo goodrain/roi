@@ -44,6 +44,7 @@ For more information:
 
 	// Add subcommands
 	cmd.AddCommand(NewUpCommand())
+	cmd.AddCommand(NewRecoverConfigCommand())
 	cmd.AddCommand(NewDownloadCommand())
 	cmd.AddCommand(NewVersionCommand())
 	cmd.AddCommand(delete.NewDeleteCmd())

@@ -327,6 +327,31 @@ roi up --stage rke2,nfs,rainbond
 - 节点替换场景可同时传入 `--add-nodes` 和 `--prune-nodes`
 - 使用 `--prune-nodes` 时，先从 `roleGroups` 中移除目标节点，但保留 `hosts` 条目，直到节点完成下线
 
+#### roi recover-config - 恢复 cluster.yaml
+
+当集群最初由 ROI 安装、但原始 `cluster.yaml` 丢失时，可以在 RKE2 server/master 节点上从 live cluster 重新生成配置草稿：
+
+```bash
+# 默认读取 /etc/rancher/rke2/rke2.yaml，输出到 cluster.yaml
+roi recover-config
+
+# 指定输出文件
+roi recover-config -o recovered-cluster.yaml
+
+# 覆盖已有文件
+roi recover-config -o cluster.yaml --overwrite
+
+# 指定 kubeconfig 和 SSH 用户
+roi recover-config --kubeconfig /etc/rancher/rke2/rke2.yaml --user root
+```
+
+说明:
+
+- `recover-config` 只读取 Kubernetes 资源并写出本地 YAML，不会修改集群。
+- 节点名、节点 IP、基础角色、NFS/StorageClass、Rainbond 版本和 `roi.enterpriseID` 会尽量从 live cluster 中恢复。
+- SSH 密码无法从 Kubernetes 恢复，生成文件中的 `hosts[].password` 会写成 `changeme`，复用前必须手工修改。
+- 默认不会覆盖已有输出文件；如需覆盖，显式添加 `--overwrite`。
+
 ## 🔧 高级功能
 
 ### Prepare 阶段
