@@ -89,6 +89,223 @@ rainbond:
 	}
 }
 
+func TestLoadConfigRejectsUnknownNFSField(t *testing.T) {
+	t.Helper()
+
+	dir := t.TempDir()
+	configPath := filepath.Join(dir, "cluster.yaml")
+	config := `hosts:
+  - name: node1
+    address: 10.0.0.1
+    internalAddress: 10.0.0.1
+    user: root
+    password: secret
+roleGroups:
+  etcd: [node1]
+  master: [node1]
+  worker: [node1]
+  nfs-server: [node1]
+storage:
+  nfs:
+    enable: true
+    sharePath: /nfs-data/k8s
+rainbond:
+  version: v6.9.4
+`
+	if err := os.WriteFile(configPath, []byte(config), 0644); err != nil {
+		t.Fatalf("WriteFile() error = %v", err)
+	}
+
+	_, err := LoadConfig(configPath)
+	if err == nil {
+		t.Fatal("LoadConfig() error = nil, want unknown NFS field rejection")
+	}
+	for _, want := range []string{"line 14", "field enable not found", "NFSConfig"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Fatalf("LoadConfig() error = %v, want %q", err, want)
+		}
+	}
+}
+
+func TestUnmarshalYAMLRejectsUnknownStructuredFields(t *testing.T) {
+	tests := []struct {
+		name       string
+		config     string
+		field      string
+		targetType string
+	}{
+		{
+			name:       "cluster",
+			config:     "storag: {}\n",
+			field:      "storag",
+			targetType: "Cluster",
+		},
+		{
+			name:       "host",
+			config:     "hosts:\n  - internalAdress: 10.0.0.1\n",
+			field:      "internalAdress",
+			targetType: "HostConfig",
+		},
+		{
+			name:       "role groups",
+			config:     "roleGroups:\n  nfs-servr: [node1]\n",
+			field:      "nfs-servr",
+			targetType: "RoleGroups",
+		},
+		{
+			name:       "install mode",
+			config:     "installMode:\n  offlinePackageDir: ./offline-packages\n",
+			field:      "offlinePackageDir",
+			targetType: "InstallModeConfig",
+		},
+		{
+			name:       "install mirrors",
+			config:     "installMode:\n  mirrors:\n    rainbon: registry.example.com\n",
+			field:      "rainbon",
+			targetType: "MirrorsConfig",
+		},
+		{
+			name:       "roi",
+			config:     "roi:\n  enterpriseId: enterprise-1\n",
+			field:      "enterpriseId",
+			targetType: "ROIConfig",
+		},
+		{
+			name:       "kubernetes",
+			config:     "kubernetes:\n  miror: cn\n",
+			field:      "miror",
+			targetType: "KubernetesConfig",
+		},
+		{
+			name:       "storage",
+			config:     "storage:\n  existStorageClass: {}\n",
+			field:      "existStorageClass",
+			targetType: "StorageConfig",
+		},
+		{
+			name:       "storage offline",
+			config:     "storage:\n  offline:\n    mountDirectory: /mnt/offline\n",
+			field:      "mountDirectory",
+			targetType: "StorageOfflineConfig",
+		},
+		{
+			name:       "nfs",
+			config:     "storage:\n  nfs:\n    enable: true\n",
+			field:      "enable",
+			targetType: "NFSConfig",
+		},
+		{
+			name:       "nfs storage class",
+			config:     "storage:\n  nfs:\n    storageClass:\n      enable: true\n",
+			field:      "enable",
+			targetType: "NFSSCConfig",
+		},
+		{
+			name:       "existing storage class",
+			config:     "storage:\n  existingStorageClass:\n    storageClassName: nfs-storage\n",
+			field:      "storageClassName",
+			targetType: "ExistingStorageClassConfig",
+		},
+		{
+			name:       "registry",
+			config:     "registry:\n  externl: {}\n",
+			field:      "externl",
+			targetType: "RegistryConfig",
+		},
+		{
+			name:       "external registry",
+			config:     "registry:\n  external:\n    insecureSkipVerfy: true\n",
+			field:      "insecureSkipVerfy",
+			targetType: "ExternalRegistryConfig",
+		},
+		{
+			name:       "database",
+			config:     "database:\n  mysq: {}\n",
+			field:      "mysq",
+			targetType: "DatabaseConfig",
+		},
+		{
+			name:       "custom database",
+			config:     "database:\n  custom:\n    enable: true\n",
+			field:      "enable",
+			targetType: "CustomDatabaseConfig",
+		},
+		{
+			name:       "database connection",
+			config:     "database:\n  custom:\n    console:\n      databse: console\n",
+			field:      "databse",
+			targetType: "DBConnectionConfig",
+		},
+		{
+			name:       "mysql",
+			config:     "database:\n  mysql:\n    replicationPasswrod: secret\n",
+			field:      "replicationPasswrod",
+			targetType: "MySQLConfig",
+		},
+		{
+			name:       "mysql persistence",
+			config:     "database:\n  mysql:\n    persistence:\n      storageClas: nfs-storage\n",
+			field:      "storageClas",
+			targetType: "MySQLPersistence",
+		},
+		{
+			name:       "rainbond",
+			config:     "rainbond:\n  value: {}\n",
+			field:      "value",
+			targetType: "RainbondConfig",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := UnmarshalYAML([]byte(tt.config))
+			if err == nil {
+				t.Fatalf("UnmarshalYAML() error = nil, want unknown field %q rejection", tt.field)
+			}
+			for _, want := range []string{"field " + tt.field + " not found", tt.targetType} {
+				if !strings.Contains(err.Error(), want) {
+					t.Fatalf("UnmarshalYAML() error = %v, want %q", err, want)
+				}
+			}
+		})
+	}
+}
+
+func TestLoadConfigAllowsArbitraryRainbondValues(t *testing.T) {
+	t.Helper()
+
+	dir := t.TempDir()
+	configPath := filepath.Join(dir, "cluster.yaml")
+	config := `hosts:
+  - name: node1
+    address: 10.0.0.1
+    internalAddress: 10.0.0.1
+    user: root
+    password: secret
+roleGroups:
+  etcd: [node1]
+  master: [node1]
+  worker: [node1]
+rainbond:
+  version: v6.9.4
+  values:
+    customComponent:
+      enabled: true
+      arbitraryOption: value
+`
+	if err := os.WriteFile(configPath, []byte(config), 0644); err != nil {
+		t.Fatalf("WriteFile() error = %v", err)
+	}
+
+	cluster, err := LoadConfig(configPath)
+	if err != nil {
+		t.Fatalf("LoadConfig() error = %v, want nil", err)
+	}
+	if got := cluster.Rainbond.Values["customComponent"]; got == nil {
+		t.Fatal("rainbond.values.customComponent was not loaded")
+	}
+}
+
 func TestLoadConfigDefaultsExternalRegistrySchemeToHTTPS(t *testing.T) {
 	t.Helper()
 

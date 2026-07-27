@@ -25,7 +25,7 @@ func LoadConfig(path string) (*Cluster, error) {
 	}
 
 	var cluster Cluster
-	if err := yaml.Unmarshal(data, &cluster); err != nil {
+	if err := unmarshalYAML(data, &cluster); err != nil {
 		return nil, fmt.Errorf("failed to parse config file: %w", err)
 	}
 

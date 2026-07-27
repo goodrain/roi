@@ -1,6 +1,7 @@
 package v1alpha1
 
 import (
+	"bytes"
 	"os"
 
 	"gopkg.in/yaml.v3"
@@ -14,10 +15,16 @@ func MarshalYAML(c *Cluster) ([]byte, error) {
 // UnmarshalYAML unmarshals YAML data to cluster configuration
 func UnmarshalYAML(data []byte) (*Cluster, error) {
 	var cluster Cluster
-	if err := yaml.Unmarshal(data, &cluster); err != nil {
+	if err := unmarshalYAML(data, &cluster); err != nil {
 		return nil, err
 	}
 	return &cluster, nil
+}
+
+func unmarshalYAML(data []byte, target interface{}) error {
+	decoder := yaml.NewDecoder(bytes.NewReader(data))
+	decoder.KnownFields(true)
+	return decoder.Decode(target)
 }
 
 // WriteFile writes data to a file
