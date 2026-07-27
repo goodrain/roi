@@ -52,7 +52,7 @@ func TestRunRecoverConfigRefusesToOverwriteExistingOutput(t *testing.T) {
 func TestRunRecoverConfigWritesYAMLWhenOverwriteAllowed(t *testing.T) {
 	outputPath := filepath.Join(t.TempDir(), "cluster.yaml")
 	cluster := v1alpha1.GenerateSingleNodeConfig("10.0.0.10", "root", "ignored")
-	cluster.Rainbond.Version = "v6.9.4-release"
+	cluster.Rainbond.Version = "v6.9.5-release"
 
 	reset := stubRecoverConfigBuild(t, func(_ context.Context, kubeconfigPath, sshUser string) (*configrecover.Result, error) {
 		if kubeconfigPath != "/tmp/rke2.yaml" {
@@ -84,7 +84,7 @@ func TestRunRecoverConfigWritesYAMLWhenOverwriteAllowed(t *testing.T) {
 	if !strings.Contains(string(data), "rainbond:") {
 		t.Fatalf("output YAML missing rainbond section:\n%s", data)
 	}
-	if !strings.Contains(string(data), "v6.9.4-release") {
+	if !strings.Contains(string(data), "v6.9.5-release") {
 		t.Fatalf("output YAML missing recovered Rainbond version:\n%s", data)
 	}
 }
