@@ -101,6 +101,6 @@ for image in "${image_list[@]}"; do
 done
 
 mkdir -p "$(dirname "$output")"
-ctr_namespace images export --all-platforms - "${image_list[@]}" | "$ZSTD_BIN" -T0 -19 -o "$output"
+ctr_namespace images export --all-platforms --platform linux/arm64 - "${image_list[@]}" | "$ZSTD_BIN" -T0 -19 -o "$output"
 remove_images
 upload_if_enabled "$output" "tos://rainbond-pkg/rke2/releases/download/${VERSION}/rke2-images-multiarch.tar.zst"

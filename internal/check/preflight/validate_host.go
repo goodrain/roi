@@ -71,6 +71,7 @@ func (v *HostValidator) Validate(report *Report) error {
 
 	hostConnections := make([]hostConnection, 0, len(v.cluster.Hosts))
 	architectureFacts := make([]architecture.NodeFact, 0, len(v.cluster.Hosts))
+	architecturesByHost := make(map[string]string, len(v.cluster.Hosts))
 	for i := range v.cluster.Hosts {
 		host := &v.cluster.Hosts[i]
 		conn, err := v.sshManager.Connect(host)
@@ -89,6 +90,7 @@ func (v *HostValidator) Validate(report *Report) error {
 			return err
 		}
 		if arch != "" {
+			architecturesByHost[host.Name] = arch
 			architectureFacts = append(architectureFacts, architecture.NodeFact{
 				Name:   host.Name,
 				Arch:   arch,
@@ -116,16 +118,31 @@ func (v *HostValidator) Validate(report *Report) error {
 	}
 
 	if err := architecture.Validate(architectureFacts, v.multiArch); err != nil {
-		var policyErr *architecture.PolicyError
-		if errors.As(err, &policyErr) {
-			report.AddBlocker(policyErr.Code, "prepare", policyErr.Message)
-		} else {
+		if err := addArchitecturePolicyBlocker(report, err); err != nil {
 			return err
+		}
+	}
+	if bootstrap := v.cluster.GetFirstServer(); bootstrap != nil {
+		if arch, ok := architecturesByHost[bootstrap.Name]; ok {
+			if err := architecture.ValidateBootstrap(bootstrap.Name, arch, v.multiArch); err != nil {
+				if err := addArchitecturePolicyBlocker(report, err); err != nil {
+					return err
+				}
+			}
 		}
 	}
 	if err := v.checkClockSkew(hostConnections, report); err != nil {
 		return err
 	}
+	return nil
+}
+
+func addArchitecturePolicyBlocker(report *Report, err error) error {
+	var policyErr *architecture.PolicyError
+	if !errors.As(err, &policyErr) {
+		return err
+	}
+	report.AddBlocker(policyErr.Code, "prepare", policyErr.Message)
 	return nil
 }
 

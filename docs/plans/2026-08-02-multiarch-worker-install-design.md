@@ -363,8 +363,9 @@ roi up --multiarch
 2. 将 `aarch64/arm64` 规范化为 `arm64`；
 3. 收集 `host -> arch` 事实；
 4. 根据 `roleGroups.master` 和 `roleGroups.etcd` 标记 server 节点；
-5. 调用统一架构策略；
-6. 将策略错误写入 prepare report，阻断后续 remediation 和安装。
+5. 识别实际 bootstrap server；启用 `--multiarch` 时要求该节点为 `arm64`；
+6. 调用统一架构策略；
+7. 将策略错误写入 prepare report，阻断后续 remediation 和安装。
 
 扩容流程不会进入普通 `phasePrepare`，因此 `AddNodes` 必须在 `Preparing RKE2 Artifacts` 之前增加架构校验步骤，并复用同一策略。该步骤应：
 
@@ -402,6 +403,11 @@ install.sh
 ```
 
 大镜像包仍然只投放到第一个 bootstrap server，其他节点不上传镜像包。
+
+RKE2 multiarch archive 的 Docker 兼容 manifest 固定选择 `linux/arm64`。因此首次执行
+`roi up --multiarch` 时，bootstrap server 必须为 arm64；其他 server 仍需与 bootstrap
+保持同架构，worker-only 节点允许为 amd64 或 arm64。已有集群执行 add-node 时不重新施加
+bootstrap 限制，继续由扩容架构策略校验新增节点角色。
 
 ### 5.4 bootstrap multiarch 镜像投放
 
@@ -647,9 +653,9 @@ multiarch 模式不能沿用“canonical tag 返回 HTTP 200 就跳过”的现�
 
 | 模式 | server | worker | 预期 |
 |------|--------|--------|------|
-| offline + multiarch | amd64 | amd64 + arm64 | 安装完成，ARM worker 无外网拉取镜像成功 |
-| online + multiarch | amd64 | amd64 + arm64 | 安装完成 |
 | offline + multiarch | arm64 | arm64 + amd64 | 安装完成 |
+| online + multiarch | arm64 | arm64 + amd64 | 安装完成 |
+| offline/online + multiarch | amd64 bootstrap | 任意 | prepare 阻断，提示 bootstrap 必须为 arm64 |
 | multiarch | amd64 + arm64 server | 任意 | prepare 阻断 |
 | non-multiarch | amd64 server | amd64 + arm64 worker | prepare 阻断并提示 `--multiarch` |
 | add-node + multiarch | amd64 server | 新增 arm64 worker | 手动导入 RKE2/Rainbond multiarch 包后扩容完成并 Ready |

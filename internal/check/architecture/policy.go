@@ -7,9 +7,10 @@ import (
 )
 
 const (
-	CodeUnsupported           = "host.arch.unsupported"
-	CodeMixedWithoutMultiArch = "cluster.arch.mixed_without_multiarch"
-	CodeServerMismatch        = "cluster.arch.server_mismatch"
+	CodeUnsupported            = "host.arch.unsupported"
+	CodeMixedWithoutMultiArch  = "cluster.arch.mixed_without_multiarch"
+	CodeServerMismatch         = "cluster.arch.server_mismatch"
+	CodeBootstrapRequiresARM64 = "cluster.arch.bootstrap_requires_arm64"
 )
 
 // NodeFact is the architecture and effective RKE2 role observed for one node.
@@ -71,6 +72,30 @@ func Validate(facts []NodeFact, multiArch bool) error {
 		return &PolicyError{
 			Code:    CodeServerMismatch,
 			Message: "server node architectures must be identical in multiarch mode:\n" + formatGroups(servers) + "\nonly worker-only nodes may use a different architecture",
+		}
+	}
+	return nil
+}
+
+// ValidateBootstrap requires the initial server to match the platform selected
+// for the Docker compatibility manifest in the multiarch RKE2 archive.
+func ValidateBootstrap(name, arch string, multiArch bool) error {
+	if !multiArch {
+		return nil
+	}
+
+	normalized, err := Normalize(arch)
+	if err != nil {
+		return err
+	}
+	if normalized != "arm64" {
+		return &PolicyError{
+			Code: CodeBootstrapRequiresARM64,
+			Message: fmt.Sprintf(
+				"multiarch installation requires an arm64 bootstrap server; bootstrap node %s is %s",
+				name,
+				normalized,
+			),
 		}
 	}
 	return nil

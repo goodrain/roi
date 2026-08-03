@@ -123,6 +123,9 @@ cat > "$output"
 			t.Fatalf("ctr log missing %q:\n%s", want, log)
 		}
 	}
+	if !strings.Contains(log, "images export --all-platforms --platform linux/arm64") {
+		t.Fatalf("RKE2 export does not select the arm64 compatibility manifest:\n%s", log)
+	}
 	for _, want := range []string{
 		"docker.io/rancher/rke2-runtime:v1.30.4-rke2r1",
 		"docker.io/rancher/hardened-kubernetes:v1.30.4-rke2r1-build20240815",

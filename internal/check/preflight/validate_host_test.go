@@ -175,14 +175,34 @@ func TestHostValidatorBlocksMixedWorkersWithoutMultiArch(t *testing.T) {
 
 func TestHostValidatorAllowsMixedWorkersWithMultiArch(t *testing.T) {
 	cluster, manager := mixedArchitecturePreflightFixture()
+	manager.connections["server-1"].results["uname -m"] = fakeCommandResult{stdout: "aarch64\n"}
+	manager.connections["worker-arm"].results["uname -m"] = fakeCommandResult{stdout: "x86_64\n"}
 	report := NewReport()
 
 	if err := NewHostValidator(cluster, manager, true).Validate(report); err != nil {
 		t.Fatalf("Validate() error = %v", err)
 	}
 	if hasFindingCode(report.Blockers, "cluster.arch.mixed_without_multiarch") ||
-		hasFindingCode(report.Blockers, "cluster.arch.server_mismatch") {
+		hasFindingCode(report.Blockers, "cluster.arch.server_mismatch") ||
+		hasFindingCode(report.Blockers, "cluster.arch.bootstrap_requires_arm64") {
 		t.Fatalf("blockers = %#v, want worker-only heterogeneity to pass", report.Blockers)
+	}
+}
+
+func TestHostValidatorBlocksAMD64BootstrapWithMultiArch(t *testing.T) {
+	cluster := validPreflightCluster()
+	manager := &fakeSSHManager{
+		connections: map[string]*fakeSSHConnection{
+			"node1": {alive: true, results: healthyPrepareCommands()},
+		},
+	}
+	report := NewReport()
+
+	if err := NewHostValidator(cluster, manager, true).Validate(report); err != nil {
+		t.Fatalf("Validate() error = %v", err)
+	}
+	if !hasFindingCode(report.Blockers, "cluster.arch.bootstrap_requires_arm64") {
+		t.Fatalf("blockers = %#v, want bootstrap architecture finding", report.Blockers)
 	}
 }
 
