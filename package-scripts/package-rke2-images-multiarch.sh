@@ -14,6 +14,7 @@ CTR_BIN=${CTR_BIN:-ctr}
 ZSTD_BIN=${ZSTD_BIN:-zstd}
 MULTIARCH_NAMESPACE=${MULTIARCH_NAMESPACE:-roi-rke2-multiarch-$$}
 MULTIARCH_NAMESPACE_READY=false
+image_list=()
 
 if [ "$VERSION" != "$EMBEDDED_RKE2_VERSION" ]; then
   echo "embedded RKE2 image list only supports $EMBEDDED_RKE2_VERSION, got $VERSION" >&2
@@ -32,8 +33,17 @@ ctr_namespace() {
   ctr_root -n "$MULTIARCH_NAMESPACE" "$@"
 }
 
+remove_images() {
+  if [ "${#image_list[@]}" -eq 0 ]; then
+    return 0
+  fi
+  ctr_namespace images remove --sync "${image_list[@]}"
+  image_list=()
+}
+
 cleanup() {
   if [ "$MULTIARCH_NAMESPACE_READY" = true ]; then
+    remove_images >/dev/null 2>&1 || true
     ctr_root namespaces remove "$MULTIARCH_NAMESPACE" >/dev/null 2>&1 || true
   fi
 }
@@ -90,4 +100,5 @@ done
 
 mkdir -p "$(dirname "$output")"
 ctr_namespace images export --all-platforms - "${image_list[@]}" | "$ZSTD_BIN" -T0 -19 -o "$output"
+remove_images
 upload_if_enabled "$output" "tos://rainbond-pkg/rke2/releases/download/${VERSION}/rke2-images-multiarch.tar.zst"

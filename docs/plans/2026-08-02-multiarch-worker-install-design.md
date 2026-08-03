@@ -297,6 +297,8 @@ https://pkg.rainbond.com/roi/cnb-images-multiarch.tar.zst
 
 RKE2、Rainbond 和 CNB 的 multiarch 打包脚本均为独立脚本，各自包含 containerd 拉取、校验、导出、
 清理和可选上传逻辑，不依赖同目录下的公共 shell 库。
+成功导出 archive 后，脚本必须先通过 `ctr images remove --sync` 删除本次拉取的本地镜像并触发同步 GC，
+再执行可选上传；异常退出时由 trap 清理已拉取镜像和临时 containerd namespace。
 
 本地统一保存为：
 

@@ -135,6 +135,9 @@ cat > "$output"
 	if got := strings.Count(log, "images pull --all-platforms docker.io/rancher/rke2-runtime:v1.30.4-rke2r1"); got != 1 {
 		t.Fatalf("RKE2 runtime pull count = %d, want 1:\n%s", got, log)
 	}
+	if got := strings.Count(log, "images remove --sync"); got != len(scripts) {
+		t.Fatalf("synchronous image cleanup count = %d, want %d:\n%s", got, len(scripts), log)
+	}
 }
 
 func TestMultiArchScriptsAreSelfContained(t *testing.T) {
@@ -154,7 +157,7 @@ func TestMultiArchScriptsAreSelfContained(t *testing.T) {
 		if strings.Contains(content, "docker save") {
 			t.Fatalf("%s uses docker save for a multiarch archive", name)
 		}
-		for _, want := range []string{"images pull --all-platforms", "images export --all-platforms"} {
+		for _, want := range []string{"images pull --all-platforms", "images export --all-platforms", "images remove --sync"} {
 			if !strings.Contains(content, want) {
 				t.Fatalf("%s missing standalone command %q", name, want)
 			}

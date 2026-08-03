@@ -274,6 +274,7 @@ sprints:
             description: |
               Each packaging script is standalone and contains its own isolated containerd namespace, ctr images pull --all-platforms,
               ctr images check, ctr images export --all-platforms, zstd, cleanup, and optional upload logic. Never use docker save for a multiarch archive.
+              After export succeeds, synchronously remove all pulled images before optional upload; the exit trap performs the same cleanup after failures.
               The RKE2 wrapper embeds the de-duplicated contents of the official amd64 and arm64 image-list assets for v1.30.4+rke2r1,
               performs no runtime image-list download, pulls all platforms, and writes rke2-images-multiarch.tar.zst.
               The Rainbond wrapper uses the existing release image list and writes rainbond-images-SHORT_VERSION-multiarch.tar.zst.
