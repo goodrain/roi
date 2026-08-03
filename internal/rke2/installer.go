@@ -28,6 +28,9 @@ type Installer struct {
 	registryConfig            *RegistryConfig
 	mirrorBaseURL             string
 	packageMode               string
+	multiArch                 bool
+	offlinePackagesDir        string
+	artifactsDir              string
 	onlineBootstrapDir        string
 	allowDeferredSystemAddons bool
 }
@@ -59,6 +62,8 @@ func NewInstallerWithMirror(rke2Version, token, mirrorBaseURL string) *Installer
 		registryConfig:     NewDefaultRegistryConfig(), // Set default registry config for Rainbond
 		mirrorBaseURL:      mirrorBaseURL,
 		packageMode:        "offline",
+		offlinePackagesDir: "./offline-packages",
+		artifactsDir:       "/tmp/rke2-artifacts",
 		onlineBootstrapDir: "./offline-packages",
 	}
 }
@@ -89,6 +94,11 @@ func (i *Installer) SetRainbondVersion(ver string) {
 	i.rainbondVersion = ver
 }
 
+// SetMultiArch enables heterogeneous amd64 and arm64 worker installation.
+func (i *Installer) SetMultiArch(enabled bool) {
+	i.multiArch = enabled
+}
+
 func (i *Installer) SetOnlineBootstrapDir(dir string) {
 	dir = strings.TrimSpace(dir)
 	if dir == "" {
@@ -109,20 +119,10 @@ func (i *Installer) usesOfflineArtifacts() bool {
 func (i *Installer) PrepareLocal() error {
 	logger.Log.Info("Preparing RKE2 offline artifacts from local packages...")
 
-	// Determine architecture from local system
 	arch := detectLocalArch()
-
-	// Define required artifacts (including rainbond-images)
-	artifacts := []string{
-		fmt.Sprintf("rke2.linux-%s.tar.gz", arch),
-		fmt.Sprintf("rke2-images.linux-%s.tar.zst", arch),
-		fmt.Sprintf("rainbond-images-%s.tar.zst", arch),
-		"install.sh",
-	}
-
-	// Check if artifacts exist in offline-packages directory
-	offlinePackagesDir := "./offline-packages"
-	artifactsDir := "/tmp/rke2-artifacts"
+	artifacts := i.requiredOfflineArtifacts(arch)
+	offlinePackagesDir := i.offlinePackagesDir
+	artifactsDir := i.artifactsDir
 
 	allFound := true
 	var missingFiles []string
@@ -177,6 +177,11 @@ func (i *Installer) PrepareLocal() error {
 		logger.Log.Infof("✓ Copied: %s", artifact)
 	}
 
+	if i.multiArch {
+		logger.Log.Info("✓ All RKE2 and Rainbond artifacts prepared successfully")
+		return nil
+	}
+
 	// Download checksum file (it's small and needed for verification)
 	checksumFileName := fmt.Sprintf("sha256sum-%s.txt", arch)
 	checksumPath := filepath.Join(artifactsDir, checksumFileName)
@@ -203,6 +208,27 @@ func (i *Installer) PrepareLocal() error {
 
 	logger.Log.Info("✓ All RKE2 and Rainbond artifacts prepared successfully")
 	return nil
+}
+
+func (i *Installer) requiredOfflineArtifacts(arch string) []string {
+	if i.multiArch {
+		return []string{
+			"install.sh",
+			"rke2.linux-amd64.tar.gz",
+			"sha256sum-amd64.txt",
+			"rke2.linux-arm64.tar.gz",
+			"sha256sum-arm64.txt",
+			"rke2-images-multiarch.tar.zst",
+			"rainbond-images-multiarch.tar.zst",
+		}
+	}
+
+	return []string{
+		fmt.Sprintf("rke2.linux-%s.tar.gz", arch),
+		fmt.Sprintf("rke2-images.linux-%s.tar.zst", arch),
+		fmt.Sprintf("rainbond-images-%s.tar.zst", arch),
+		"install.sh",
+	}
 }
 
 // copyFile copies a file from src to dst
@@ -625,7 +651,7 @@ func (i *Installer) installRKE2UsingScript(conn Connection, installType string, 
 	logger.Log.Infof("[%s] Installing RKE2 %s using offline artifacts...", conn.GetHost(), installType)
 
 	// Unified artifacts directory (no version subdirectory)
-	artifactsDir := "/tmp/rke2-artifacts"
+	artifactsDir := i.artifactsDir
 
 	// Use the connection mode instead of host string heuristics so the
 	// bootstrap node can skip self-upload even when its inventory name is
@@ -661,7 +687,7 @@ func (i *Installer) installRKE2UsingScript(conn Connection, installType string, 
 			fmt.Sprintf("sha256sum-%s.txt", arch),
 			"install.sh",
 		}
-		if includeOfflineImages {
+		if includeOfflineImages && !i.multiArch {
 			artifacts = append(artifacts,
 				fmt.Sprintf("rke2-images.linux-%s.tar.zst", arch),
 				fmt.Sprintf("rainbond-images-%s.tar.zst", arch),
@@ -681,6 +707,12 @@ func (i *Installer) installRKE2UsingScript(conn Connection, installType string, 
 		// Make install.sh executable
 		if _, _, err := conn.RunCommand(fmt.Sprintf("chmod +x %s/install.sh", artifactPath)); err != nil {
 			return fmt.Errorf("failed to chmod install.sh: %w", err)
+		}
+	}
+
+	if includeOfflineImages && i.multiArch {
+		if err := i.stageOfflineBootstrapImages(conn); err != nil {
+			return err
 		}
 	}
 
@@ -743,6 +775,30 @@ func (i *Installer) installRKE2UsingScript(conn Connection, installType string, 
 	}
 
 	logger.Log.Infof("[%s] RKE2 %s installed and started", conn.GetHost(), installType)
+	return nil
+}
+
+func (i *Installer) stageOfflineBootstrapImages(conn Connection) error {
+	if _, _, err := conn.RunCommand(fmt.Sprintf("mkdir -p %s", RKE2AgentImagesDir)); err != nil {
+		return fmt.Errorf("failed to create offline bootstrap image directory: %w", err)
+	}
+
+	for _, name := range []string{"rke2-images-multiarch.tar.zst", "rainbond-images-multiarch.tar.zst"} {
+		localPath := filepath.Join(i.artifactsDir, name)
+		remotePath := filepath.Join(RKE2AgentImagesDir, name)
+		logger.Log.Infof("[%s] Staging offline bootstrap image %s to %s", conn.GetHost(), name, remotePath)
+		if conn.IsLocal() {
+			if _, _, err := conn.RunCommand(fmt.Sprintf("cp %s %s", localPath, remotePath)); err != nil {
+				return fmt.Errorf("failed to stage offline bootstrap image %s locally: %w", name, err)
+			}
+			continue
+		}
+
+		if err := conn.Upload(localPath, remotePath); err != nil {
+			return fmt.Errorf("failed to upload offline bootstrap image %s: %w", name, err)
+		}
+	}
+
 	return nil
 }
 
@@ -814,7 +870,7 @@ func (i *Installer) stageOnlineBootstrapImages(conn Connection) error {
 	}
 
 	arch := detectLocalArch()
-	if !conn.IsLocal() {
+	if !i.multiArch && !conn.IsLocal() {
 		detectedArch, err := detectRemoteArch(conn)
 		if err != nil {
 			return fmt.Errorf("failed to detect remote architecture for online bootstrap images: %w", err)
@@ -822,7 +878,7 @@ func (i *Installer) stageOnlineBootstrapImages(conn Connection) error {
 		arch = detectedArch
 	}
 
-	imagePkgs, err := selectOnlineBootstrapImagePackages(i.version, i.rainbondVersion, arch)
+	imagePkgs, err := selectOnlineBootstrapImagePackages(i.version, i.rainbondVersion, arch, i.multiArch)
 	if err != nil {
 		return err
 	}

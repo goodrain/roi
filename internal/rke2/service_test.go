@@ -164,6 +164,39 @@ func TestPrepareLocalOnlineBootstrapsRKE2AndRainbondImagesOnFirstServer(t *testi
 	}
 }
 
+func TestPrepareLocalOnlineMultiArchSelectsMultiArchBootstrapImages(t *testing.T) {
+	logger.InitForTest()
+
+	cluster := &v1alpha1.Cluster{
+		Hosts: []v1alpha1.HostConfig{{
+			Name: "localhost", Address: "127.0.0.1", InternalAddress: "127.0.0.1", User: "root",
+		}},
+		RoleGroups: v1alpha1.RoleGroups{Master: []string{"localhost"}, Etcd: []string{"localhost"}},
+	}
+	cluster.ApplyDefaults()
+
+	service := NewService(cluster, "online", true)
+	service.onlineBootstrapDir = t.TempDir()
+	var downloaded []string
+	service.downloadPackage = func(pkg *packages.Package, outputDir string) error {
+		downloaded = append(downloaded, pkg.Name)
+		return nil
+	}
+
+	if err := service.PrepareLocal(); err != nil {
+		t.Fatalf("PrepareLocal() error = %v", err)
+	}
+	want := []string{"rke2-images-multiarch.tar.zst", "rainbond-images-multiarch.tar.zst"}
+	if len(downloaded) != len(want) {
+		t.Fatalf("downloaded = %v, want %v", downloaded, want)
+	}
+	for i := range want {
+		if downloaded[i] != want[i] {
+			t.Fatalf("downloaded[%d] = %q, want %q", i, downloaded[i], want[i])
+		}
+	}
+}
+
 func TestPrepareLocalOnlineRequiresExecutionOnFirstServer(t *testing.T) {
 	logger.InitForTest()
 

@@ -388,6 +388,124 @@ func TestInstallRKE2UsingScriptSkipsImageUploadsForAdditionalNodeInOfflineMode(t
 	}
 }
 
+func TestPrepareLocalMultiArchCopiesCompleteArtifactSet(t *testing.T) {
+	logger.InitForTest()
+
+	sourceDir := t.TempDir()
+	artifactsDir := t.TempDir()
+	want := []string{
+		"install.sh",
+		"rke2.linux-amd64.tar.gz",
+		"sha256sum-amd64.txt",
+		"rke2.linux-arm64.tar.gz",
+		"sha256sum-arm64.txt",
+		"rke2-images-multiarch.tar.zst",
+		"rainbond-images-multiarch.tar.zst",
+	}
+	for _, name := range want {
+		if err := os.WriteFile(filepath.Join(sourceDir, name), []byte(name), 0644); err != nil {
+			t.Fatalf("write fixture %s: %v", name, err)
+		}
+	}
+
+	installer := NewInstaller("v1.30.4+rke2r1", "token")
+	installer.SetMultiArch(true)
+	installer.offlinePackagesDir = sourceDir
+	installer.artifactsDir = artifactsDir
+
+	if err := installer.PrepareLocal(); err != nil {
+		t.Fatalf("PrepareLocal() error = %v", err)
+	}
+	for _, name := range want {
+		if _, err := os.Stat(filepath.Join(artifactsDir, name)); err != nil {
+			t.Fatalf("prepared artifact %s: %v", name, err)
+		}
+	}
+}
+
+func TestInstallRKE2UsingScriptStagesMultiArchImagesOnRemoteBootstrap(t *testing.T) {
+	logger.InitForTest()
+
+	conn := &scriptedConnection{
+		host: "master1",
+		responses: map[string][]scriptedResponse{
+			"uname -m": {{stdout: "x86_64\n"}},
+		},
+	}
+	installer := NewInstaller("v1.30.4+rke2r1", "token")
+	installer.SetPackageMode("offline")
+	installer.SetMultiArch(true)
+
+	if err := installer.installRKE2UsingScript(conn, "server", true); err != nil {
+		t.Fatalf("installRKE2UsingScript() error = %v", err)
+	}
+
+	for _, want := range []string{
+		"/tmp/rke2-artifacts/rke2.linux-amd64.tar.gz -> /tmp/rke2-artifacts/rke2.linux-amd64.tar.gz",
+		"/tmp/rke2-artifacts/sha256sum-amd64.txt -> /tmp/rke2-artifacts/sha256sum-amd64.txt",
+		"/tmp/rke2-artifacts/install.sh -> /tmp/rke2-artifacts/install.sh",
+		"/tmp/rke2-artifacts/rke2-images-multiarch.tar.zst -> /var/lib/rancher/rke2/agent/images/rke2-images-multiarch.tar.zst",
+		"/tmp/rke2-artifacts/rainbond-images-multiarch.tar.zst -> /var/lib/rancher/rke2/agent/images/rainbond-images-multiarch.tar.zst",
+	} {
+		if !containsUpload(conn.uploads, want) {
+			t.Fatalf("uploads = %v, want %q", conn.uploads, want)
+		}
+	}
+	for _, unwanted := range []string{"rke2-images.linux-amd64", "rainbond-images-amd64"} {
+		if containsUploadSubstring(conn.uploads, unwanted) {
+			t.Fatalf("uploads = %v, did not want %q", conn.uploads, unwanted)
+		}
+	}
+}
+
+func TestInstallRKE2UsingScriptStagesMultiArchImagesOnLocalBootstrap(t *testing.T) {
+	logger.InitForTest()
+
+	conn := &scriptedConnection{host: "master1", local: true, responses: map[string][]scriptedResponse{}}
+	installer := NewInstaller("v1.30.4+rke2r1", "token")
+	installer.SetPackageMode("offline")
+	installer.SetMultiArch(true)
+
+	if err := installer.installRKE2UsingScript(conn, "server", true); err != nil {
+		t.Fatalf("installRKE2UsingScript() error = %v", err)
+	}
+	for _, name := range []string{"rke2-images-multiarch.tar.zst", "rainbond-images-multiarch.tar.zst"} {
+		want := "cp /tmp/rke2-artifacts/" + name + " /var/lib/rancher/rke2/agent/images/" + name
+		if !containsCommandSubstring(conn.commands, want) {
+			t.Fatalf("commands = %v, want %q", conn.commands, want)
+		}
+	}
+}
+
+func TestInstallRKE2UsingScriptMultiArchAdditionalARMNodeGetsOnlyNativeArtifacts(t *testing.T) {
+	logger.InitForTest()
+
+	conn := &scriptedConnection{
+		host: "worker-arm",
+		responses: map[string][]scriptedResponse{
+			"uname -m": {{stdout: "aarch64\n"}},
+		},
+	}
+	installer := NewInstaller("v1.30.4+rke2r1", "token")
+	installer.SetPackageMode("offline")
+	installer.SetMultiArch(true)
+
+	if err := installer.installRKE2UsingScript(conn, "agent", false); err != nil {
+		t.Fatalf("installRKE2UsingScript() error = %v", err)
+	}
+	for _, want := range []string{
+		"/tmp/rke2-artifacts/rke2.linux-arm64.tar.gz -> /tmp/rke2-artifacts/rke2.linux-arm64.tar.gz",
+		"/tmp/rke2-artifacts/sha256sum-arm64.txt -> /tmp/rke2-artifacts/sha256sum-arm64.txt",
+	} {
+		if !containsUpload(conn.uploads, want) {
+			t.Fatalf("uploads = %v, want %q", conn.uploads, want)
+		}
+	}
+	if containsUploadSubstring(conn.uploads, "images-multiarch") {
+		t.Fatalf("uploads = %v, did not want bootstrap image uploads", conn.uploads)
+	}
+}
+
 func TestInstallRKE2UsingScriptSkipsSelfUploadForLocalBootstrapNode(t *testing.T) {
 	t.Parallel()
 	logger.InitForTest()

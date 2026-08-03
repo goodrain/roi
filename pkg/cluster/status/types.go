@@ -26,12 +26,15 @@ type ClusterStatus struct {
 
 // NodeInfo represents information about a single node
 type NodeInfo struct {
-	Name           string
-	InternalIP     string
-	ExternalIP     string
-	KubeletVersion string
-	Roles          []string // master, worker, etcd
-	Registered     bool
-	Ready          bool
-	RKE2Role       string
+	Name            string
+	InternalIP      string
+	ExternalIP      string
+	KubeletVersion  string
+	Roles           []string // master, worker, etcd
+	Registered      bool
+	Ready           bool
+	RKE2Role        string
+	Architecture    string
+	Server          bool
+	ServerRoleKnown bool
 }
