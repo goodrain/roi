@@ -10,6 +10,7 @@ ZSTD_BIN=${ZSTD_BIN:-zstd}
 MULTIARCH_NAMESPACE=${MULTIARCH_NAMESPACE:-roi-cnb-multiarch-$$}
 MULTIARCH_NAMESPACE_READY=false
 image_list=()
+CONTAINERD_ADDRESS=${CONTAINERD_ADDRESS:-/run/k3s/containerd/containerd.sock}
 
 ctr_root() {
   if [ -n "${CONTAINERD_ADDRESS:-}" ]; then
@@ -42,6 +43,7 @@ trap cleanup EXIT
 upload_if_enabled() {
   local source=$1
   local destination=$2
+  local UPLOAD_MULTIARCH=true
   if [ "${UPLOAD_MULTIARCH:-false}" != true ]; then
     return 0
   fi

@@ -15,6 +15,7 @@ ZSTD_BIN=${ZSTD_BIN:-zstd}
 MULTIARCH_NAMESPACE=${MULTIARCH_NAMESPACE:-roi-rke2-multiarch-$$}
 MULTIARCH_NAMESPACE_READY=false
 image_list=()
+CONTAINERD_ADDRESS=${CONTAINERD_ADDRESS:-/run/k3s/containerd/containerd.sock}
 
 if [ "$VERSION" != "$EMBEDDED_RKE2_VERSION" ]; then
   echo "embedded RKE2 image list only supports $EMBEDDED_RKE2_VERSION, got $VERSION" >&2
@@ -52,6 +53,7 @@ trap cleanup EXIT
 upload_if_enabled() {
   local source=$1
   local destination=$2
+  local UPLOAD_MULTIARCH=true
   if [ "${UPLOAD_MULTIARCH:-false}" != true ]; then
     return 0
   fi
