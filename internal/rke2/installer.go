@@ -686,7 +686,7 @@ func (i *Installer) installRKE2UsingScript(conn Connection, installType string, 
 
 	// Run install.sh with INSTALL_RKE2_ARTIFACT_PATH
 	installCmd := fmt.Sprintf(
-		"INSTALL_RKE2_ARTIFACT_PATH=%s INSTALL_RKE2_TYPE='%s' sh %s/install.sh",
+		"INSTALL_RKE2_ARTIFACT_PATH=%s INSTALL_RKE2_METHOD='tar' INSTALL_RKE2_TYPE='%s' sh %s/install.sh",
 		artifactPath,
 		installType,
 		artifactPath,
@@ -858,7 +858,7 @@ func (i *Installer) buildOnlineInstallCommand(installType string) string {
 	}
 
 	return fmt.Sprintf(
-		"if command -v curl >/dev/null 2>&1; then curl -sfL %s -o /tmp/rke2-install.sh; elif command -v wget >/dev/null 2>&1; then wget -qO /tmp/rke2-install.sh %s; else echo 'curl or wget is required to install RKE2 online' >&2; exit 1; fi && chmod +x /tmp/rke2-install.sh && INSTALL_RKE2_TYPE='%s' INSTALL_RKE2_VERSION='%s' INSTALL_RKE2_ARTIFACT_URL='%s' sh /tmp/rke2-install.sh",
+		"if command -v curl >/dev/null 2>&1; then curl -sfL %s -o /tmp/rke2-install.sh; elif command -v wget >/dev/null 2>&1; then wget -qO /tmp/rke2-install.sh %s; else echo 'curl or wget is required to install RKE2 online' >&2; exit 1; fi && chmod +x /tmp/rke2-install.sh && INSTALL_RKE2_METHOD='tar' INSTALL_RKE2_TYPE='%s' INSTALL_RKE2_VERSION='%s' INSTALL_RKE2_ARTIFACT_URL='%s' sh /tmp/rke2-install.sh",
 		installScriptURL,
 		installScriptURL,
 		installType,

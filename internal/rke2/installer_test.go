@@ -288,6 +288,9 @@ func TestInstallRKE2UsingScriptUsesOnlineCommandInOnlineMode(t *testing.T) {
 	if !containsCommandSubstring(conn.commands, "INSTALL_RKE2_ARTIFACT_URL='https://pkg.rainbond.com/rke2/releases/download' sh /tmp/rke2-install.sh") {
 		t.Fatalf("commands=%v, want online install command with INSTALL_RKE2_ARTIFACT_URL", conn.commands)
 	}
+	if !containsCommandSubstring(conn.commands, "INSTALL_RKE2_METHOD='tar' INSTALL_RKE2_TYPE='server'") {
+		t.Fatalf("commands=%v, want online install command to force tar installation", conn.commands)
+	}
 	if containsCommandSubstring(conn.commands, "INSTALL_RKE2_ARTIFACT_PATH=") {
 		t.Fatalf("commands=%v, did not want offline artifact path in online mode", conn.commands)
 	}
@@ -315,6 +318,9 @@ func TestInstallRKE2UsingScriptUsesOfflineArtifactsInOfflineMode(t *testing.T) {
 
 	if !containsCommandSubstring(conn.commands, "INSTALL_RKE2_ARTIFACT_PATH=/tmp/rke2-artifacts") {
 		t.Fatalf("commands=%v, want offline artifact path command", conn.commands)
+	}
+	if !containsCommandSubstring(conn.commands, "INSTALL_RKE2_METHOD='tar' INSTALL_RKE2_TYPE='server'") {
+		t.Fatalf("commands=%v, want offline install command to force tar installation", conn.commands)
 	}
 }
 
