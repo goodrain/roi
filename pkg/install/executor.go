@@ -33,13 +33,13 @@ func NewExecutor(cluster *v1alpha1.Cluster, opts *InstallOptions) (*Executor, er
 	}
 
 	// Resolve package mode (online/offline)
-	packageMode := DetectPackageMode(cluster)
+	packageMode := DetectPackageMode(cluster, opts.MultiArch)
 	if opts != nil && opts.PackageMode != "" {
 		packageMode = PackageMode(opts.PackageMode)
 	}
 
 	// Validate package mode
-	if err := ValidatePackageMode(packageMode, cluster); err != nil {
+	if err := ValidatePackageMode(packageMode, cluster, opts.MultiArch); err != nil {
 		return nil, fmt.Errorf("package mode validation failed: %w", err)
 	}
 

@@ -11,6 +11,9 @@ func GetRKE2Packages(rke2Version, arch string) []Package {
 	if rke2Version == "" {
 		rke2Version = version.DefaultRKE2Version
 	}
+	if arch == "all" {
+		return getMultiArchRKE2Packages(rke2Version)
+	}
 
 	// 架构映射
 	rke2Arch := arch
@@ -79,4 +82,59 @@ func GetRKE2Packages(rke2Version, arch string) []Package {
 	}
 
 	return packages
+}
+
+func getMultiArchRKE2Packages(rke2Version string) []Package {
+	packages := []Package{
+		{
+			Name:      "install.sh",
+			Component: "rke2",
+			Version:   rke2Version,
+			Arch:      "all",
+			URLs: []string{
+				"https://pkg.rainbond.com/rke2/rke2-install.sh",
+			},
+			LocalPath: "install.sh",
+			Required:  true,
+		},
+	}
+
+	for _, arch := range []string{"amd64", "arm64"} {
+		packages = append(packages,
+			Package{
+				Name:      fmt.Sprintf("rke2.linux-%s.tar.gz", arch),
+				Component: "rke2",
+				Version:   rke2Version,
+				Arch:      arch,
+				URLs: []string{
+					fmt.Sprintf("https://pkg.rainbond.com/rke2/releases/download/%s/rke2.linux-%s.tar.gz", rke2Version, arch),
+				},
+				LocalPath: fmt.Sprintf("rke2.linux-%s.tar.gz", arch),
+				Required:  true,
+			},
+			Package{
+				Name:      fmt.Sprintf("sha256sum-%s.txt", arch),
+				Component: "rke2",
+				Version:   rke2Version,
+				Arch:      arch,
+				URLs: []string{
+					fmt.Sprintf("https://pkg.rainbond.com/rke2/releases/download/%s/sha256sum-%s.txt", rke2Version, arch),
+				},
+				LocalPath: fmt.Sprintf("sha256sum-%s.txt", arch),
+				Required:  true,
+			},
+		)
+	}
+
+	return append(packages, Package{
+		Name:      "rke2-images-multiarch.tar.zst",
+		Component: "rke2",
+		Version:   rke2Version,
+		Arch:      "all",
+		URLs: []string{
+			fmt.Sprintf("https://pkg.rainbond.com/rke2/releases/download/%s/rke2-images-multiarch.tar.zst", rke2Version),
+		},
+		LocalPath: "rke2-images-multiarch.tar.zst",
+		Required:  true,
+	})
 }

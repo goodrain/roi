@@ -20,6 +20,11 @@ type ImageMapping struct {
 
 // GetCNBPackages returns the CNB buildpack packages for download.
 func GetCNBPackages(arch string) []Package {
+	if arch == "all" {
+		packages := GetCNBPackages("amd64")
+		return append(packages, GetCNBPackages("arm64")...)
+	}
+
 	downloadURL := fmt.Sprintf("https://pkg.rainbond.com/roi/cnb-packages-%s.tar.zst", arch)
 
 	return []Package{
@@ -38,6 +43,21 @@ func GetCNBPackages(arch string) []Package {
 
 // GetCNBImagePackages returns the CNB image packages for download.
 func GetCNBImagePackages(arch string) []Package {
+	if arch == "all" {
+		return []Package{
+			{
+				Name:      "cnb-images-multiarch.tar.zst",
+				Component: "sourcebuild",
+				Version:   "latest",
+				Arch:      "all",
+				URLs:      []string{"https://pkg.rainbond.com/roi/cnb-images-multiarch.tar.zst"},
+				LocalPath: "cnb-images-multiarch.tar.zst",
+				Size:      0,
+				Required:  false,
+			},
+		}
+	}
+
 	downloadURL := fmt.Sprintf("https://pkg.rainbond.com/roi/cnb-images-%s.tar.zst", arch)
 
 	return []Package{

@@ -40,6 +40,7 @@ var (
 	// Installation options
 	// Single-node mode flag
 	upSingleMode bool
+	upMultiArch  bool
 
 	// Package mode flag
 	upPackageMode string
@@ -128,6 +129,7 @@ Requirements:
 
 	// Single-node mode
 	cmd.Flags().BoolVar(&upSingleMode, "single", false, "Single-node installation mode (auto-generate configuration)")
+	cmd.Flags().BoolVar(&upMultiArch, "multiarch", false, "Enable heterogeneous amd64 and arm64 worker installation")
 	cmd.Flags().StringVar(&upPackageMode, "mode", "online", "Package mode for roi up (online or offline)")
 	cmd.Flags().StringVar(&upAddNodes, "add-nodes", "", "Comma-separated nodes to add to the live cluster")
 	cmd.Flags().StringVar(&upPruneNodes, "prune-nodes", "", "Comma-separated worker nodes to prune from the live cluster")
@@ -157,6 +159,10 @@ func parsePruneNodes(raw string) []string {
 }
 
 func validateLifecycleFlags() error {
+	if upMultiArch && upSingleMode {
+		return fmt.Errorf("--multiarch cannot be combined with --single")
+	}
+
 	addTargets := parseNodeList(upAddNodes)
 	pruneTargets := parsePruneNodes(upPruneNodes)
 
@@ -169,13 +175,18 @@ func validateLifecycleFlags() error {
 	return nil
 }
 
-func newUpClusterScope(cluster *v1alpha1.Cluster, mode install.InstallMode, packageMode install.PackageMode) (*scope.ClusterScope, error) {
-	clusterScope, err := scope.NewClusterScope(cluster, &options.InstallOptions{
+func buildUpInstallOptions(mode install.InstallMode, packageMode install.PackageMode) *options.InstallOptions {
+	return &options.InstallOptions{
 		Mode:        options.InstallMode(mode),
 		PackageMode: string(packageMode),
+		MultiArch:   upMultiArch,
 		ConfigPath:  upConfig,
 		Verbose:     debug,
-	})
+	}
+}
+
+func newUpClusterScope(cluster *v1alpha1.Cluster, mode install.InstallMode, packageMode install.PackageMode) (*scope.ClusterScope, error) {
+	clusterScope, err := scope.NewClusterScope(cluster, buildUpInstallOptions(mode, packageMode))
 	if err != nil {
 		return nil, err
 	}
@@ -441,12 +452,7 @@ func runUp(cmd *cobra.Command, args []string) error {
 	}
 	fmt.Println()
 
-	opts := &install.InstallOptions{
-		Mode:        mode,
-		PackageMode: string(packageMode),
-		DryRun:      false,
-		Verbose:     debug,
-	}
+	opts := buildUpInstallOptions(mode, packageMode)
 
 	executor, err := install.NewExecutor(cluster, opts)
 	if err != nil {

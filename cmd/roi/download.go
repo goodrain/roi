@@ -46,8 +46,11 @@ Examples:
   # Download with specific versions
   roi download --rbd-version v6.4.1-release
 
-  # Download for specific architecture (default: auto-detect current machine)
+  # Download for a specific architecture (default: auto-detect current machine)
   roi download --arch amd64
+
+  # Download artifacts for heterogeneous amd64 and arm64 workers
+  roi download --arch all
 
   # Show download URLs
   roi download --details`,
@@ -62,7 +65,7 @@ Examples:
 	cmd.Flags().BoolVarP(&autoConfirm, "yes", "y", false, "Auto-confirm download without prompting")
 	cmd.Flags().StringVar(&rke2Version, "rke2-version", "", "RKE2 version to download (default: from cluster defaults)")
 	cmd.Flags().StringVar(&rbdVersion, "rbd-version", "", "Rainbond version to download (default: from cluster defaults)")
-	cmd.Flags().StringVar(&arch, "arch", "", "Architecture (amd64 or arm64, default: auto-detect)")
+	cmd.Flags().StringVar(&arch, "arch", "", "Architecture (amd64, arm64, or all; default: auto-detect)")
 	cmd.Flags().BoolVar(&details, "details", false, "Show download URLs for each package")
 
 	cmd.Flags().MarkHidden("dry-run")

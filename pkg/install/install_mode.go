@@ -28,7 +28,19 @@ const (
 )
 
 // getCoreRequiredOfflineFiles returns the minimum artifact set required for RKE2 preparation.
-func getCoreRequiredOfflineFiles() []string {
+func getCoreRequiredOfflineFiles(multiArch bool) []string {
+	if multiArch {
+		return []string{
+			"install.sh",
+			"rke2.linux-amd64.tar.gz",
+			"sha256sum-amd64.txt",
+			"rke2.linux-arm64.tar.gz",
+			"sha256sum-arm64.txt",
+			"rke2-images-multiarch.tar.zst",
+			"rainbond-images-multiarch.tar.zst",
+		}
+	}
+
 	arch := detectLocalArch()
 	return []string{
 		"install.sh",
@@ -39,19 +51,23 @@ func getCoreRequiredOfflineFiles() []string {
 }
 
 // getRequiredOfflineFiles returns the offline package files required for the current cluster.
-func getRequiredOfflineFiles(cluster *v1alpha1.Cluster) []string {
+func getRequiredOfflineFiles(cluster *v1alpha1.Cluster, multiArch bool) []string {
 	if cluster == nil {
-		return getCoreRequiredOfflineFiles()
+		return getCoreRequiredOfflineFiles(multiArch)
 	}
 
 	analyzer := packages.NewAnalyzer(cluster)
-	analyzer.SetArch(detectLocalArch())
+	if multiArch {
+		analyzer.SetArch("all")
+	} else {
+		analyzer.SetArch(detectLocalArch())
+	}
 	analyzer.SetExcludeSourceBuild(true)
 
 	manifest, err := analyzer.Analyze()
 	if err != nil {
 		logger.Log.Warnf("Failed to analyze required offline packages, falling back to core package set: %v", err)
-		return getCoreRequiredOfflineFiles()
+		return getCoreRequiredOfflineFiles(multiArch)
 	}
 
 	requiredFiles := make([]string, 0, len(manifest.Packages))
@@ -68,7 +84,7 @@ func getRequiredOfflineFiles(cluster *v1alpha1.Cluster) []string {
 	}
 
 	if len(requiredFiles) == 0 {
-		return getCoreRequiredOfflineFiles()
+		return getCoreRequiredOfflineFiles(multiArch)
 	}
 
 	return requiredFiles
@@ -76,7 +92,7 @@ func getRequiredOfflineFiles(cluster *v1alpha1.Cluster) []string {
 
 // DetectPackageMode detects the installation package mode
 // Simply checks if offline packages exist in offline-packages directory
-func DetectPackageMode(cluster *v1alpha1.Cluster) PackageMode {
+func DetectPackageMode(cluster *v1alpha1.Cluster, multiArch ...bool) PackageMode {
 	logger.Log.Info("Detecting installation mode...")
 
 	offlinePkgDir := cluster.InstallMode.OfflinePkgDir
@@ -85,7 +101,7 @@ func DetectPackageMode(cluster *v1alpha1.Cluster) PackageMode {
 	}
 
 	// Check if offline packages exist
-	if hasOfflinePackages(cluster, offlinePkgDir) {
+	if hasOfflinePackages(cluster, offlinePkgDir, multiArchEnabled(multiArch)) {
 		logger.Log.Info("✓ Offline packages detected → Using OFFLINE mode")
 		return PackageModeOffline
 	}
@@ -95,10 +111,10 @@ func DetectPackageMode(cluster *v1alpha1.Cluster) PackageMode {
 }
 
 // hasOfflinePackages checks if all required offline packages exist.
-func hasOfflinePackages(cluster *v1alpha1.Cluster, dir string) bool {
+func hasOfflinePackages(cluster *v1alpha1.Cluster, dir string, multiArch bool) bool {
 	logger.Log.Debugf("Checking offline packages in: %s", dir)
 
-	requiredOfflineFiles := getRequiredOfflineFiles(cluster)
+	requiredOfflineFiles := getRequiredOfflineFiles(cluster, multiArch)
 	missingFiles := []string{}
 
 	for _, file := range requiredOfflineFiles {
@@ -121,12 +137,12 @@ func hasOfflinePackages(cluster *v1alpha1.Cluster, dir string) bool {
 }
 
 // ValidatePackageMode validates the package mode configuration
-func ValidatePackageMode(mode PackageMode, cluster *v1alpha1.Cluster) error {
+func ValidatePackageMode(mode PackageMode, cluster *v1alpha1.Cluster, multiArch ...bool) error {
 	switch mode {
 	case PackageModeOnline:
 		return validateOnlineMode(cluster)
 	case PackageModeOffline:
-		return validateOfflineMode(cluster)
+		return validateOfflineMode(cluster, multiArchEnabled(multiArch))
 	case PackageModeAuto:
 		// Auto mode always valid, will detect at runtime
 		return nil
@@ -147,7 +163,7 @@ func validateOnlineMode(cluster *v1alpha1.Cluster) error {
 }
 
 // validateOfflineMode validates offline mode requirements
-func validateOfflineMode(cluster *v1alpha1.Cluster) error {
+func validateOfflineMode(cluster *v1alpha1.Cluster, multiArch bool) error {
 	logger.Log.Debug("Validating offline mode requirements...")
 
 	offlinePkgDir := cluster.InstallMode.OfflinePkgDir
@@ -156,12 +172,16 @@ func validateOfflineMode(cluster *v1alpha1.Cluster) error {
 	}
 
 	// Check if offline packages exist
-	if !hasOfflinePackages(cluster, offlinePkgDir) {
+	if !hasOfflinePackages(cluster, offlinePkgDir, multiArch) {
 		return fmt.Errorf("offline mode selected but required packages are missing in %s", offlinePkgDir)
 	}
 
 	logger.Log.Debug("✓ Offline mode validation passed")
 	return nil
+}
+
+func multiArchEnabled(values []bool) bool {
+	return len(values) > 0 && values[0]
 }
 
 // GetPackageModeDescription returns a description of the package mode

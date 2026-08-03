@@ -4,6 +4,8 @@ import (
 	"errors"
 	"strings"
 	"testing"
+
+	"github.com/rainbond/rainbond-offline-installer/pkg/config/v1alpha1"
 )
 
 func TestHostValidatorAddsDNSBlockerWhenNoNameserverConfigured(t *testing.T) {
@@ -157,6 +159,72 @@ func TestHostValidatorAddsArchitectureBlockerWhenUnsupported(t *testing.T) {
 	if !strings.Contains(report.Blockers[0].Message, "Unsupported architecture") {
 		t.Fatalf("expected architecture blocker message, got %#v", report.Blockers)
 	}
+}
+
+func TestHostValidatorBlocksMixedWorkersWithoutMultiArch(t *testing.T) {
+	cluster, manager := mixedArchitecturePreflightFixture()
+	report := NewReport()
+
+	if err := NewHostValidator(cluster, manager).Validate(report); err != nil {
+		t.Fatalf("Validate() error = %v", err)
+	}
+	if !hasFindingCode(report.Blockers, "cluster.arch.mixed_without_multiarch") {
+		t.Fatalf("blockers = %#v, want mixed architecture finding", report.Blockers)
+	}
+}
+
+func TestHostValidatorAllowsMixedWorkersWithMultiArch(t *testing.T) {
+	cluster, manager := mixedArchitecturePreflightFixture()
+	report := NewReport()
+
+	if err := NewHostValidator(cluster, manager, true).Validate(report); err != nil {
+		t.Fatalf("Validate() error = %v", err)
+	}
+	if hasFindingCode(report.Blockers, "cluster.arch.mixed_without_multiarch") ||
+		hasFindingCode(report.Blockers, "cluster.arch.server_mismatch") {
+		t.Fatalf("blockers = %#v, want worker-only heterogeneity to pass", report.Blockers)
+	}
+}
+
+func TestHostValidatorBlocksMixedServersWithMultiArch(t *testing.T) {
+	cluster, manager := mixedArchitecturePreflightFixture()
+	cluster.RoleGroups.Etcd = []string{"server-1", "worker-arm"}
+	report := NewReport()
+
+	if err := NewHostValidator(cluster, manager, true).Validate(report); err != nil {
+		t.Fatalf("Validate() error = %v", err)
+	}
+	if !hasFindingCode(report.Blockers, "cluster.arch.server_mismatch") {
+		t.Fatalf("blockers = %#v, want server mismatch finding", report.Blockers)
+	}
+}
+
+func mixedArchitecturePreflightFixture() (*v1alpha1.Cluster, *fakeSSHManager) {
+	cluster := validPreflightCluster()
+	cluster.Hosts[0].Name = "server-1"
+	cluster.RoleGroups.Master = []string{"server-1"}
+	cluster.RoleGroups.Etcd = []string{"server-1"}
+	cluster.Hosts = append(cluster.Hosts, v1alpha1.HostConfig{
+		Name:            "worker-arm",
+		Address:         "10.0.0.2",
+		InternalAddress: "10.0.0.2",
+		User:            "root",
+		Password:        "secret",
+	})
+	cluster.RoleGroups.Worker = []string{"worker-arm"}
+
+	serverCommands := withCommandOverrides(healthyPrepareCommands(), map[string]fakeCommandResult{
+		"uname -m": {stdout: "x86_64\n"},
+	})
+	workerCommands := withCommandOverrides(healthyPrepareCommands(), map[string]fakeCommandResult{
+		"uname -m":                              {stdout: "aarch64\n"},
+		internalAddressBoundCommand("10.0.0.2"): {stdout: "present\n"},
+	})
+
+	return cluster, &fakeSSHManager{connections: map[string]*fakeSSHConnection{
+		"server-1":   {alive: true, results: serverCommands},
+		"worker-arm": {alive: true, results: workerCommands},
+	}}
 }
 
 func TestHostValidatorAddsInternalAddressBlockerWhenAddressNotBound(t *testing.T) {

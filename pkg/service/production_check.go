@@ -14,6 +14,8 @@ type ProductionCheckServiceImpl struct {
 	clusterScope *scope.ClusterScope
 }
 
+var newProductionCheckerStep = production.NewProductionChecker
+
 // NewProductionCheckService creates a new production check service
 func NewProductionCheckService(clusterScope *scope.ClusterScope) Service {
 	return &ProductionCheckServiceImpl{
@@ -72,12 +74,14 @@ func (s *ProductionCheckServiceImpl) RunProductionChecks() error {
 
 	// Create production checker with adapter logger
 	logAdapter := &productionCheckAdapterLogger{}
-	checker := production.NewProductionChecker(
+	multiArch := s.clusterScope.Options != nil && s.clusterScope.Options.MultiArch
+	checker := newProductionCheckerStep(
 		s.clusterScope.Cluster,
 		executors,
 		logAdapter,
 		nil, // progress interface (not implemented yet)
 		production.DefaultProductionThresholds(),
+		multiArch,
 	)
 
 	// Run checks
