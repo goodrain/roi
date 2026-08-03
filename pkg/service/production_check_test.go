@@ -6,7 +6,54 @@ import (
 	"time"
 
 	"github.com/rainbond/rainbond-offline-installer/internal/check/production"
+	"github.com/rainbond/rainbond-offline-installer/pkg/config/v1alpha1"
+	"github.com/rainbond/rainbond-offline-installer/pkg/logger"
+	"github.com/rainbond/rainbond-offline-installer/pkg/options"
+	"github.com/rainbond/rainbond-offline-installer/pkg/scope"
 )
+
+type staticProductionChecker struct {
+	report *production.ProductionCheckReport
+}
+
+func (c staticProductionChecker) RunChecks() (*production.ProductionCheckReport, error) {
+	return c.report, nil
+}
+
+func TestProductionCheckServicePropagatesMultiArch(t *testing.T) {
+	logger.InitForTest()
+
+	original := newProductionCheckerStep
+	defer func() { newProductionCheckerStep = original }()
+
+	var gotMultiArch bool
+	newProductionCheckerStep = func(
+		cluster *v1alpha1.Cluster,
+		executors map[string]production.SSHExecutor,
+		logger production.Logger,
+		progress production.StepProgress,
+		thresholds *production.CheckThresholds,
+		multiArch ...bool,
+	) production.ProductionChecker {
+		gotMultiArch = len(multiArch) > 0 && multiArch[0]
+		return staticProductionChecker{report: &production.ProductionCheckReport{
+			OverallPass:     true,
+			HardwareResults: map[string]*production.HardwareResult{},
+			DiskIOResults:   map[string]*production.DiskIOResult{},
+		}}
+	}
+
+	service := &ProductionCheckServiceImpl{clusterScope: &scope.ClusterScope{
+		Cluster: &v1alpha1.Cluster{},
+		Options: &options.InstallOptions{MultiArch: true},
+	}}
+	if err := service.RunProductionChecks(); err != nil {
+		t.Fatalf("RunProductionChecks() error = %v", err)
+	}
+	if !gotMultiArch {
+		t.Fatal("production checker did not receive MultiArch=true")
+	}
+}
 
 func TestRenderProductionReportLines(t *testing.T) {
 	t.Parallel()

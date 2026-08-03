@@ -34,6 +34,105 @@ func TestAnalyzeComponentsSourcebuildIncludesOnlyCNBPackages(t *testing.T) {
 	}
 }
 
+func TestAnalyzeComponentsSourcebuildArchAllIncludesMultiArchImagesAndNativeDependencies(t *testing.T) {
+	t.Parallel()
+
+	analyzer := NewAnalyzer(&v1alpha1.Cluster{})
+	analyzer.SetArch("all")
+
+	manifest, err := analyzer.AnalyzeComponents([]string{"sourcebuild"})
+	if err != nil {
+		t.Fatalf("AnalyzeComponents() error = %v", err)
+	}
+
+	got := make(map[string]string)
+	for _, pkg := range manifest.GetPackagesByComponent("sourcebuild") {
+		if _, exists := got[pkg.Name]; exists {
+			t.Fatalf("duplicate sourcebuild package %q", pkg.Name)
+		}
+		got[pkg.Name] = pkg.Arch
+	}
+
+	want := map[string]string{
+		"cnb-images-multiarch.tar.zst": "all",
+		"cnb-packages-amd64.tar.zst":   "amd64",
+		"cnb-packages-arm64.tar.zst":   "arm64",
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("sourcebuild packages = %v, want %v", got, want)
+	}
+	for _, unwanted := range []string{
+		"cnb-images-amd64.tar.zst",
+		"cnb-images-arm64.tar.zst",
+		"cnb-packages-all.tar.zst",
+	} {
+		if _, exists := got[unwanted]; exists {
+			t.Fatalf("sourcebuild packages unexpectedly include %q", unwanted)
+		}
+	}
+}
+
+func TestAnalyzeArchAllProducesCompleteDeDuplicatedManifest(t *testing.T) {
+	t.Parallel()
+
+	cluster := v1alpha1.GenerateSingleNodeConfig("127.0.0.1", "root", "node1")
+	cluster.ApplyDefaults()
+	cluster.Storage.NFS.Enabled = true
+	cluster.Storage.NFS.StorageClass.Enabled = true
+	cluster.Database.MySQL.Enabled = true
+
+	analyzer := NewAnalyzer(cluster)
+	analyzer.SetArch("all")
+	manifest, err := analyzer.Analyze()
+	if err != nil {
+		t.Fatalf("Analyze() error = %v", err)
+	}
+
+	wantArch := map[string]string{
+		"install.sh":                                 "all",
+		"rke2.linux-amd64.tar.gz":                    "amd64",
+		"sha256sum-amd64.txt":                        "amd64",
+		"rke2.linux-arm64.tar.gz":                    "arm64",
+		"sha256sum-arm64.txt":                        "arm64",
+		"rke2-images-multiarch.tar.zst":              "all",
+		"rainbond-images-multiarch.tar.zst":          "all",
+		"cnb-images-multiarch.tar.zst":               "all",
+		"cnb-packages-amd64.tar.zst":                 "amd64",
+		"cnb-packages-arm64.tar.zst":                 "arm64",
+		"rainbond.tgz":                               "all",
+		"nfs-subdir-external-provisioner-4.0.18.tgz": "all",
+		"mysql-14.0.3.tgz":                           "all",
+	}
+	got := make(map[string]string, len(manifest.Packages))
+	for _, pkg := range manifest.Packages {
+		if _, exists := got[pkg.Name]; exists {
+			t.Fatalf("duplicate package %q in all-architecture manifest", pkg.Name)
+		}
+		got[pkg.Name] = pkg.Arch
+	}
+	if !reflect.DeepEqual(got, wantArch) {
+		t.Fatalf("all-architecture manifest = %v, want %v", got, wantArch)
+	}
+
+	for _, checksum := range []string{"sha256sum-amd64.txt", "sha256sum-arm64.txt"} {
+		pkg := manifest.GetPackage("rke2", checksum)
+		if pkg == nil || !pkg.Required {
+			t.Fatalf("%s must be required in all-architecture manifest: %#v", checksum, pkg)
+		}
+	}
+}
+
+func TestAnalyzeArchAllRejectsUnsupportedDownloadArchitecture(t *testing.T) {
+	t.Parallel()
+
+	analyzer := NewAnalyzer(&v1alpha1.Cluster{})
+	analyzer.SetArch("s390x")
+
+	if _, err := analyzer.Analyze(); err == nil {
+		t.Fatal("Analyze() error = nil, want unsupported architecture error")
+	}
+}
+
 func TestGetCNBImagesAMD64(t *testing.T) {
 	t.Parallel()
 

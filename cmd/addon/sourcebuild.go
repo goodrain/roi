@@ -3,11 +3,9 @@ package addon
 import (
 	"fmt"
 	"os"
-	"runtime"
 
 	"github.com/rainbond/rainbond-offline-installer/internal/sourcebuild"
 	"github.com/rainbond/rainbond-offline-installer/pkg/config/v1alpha1"
-	"github.com/rainbond/rainbond-offline-installer/pkg/logger"
 	"github.com/spf13/cobra"
 )
 
@@ -16,6 +14,7 @@ func NewSourceBuildCmd() *cobra.Command {
 	var (
 		configPath string
 		arch       string
+		multiArch  bool
 	)
 
 	cmd := &cobra.Command{
@@ -39,26 +38,29 @@ Examples:
   roi addon sourcebuild
 
   # Setup CNB source build for specific architecture
-  roi addon sourcebuild --arch arm64`,
+  roi addon sourcebuild --arch arm64
+
+  # Setup CNB assets on heterogeneous chaos nodes
+  roi addon sourcebuild --multiarch`,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return runSourceBuild(configPath, arch)
+			return runSourceBuild(configPath, arch, multiArch)
 		},
 	}
 
 	cmd.Flags().StringVarP(&configPath, "config", "f", "./cluster.yaml", "Path to cluster configuration file")
 	cmd.Flags().StringVar(&arch, "arch", "", "Architecture (amd64 or arm64, default: auto-detect)")
+	cmd.Flags().BoolVar(&multiArch, "multiarch", false, "Enable heterogeneous amd64 and arm64 chaos nodes")
 
 	return cmd
 }
 
-func runSourceBuild(configPath, arch string) error {
-	// Auto-detect architecture if not specified
-	if arch == "" {
-		arch = detectArch()
+func runSourceBuild(configPath, arch string, multiArch bool) error {
+	if multiArch && arch != "" {
+		return fmt.Errorf("--multiarch cannot be combined with --arch")
 	}
 
 	// Validate architecture
-	if arch != "amd64" && arch != "arm64" {
+	if arch != "" && arch != "amd64" && arch != "arm64" {
 		return fmt.Errorf("unsupported architecture: %s (must be amd64 or arm64)", arch)
 	}
 
@@ -72,6 +74,7 @@ func runSourceBuild(configPath, arch string) error {
 	config := &sourcebuild.Config{
 		Cluster:        cluster,
 		Arch:           arch,
+		MultiArch:      multiArch,
 		KubeconfigPath: "/etc/rancher/rke2/rke2.yaml",
 	}
 
@@ -84,19 +87,6 @@ func runSourceBuild(configPath, arch string) error {
 	}
 
 	return nil
-}
-
-// detectArch detects the current system architecture
-func detectArch() string {
-	switch runtime.GOARCH {
-	case "amd64":
-		return "amd64"
-	case "arm64":
-		return "arm64"
-	default:
-		logger.Log.Warnf("Unknown architecture %s, defaulting to amd64", runtime.GOARCH)
-		return "amd64"
-	}
 }
 
 // loadClusterConfig loads the cluster configuration from file

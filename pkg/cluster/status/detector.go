@@ -1,12 +1,15 @@
 package status
 
 import (
+	"encoding/json"
 	"fmt"
 	"strings"
 
+	"github.com/rainbond/rainbond-offline-installer/internal/check/architecture"
 	"github.com/rainbond/rainbond-offline-installer/pkg/config/v1alpha1"
 	"github.com/rainbond/rainbond-offline-installer/pkg/logger"
 	"github.com/rainbond/rainbond-offline-installer/pkg/scope"
+	corev1 "k8s.io/api/core/v1"
 )
 
 const (
@@ -140,19 +143,93 @@ func (d *Detector) getKubernetesVersion(conn scope.SSHConnection) (string, error
 
 // getNodeList gets the list of nodes in the cluster
 func (d *Detector) getNodeList(conn scope.SSHConnection) (map[string]*NodeInfo, error) {
-	// Get nodes with custom columns: name, version, internal-ip, roles, status
-	// Use single quotes around custom-columns to avoid bash syntax errors with JSONPath
-	cmd := fmt.Sprintf("KUBECONFIG=%s /var/lib/rancher/rke2/bin/kubectl get nodes -o custom-columns='NAME:.metadata.name,VERSION:.status.nodeInfo.kubeletVersion,INTERNAL-IP:.status.addresses[?(@.type==\"InternalIP\")].address,ROLES:.metadata.labels.node-role\\.kubernetes\\.io/master,STATUS:.status.conditions[?(@.type==\"Ready\")].status' --no-headers", KubeconfigPath)
+	cmd := fmt.Sprintf("KUBECONFIG=%s /var/lib/rancher/rke2/bin/kubectl get nodes -o json", KubeconfigPath)
 
 	stdout, stderr, err := conn.RunCommand(cmd)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get nodes: %s", stderr)
 	}
 
-	nodes := make(map[string]*NodeInfo)
+	trimmed := strings.TrimSpace(stdout)
+	if strings.HasPrefix(trimmed, "{") {
+		return parseNodeListJSON([]byte(trimmed))
+	}
 
-	// Parse output
-	lines := strings.Split(strings.TrimSpace(stdout), "\n")
+	// Retain parsing compatibility for callers and older test fixtures that
+	// provide the original custom-column output.
+	return parseLegacyNodeList(trimmed), nil
+}
+
+func parseNodeListJSON(data []byte) (map[string]*NodeInfo, error) {
+	var list corev1.NodeList
+	if err := json.Unmarshal(data, &list); err != nil {
+		return nil, fmt.Errorf("failed to parse Kubernetes node list: %w", err)
+	}
+
+	nodes := make(map[string]*NodeInfo, len(list.Items)*2)
+	for idx := range list.Items {
+		item := &list.Items[idx]
+		arch, err := architecture.Normalize(item.Status.NodeInfo.Architecture)
+		if err != nil {
+			return nil, fmt.Errorf("node %s: %w", item.Name, err)
+		}
+
+		_, master := item.Labels["node-role.kubernetes.io/master"]
+		_, controlPlane := item.Labels["node-role.kubernetes.io/control-plane"]
+		_, etcd := item.Labels["node-role.kubernetes.io/etcd"]
+		server := master || controlPlane || etcd
+		roles := make([]string, 0, 2)
+		if master || controlPlane {
+			roles = append(roles, "master")
+		}
+		if etcd {
+			roles = append(roles, "etcd")
+		}
+		if !server {
+			roles = append(roles, "worker")
+		}
+
+		node := &NodeInfo{
+			Name:            item.Name,
+			InternalIP:      nodeInternalIP(item),
+			KubeletVersion:  item.Status.NodeInfo.KubeletVersion,
+			Roles:           roles,
+			Registered:      true,
+			Ready:           nodeReady(item),
+			RKE2Role:        "unknown",
+			Architecture:    arch,
+			Server:          server,
+			ServerRoleKnown: true,
+		}
+		nodes[node.Name] = node
+		if node.InternalIP != "" {
+			nodes[node.InternalIP] = node
+		}
+	}
+	return nodes, nil
+}
+
+func nodeInternalIP(node *corev1.Node) string {
+	for _, address := range node.Status.Addresses {
+		if address.Type == corev1.NodeInternalIP {
+			return address.Address
+		}
+	}
+	return ""
+}
+
+func nodeReady(node *corev1.Node) bool {
+	for _, condition := range node.Status.Conditions {
+		if condition.Type == corev1.NodeReady {
+			return condition.Status == corev1.ConditionTrue
+		}
+	}
+	return false
+}
+
+func parseLegacyNodeList(output string) map[string]*NodeInfo {
+	nodes := make(map[string]*NodeInfo)
+	lines := strings.Split(output, "\n")
 	for _, line := range lines {
 		if line == "" {
 			continue
@@ -170,13 +247,15 @@ func (d *Detector) getNodeList(conn scope.SSHConnection) (map[string]*NodeInfo, 
 		ready := len(fields) >= 5 && fields[4] == "True"
 
 		node := &NodeInfo{
-			Name:           nodeName,
-			InternalIP:     internalIP,
-			KubeletVersion: version,
-			Roles:          []string{},
-			Registered:     true,
-			Ready:          ready,
-			RKE2Role:       "unknown",
+			Name:            nodeName,
+			InternalIP:      internalIP,
+			KubeletVersion:  version,
+			Roles:           []string{},
+			Registered:      true,
+			Ready:           ready,
+			RKE2Role:        "unknown",
+			Server:          hasRole,
+			ServerRoleKnown: true,
 		}
 
 		// Determine roles
@@ -191,7 +270,7 @@ func (d *Detector) getNodeList(conn scope.SSHConnection) (map[string]*NodeInfo, 
 		nodes[internalIP] = node
 	}
 
-	return nodes, nil
+	return nodes
 }
 
 func (d *Detector) enrichLiveNodes(nodes map[string]*NodeInfo) {

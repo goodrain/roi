@@ -10,6 +10,7 @@ import (
 	clusterstatus "github.com/rainbond/rainbond-offline-installer/pkg/cluster/status"
 	"github.com/rainbond/rainbond-offline-installer/pkg/config/v1alpha1"
 	"github.com/rainbond/rainbond-offline-installer/pkg/logger"
+	"github.com/rainbond/rainbond-offline-installer/pkg/options"
 	"github.com/rainbond/rainbond-offline-installer/pkg/scope"
 )
 
@@ -111,6 +112,72 @@ func TestSelectTargetNodesRejectsNodeOutsideDiff(t *testing.T) {
 
 	if _, err := selectTargetNodes(cluster, diff, []string{"worker2"}); err == nil {
 		t.Fatal("selectTargetNodes() = nil, want error for target outside diff")
+	}
+}
+
+func TestValidateAddNodeArchitectureAllowsMixedWorkersWithMultiArch(t *testing.T) {
+	cluster := &v1alpha1.Cluster{
+		Hosts: []v1alpha1.HostConfig{
+			{Name: "master-1", Address: "10.0.0.10", InternalAddress: "10.0.0.10"},
+			{Name: "worker-arm", Address: "10.0.0.11", InternalAddress: "10.0.0.11"},
+		},
+		RoleGroups: v1alpha1.RoleGroups{Master: []string{"master-1"}, Etcd: []string{"master-1"}, Worker: []string{"worker-arm"}},
+	}
+	clusterScope := &scope.ClusterScope{
+		Cluster: cluster,
+		Options: &options.InstallOptions{MultiArch: true},
+		SSHManager: &fakeSSHManager{connections: map[string]*fakeSSHConnection{
+			"worker-arm": {results: map[string]commandResult{"uname -m": {stdout: "aarch64\n"}}},
+		}},
+	}
+	clusterStatus := &clusterstatus.ClusterStatus{Nodes: map[string]*clusterstatus.NodeInfo{
+		"master-1": {
+			Name: "master-1", Architecture: "amd64", Server: true, ServerRoleKnown: true, Registered: true,
+		},
+	}}
+
+	if err := validateAddNodeArchitecture(clusterScope, []*v1alpha1.HostConfig{&cluster.Hosts[1]}, clusterStatus); err != nil {
+		t.Fatalf("validateAddNodeArchitecture() error = %v", err)
+	}
+}
+
+func TestAddNodesArchitectureFailurePrecedesArtifactPreparation(t *testing.T) {
+	logger.InitForTest()
+
+	cluster := &v1alpha1.Cluster{
+		Hosts: []v1alpha1.HostConfig{
+			{Name: "master-1", Address: "10.0.0.10", InternalAddress: "10.0.0.10"},
+			{Name: "master-arm", Address: "10.0.0.11", InternalAddress: "10.0.0.11"},
+		},
+		RoleGroups: v1alpha1.RoleGroups{Master: []string{"master-1", "master-arm"}, Etcd: []string{"master-1", "master-arm"}},
+	}
+	clusterScope := &scope.ClusterScope{
+		Cluster: cluster,
+		Options: &options.InstallOptions{MultiArch: true},
+		SSHManager: &fakeSSHManager{connections: map[string]*fakeSSHConnection{
+			"master-arm": {results: map[string]commandResult{"uname -m": {stdout: "aarch64\n"}}},
+		}},
+	}
+	clusterStatus := &clusterstatus.ClusterStatus{Nodes: map[string]*clusterstatus.NodeInfo{
+		"master-1": {
+			Name: "master-1", Architecture: "amd64", Server: true, ServerRoleKnown: true, Registered: true,
+		},
+	}}
+
+	originalPrepare := prepareRKE2ArtifactsStep
+	defer func() { prepareRKE2ArtifactsStep = originalPrepare }()
+	prepared := false
+	prepareRKE2ArtifactsStep = func(cluster *v1alpha1.Cluster, packageMode string, multiArch bool) error {
+		prepared = true
+		return nil
+	}
+
+	err := AddNodes(clusterScope, []*v1alpha1.HostConfig{&cluster.Hosts[1]}, clusterStatus, ExecutionOptions{SkipConfirm: true})
+	if err == nil || !strings.Contains(err.Error(), "server") {
+		t.Fatalf("AddNodes() error = %v, want server architecture mismatch", err)
+	}
+	if prepared {
+		t.Fatal("RKE2 artifacts were prepared before architecture validation")
 	}
 }
 
@@ -231,6 +298,7 @@ func TestAddNodesLogsCompactSectionsAndNodeContext(t *testing.T) {
 	}
 
 	originalPrepareRKE2ArtifactsStep := prepareRKE2ArtifactsStep
+	originalValidateAddNodeArchitectureStep := validateAddNodeArchitectureStep
 	originalPrepareSystemDependenciesStep := prepareSystemDependenciesStep
 	originalPrepareNodesConcurrentlyStep := prepareNodesConcurrentlyStep
 	originalInstallNodeStep := installNodeStep
@@ -238,6 +306,7 @@ func TestAddNodesLogsCompactSectionsAndNodeContext(t *testing.T) {
 	originalConfigureNodesStep := configureNodesStep
 	defer func() {
 		prepareRKE2ArtifactsStep = originalPrepareRKE2ArtifactsStep
+		validateAddNodeArchitectureStep = originalValidateAddNodeArchitectureStep
 		prepareSystemDependenciesStep = originalPrepareSystemDependenciesStep
 		prepareNodesConcurrentlyStep = originalPrepareNodesConcurrentlyStep
 		installNodeStep = originalInstallNodeStep
@@ -245,7 +314,10 @@ func TestAddNodesLogsCompactSectionsAndNodeContext(t *testing.T) {
 		configureNodesStep = originalConfigureNodesStep
 	}()
 
-	prepareRKE2ArtifactsStep = func(cluster *v1alpha1.Cluster, packageMode string) error { return nil }
+	validateAddNodeArchitectureStep = func(clusterScope *scope.ClusterScope, nodes []*v1alpha1.HostConfig, clusterStatus *clusterstatus.ClusterStatus, multiArch ...bool) error {
+		return nil
+	}
+	prepareRKE2ArtifactsStep = func(cluster *v1alpha1.Cluster, packageMode string, multiArch bool) error { return nil }
 	prepareSystemDependenciesStep = func(clusterScope *scope.ClusterScope, nodes []*v1alpha1.HostConfig) error { return nil }
 	prepareNodesConcurrentlyStep = func(clusterScope *scope.ClusterScope, nodes []*v1alpha1.HostConfig) error { return nil }
 	installNodeStep = func(clusterScope *scope.ClusterScope, host *v1alpha1.HostConfig, clusterStatus *clusterstatus.ClusterStatus, packageMode string) error {
@@ -306,6 +378,7 @@ func TestAddSingleNodeLogsCompactSectionsAndNodeContext(t *testing.T) {
 	}
 
 	originalDetectClusterStatusStep := detectClusterStatusStep
+	originalValidateAddNodeArchitectureStep := validateAddNodeArchitectureStep
 	originalPrepareSystemDependenciesStep := prepareSystemDependenciesStep
 	originalPrepareNodeSystemStep := prepareNodeSystemStep
 	originalInstallNodeStep := installNodeStep
@@ -313,6 +386,7 @@ func TestAddSingleNodeLogsCompactSectionsAndNodeContext(t *testing.T) {
 	originalConfigureNodesStep := configureNodesStep
 	defer func() {
 		detectClusterStatusStep = originalDetectClusterStatusStep
+		validateAddNodeArchitectureStep = originalValidateAddNodeArchitectureStep
 		prepareSystemDependenciesStep = originalPrepareSystemDependenciesStep
 		prepareNodeSystemStep = originalPrepareNodeSystemStep
 		installNodeStep = originalInstallNodeStep
@@ -326,6 +400,9 @@ func TestAddSingleNodeLogsCompactSectionsAndNodeContext(t *testing.T) {
 			Version: "v1.30.0+rke2r1",
 			Nodes:   map[string]*clusterstatus.NodeInfo{},
 		}, nil
+	}
+	validateAddNodeArchitectureStep = func(clusterScope *scope.ClusterScope, nodes []*v1alpha1.HostConfig, clusterStatus *clusterstatus.ClusterStatus, multiArch ...bool) error {
+		return nil
 	}
 	prepareSystemDependenciesStep = func(clusterScope *scope.ClusterScope, nodes []*v1alpha1.HostConfig) error { return nil }
 	prepareNodeSystemStep = func(clusterScope *scope.ClusterScope, node *v1alpha1.HostConfig) error { return nil }

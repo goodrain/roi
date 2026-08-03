@@ -18,6 +18,7 @@ type Service struct {
 	cluster            *v1alpha1.Cluster
 	installer          *Installer
 	packageMode        string
+	multiArch          bool
 	onlineBootstrapDir string
 	downloadPackage    func(*packages.Package, string) error
 	installServer      func(Connection, bool, string, string, string) error
@@ -25,7 +26,7 @@ type Service struct {
 }
 
 // NewService creates a new RKE2 service
-func NewService(cluster *v1alpha1.Cluster, packageMode string) *Service {
+func NewService(cluster *v1alpha1.Cluster, packageMode string, multiArch ...bool) *Service {
 	rke2Version := cluster.Kubernetes.Version
 	if rke2Version == "" {
 		rke2Version = version.DefaultRKE2Version
@@ -36,6 +37,8 @@ func NewService(cluster *v1alpha1.Cluster, packageMode string) *Service {
 
 	installer := NewInstallerWithMirror(rke2Version, RKE2DefaultToken, mirrorBaseURL)
 	installer.SetPackageMode(packageMode)
+	multiArchEnabled := len(multiArch) > 0 && multiArch[0]
+	installer.SetMultiArch(multiArchEnabled)
 	installer.SetRainbondVersion(cluster.Rainbond.Version)
 	installer.SetRegistryConfig(NewRegistryConfigForCluster(cluster))
 	installer.SetAllowDeferredSystemAddons(clusterHasDedicatedWorkerHosts(cluster))
@@ -44,6 +47,7 @@ func NewService(cluster *v1alpha1.Cluster, packageMode string) *Service {
 		cluster:            cluster,
 		installer:          installer,
 		packageMode:        normalizePackageMode(packageMode),
+		multiArch:          multiArchEnabled,
 		onlineBootstrapDir: installer.onlineBootstrapDir,
 		downloadPackage:    downloadBootstrapPackage,
 		installServer:      installer.InstallServer,
@@ -174,7 +178,7 @@ func (s *Service) prepareOnlineBootstrapImages() error {
 	}
 
 	arch := detectLocalArch()
-	imagePkgs, err := selectOnlineBootstrapImagePackages(s.installer.version, s.cluster.Rainbond.Version, arch)
+	imagePkgs, err := selectOnlineBootstrapImagePackages(s.installer.version, s.cluster.Rainbond.Version, arch, s.multiArch)
 	if err != nil {
 		return err
 	}
@@ -196,11 +200,19 @@ func (s *Service) prepareOnlineBootstrapImages() error {
 	return nil
 }
 
-func selectOnlineBootstrapImagePackages(rke2Version, rainbondVersion, arch string) ([]*packages.Package, error) {
+func selectOnlineBootstrapImagePackages(rke2Version, rainbondVersion, arch string, multiArch ...bool) ([]*packages.Package, error) {
 	var selected []*packages.Package
+	requestedArch := arch
+	rke2ImageName := fmt.Sprintf("rke2-images.linux-%s.tar.zst", arch)
+	rainbondImageName := fmt.Sprintf("rainbond-images-%s.tar.zst", arch)
+	if len(multiArch) > 0 && multiArch[0] {
+		requestedArch = "all"
+		rke2ImageName = "rke2-images-multiarch.tar.zst"
+		rainbondImageName = "rainbond-images-multiarch.tar.zst"
+	}
 
-	for _, pkg := range packages.GetRKE2Packages(rke2Version, arch) {
-		if pkg.Name == fmt.Sprintf("rke2-images.linux-%s.tar.zst", arch) {
+	for _, pkg := range packages.GetRKE2Packages(rke2Version, requestedArch) {
+		if pkg.Name == rke2ImageName {
 			copy := pkg
 			selected = append(selected, &copy)
 			break
@@ -211,8 +223,8 @@ func selectOnlineBootstrapImagePackages(rke2Version, rainbondVersion, arch strin
 		return nil, fmt.Errorf("rke2 bootstrap image package not found for version %s arch %s", rke2Version, arch)
 	}
 
-	for _, pkg := range packages.GetRainbondPackages(rainbondVersion, arch) {
-		if pkg.Name == fmt.Sprintf("rainbond-images-%s.tar.zst", arch) {
+	for _, pkg := range packages.GetRainbondPackages(rainbondVersion, requestedArch) {
+		if pkg.Name == rainbondImageName {
 			copy := pkg
 			selected = append(selected, &copy)
 			return selected, nil

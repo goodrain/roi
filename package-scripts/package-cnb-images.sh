@@ -1,6 +1,7 @@
 #!/bin/bash
 # Rainbond CNB 构建镜像打包脚本
 # 拉取 CNB builder/run 镜像，按架构打包为 zst 格式
+# Multiarch entry point: ./package-cnb-images-multiarch.sh
 
 set -euo pipefail
 
@@ -25,7 +26,7 @@ download_image() {
     docker pull --platform linux/"$1" "${image}"
   done
 
-  docker save "${image_list[@]}" | zstd -T0 -19 -o cnb-images-"$1".tar.zst
+  docker save --platform linux/"$1" "${image_list[@]}" | zstd -T0 -19 -o cnb-images-"$1".tar.zst
 }
 
 upload_tos() {

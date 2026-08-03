@@ -1,6 +1,7 @@
 package packages
 
 import (
+	"fmt"
 	"runtime"
 
 	"github.com/rainbond/rainbond-offline-installer/pkg/config/v1alpha1"
@@ -39,6 +40,10 @@ func (a *Analyzer) SetExcludeSourceBuild(exclude bool) {
 
 // Analyze 分析配置并生成包清单
 func (a *Analyzer) Analyze() (*PackageManifest, error) {
+	if err := validateDownloadArch(a.arch); err != nil {
+		return nil, err
+	}
+
 	manifest := NewManifest()
 
 	// 1. RKE2 包（必需）
@@ -76,6 +81,10 @@ func (a *Analyzer) Analyze() (*PackageManifest, error) {
 
 // AnalyzeComponents 只分析指定组件
 func (a *Analyzer) AnalyzeComponents(components []string) (*PackageManifest, error) {
+	if err := validateDownloadArch(a.arch); err != nil {
+		return nil, err
+	}
+
 	manifest := NewManifest()
 
 	componentMap := make(map[string]bool)
@@ -119,4 +128,13 @@ func (a *Analyzer) AnalyzeComponents(components []string) (*PackageManifest, err
 	}
 
 	return manifest, nil
+}
+
+func validateDownloadArch(arch string) error {
+	switch arch {
+	case "amd64", "arm64", "all":
+		return nil
+	default:
+		return fmt.Errorf("unsupported architecture %q (must be amd64, arm64, or all)", arch)
+	}
 }

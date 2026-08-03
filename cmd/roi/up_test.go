@@ -142,6 +142,52 @@ func TestNewUpCommandRegistersModeFlagWithOnlineDefault(t *testing.T) {
 	}
 }
 
+func TestNewUpCommandRegistersMultiArchFlag(t *testing.T) {
+	cmd := NewUpCommand()
+
+	flag := cmd.Flags().Lookup("multiarch")
+	if flag == nil {
+		t.Fatal("multiarch flag not registered")
+	}
+	if got := flag.DefValue; got != "false" {
+		t.Fatalf("multiarch flag default = %q, want false", got)
+	}
+}
+
+func TestValidateLifecycleFlagsRejectsMultiArchWithSingleMode(t *testing.T) {
+	reset := snapshotUpFlags()
+	defer reset()
+
+	upMultiArch = true
+	upSingleMode = true
+
+	err := validateLifecycleFlags()
+	if err == nil {
+		t.Fatal("validateLifecycleFlags() = nil, want conflict error")
+	}
+	if !strings.Contains(err.Error(), "--multiarch") || !strings.Contains(err.Error(), "--single") {
+		t.Fatalf("validateLifecycleFlags() error = %q, want both conflicting flags", err)
+	}
+}
+
+func TestBuildUpInstallOptionsPropagatesMultiArch(t *testing.T) {
+	reset := snapshotUpFlags()
+	defer reset()
+
+	upMultiArch = true
+	opts := buildUpInstallOptions(install.ModeProduction, install.PackageModeOffline)
+
+	if !opts.MultiArch {
+		t.Fatal("buildUpInstallOptions() MultiArch = false, want true")
+	}
+	if opts.Mode != install.ModeProduction {
+		t.Fatalf("buildUpInstallOptions() Mode = %q, want %q", opts.Mode, install.ModeProduction)
+	}
+	if opts.PackageMode != string(install.PackageModeOffline) {
+		t.Fatalf("buildUpInstallOptions() PackageMode = %q, want offline", opts.PackageMode)
+	}
+}
+
 func TestNewUpCommandRegistersPruneNodesFlag(t *testing.T) {
 	cmd := NewUpCommand()
 
@@ -902,6 +948,7 @@ func snapshotUpFlags() func() {
 	addNodes := upAddNodes
 	pruneNodes := upPruneNodes
 	singleMode := upSingleMode
+	multiArch := upMultiArch
 	mode := upPackageMode
 
 	return func() {
@@ -910,6 +957,7 @@ func snapshotUpFlags() func() {
 		upAddNodes = addNodes
 		upPruneNodes = pruneNodes
 		upSingleMode = singleMode
+		upMultiArch = multiArch
 		upPackageMode = mode
 	}
 }

@@ -1,0 +1,297 @@
+meta:
+  name: roi-multiarch-worker
+  version: "1.0"
+  repo: /Users/zhangqi/Desktop/rainbond-offline-installer
+  branch: main
+  design_doc: docs/plans/2026-08-02-multiarch-worker-install-design.md
+
+sprints:
+  - id: sprint-1
+    name: Multiarch artifacts and architecture policy
+    commits:
+      - id: commit-1
+        message: "feat: add multiarch artifact selection and validation"
+        tasks: [task-1.1, task-1.2]
+    tasks:
+      - id: task-1.1
+        name: Add multiarch CLI options and artifact manifests
+        status: completed
+        files:
+          modify:
+            - path: cmd/roi/download.go
+              lines: "14-77"
+            - path: cmd/roi/up.go
+              lines: "28-185,313-489"
+            - path: cmd/roi/up_test.go
+              lines: "1-end"
+            - path: pkg/options/options.go
+              lines: "17-42"
+            - path: pkg/packages/analyzer.go
+              lines: "9-122"
+            - path: pkg/packages/rke2.go
+              lines: "9-82"
+            - path: pkg/packages/rainbond.go
+              lines: "9-57"
+            - path: pkg/packages/sourcebuild.go
+              lines: "21-55"
+            - path: pkg/packages/sourcebuild_test.go
+              lines: "1-end"
+            - path: pkg/packages/rainbond_test.go
+              lines: "1-end"
+            - path: pkg/install/install_mode.go
+              lines: "30-75,77-177"
+            - path: pkg/install/install_mode_test.go
+              lines: "1-end"
+        steps:
+          - action: write-test
+            description: Add failing tests for --arch all manifests, --multiarch option propagation, conflict with --single, and offline required files.
+            run: "go test ./cmd/roi ./pkg/packages ./pkg/install -run 'MultiArch|ArchAll' -count=1"
+            expect: FAIL
+          - action: implement
+            description: |
+              Add MultiArch bool to InstallOptions and the roi up command. Pass it through both lifecycle and executor paths. Reject --multiarch with --single.
+              Treat all as a valid download-only architecture. For all, produce install.sh, both rke2.linux-ARCH archives, both sha256sum files,
+              rke2-images-multiarch.tar.zst, versioned remote rainbond-images-ARTIFACT_VERSION-multiarch.tar.zst saved locally as
+              rainbond-images-multiarch.tar.zst, cnb-images-multiarch.tar.zst, both cnb-packages-ARCH archives, and de-duplicated charts.
+              Keep amd64/arm64 behavior unchanged. Make offline validation accept a multiarch parameter and require the multiarch set only when enabled.
+            run: "go test ./cmd/roi ./pkg/packages ./pkg/install -count=1"
+            expect: PASS
+          - action: verify
+            description: Run repository quality gates before commit.
+            run: "go test ./... && go vet ./... && go build ./..."
+            expect: PASS
+        acceptance:
+          - cmd: "go test ./cmd/roi ./pkg/packages ./pkg/install -count=1"
+            expect: PASS
+        references:
+          - path: docs/plans/2026-08-02-multiarch-worker-install-design.md:190-325
+            note: Command matrix and artifact contract.
+
+      - id: task-1.2
+        name: Enforce worker-only heterogeneous architecture policy during prepare
+        status: completed
+        files:
+          create:
+            - path: internal/check/architecture/policy.go
+            - path: internal/check/architecture/policy_test.go
+          modify:
+            - path: internal/check/preflight/validate_host.go
+              lines: "30-149"
+            - path: internal/check/preflight/validate_host_test.go
+              lines: "1-end"
+            - path: internal/check/preflight/runner.go
+              lines: "35-53"
+            - path: internal/check/production/checker.go
+              lines: "1-end"
+        steps:
+          - action: write-test
+            description: Add table tests for architecture normalization and the full server/worker policy matrix, plus prepare integration tests.
+            run: "go test ./internal/check/architecture ./internal/check/preflight -run 'Architecture|MultiArch' -count=1"
+            expect: FAIL
+          - action: implement
+            description: |
+              Define architecture.NodeFact{Name, Arch string; Server bool}, Normalize(string) (string, error), and Validate([]NodeFact, multiArch bool) error.
+              Without multiarch all nodes must share one architecture. With multiarch, all server facts must share one architecture while worker-only facts may be amd64/arm64.
+              HostValidator must collect remote uname -m results, derive Server from union(master,etcd), and call the policy after all hosts are inspected.
+              Produce stable finding codes host.arch.unsupported, cluster.arch.mixed_without_multiarch, and cluster.arch.server_mismatch before remediation.
+            run: "go test ./internal/check/architecture ./internal/check/preflight ./internal/check/production -count=1"
+            expect: PASS
+          - action: verify
+            description: Run repository quality gates before commit.
+            run: "go test ./... && go vet ./... && go build ./..."
+            expect: PASS
+        acceptance:
+          - cmd: "go test ./internal/check/architecture ./internal/check/preflight -count=1"
+            expect: PASS
+        references:
+          - path: docs/plans/2026-08-02-multiarch-worker-install-design.md:210-244
+            note: Node set and validation matrix.
+
+  - id: sprint-2
+    name: RKE2 installation and heterogeneous expansion
+    commits:
+      - id: commit-2
+        message: "feat: install rke2 on heterogeneous workers"
+        tasks: [task-2.1, task-2.2]
+    tasks:
+      - id: task-2.1
+        name: Prepare and distribute multiarch RKE2 assets
+        status: completed
+        files:
+          modify:
+            - path: pkg/service/kubernetes.go
+              lines: "55-65"
+            - path: internal/rke2/service.go
+              lines: "16-52,85-223,512-end"
+            - path: internal/rke2/service_test.go
+              lines: "1-end"
+            - path: internal/rke2/installer.go
+              lines: "16-204,617-870"
+            - path: internal/rke2/installer_test.go
+              lines: "1-end"
+        steps:
+          - action: write-test
+            description: Add failing tests for dual binaries/checksums, multiarch bootstrap archives, per-node native artifact upload, and online selection.
+            run: "go test ./internal/rke2 ./pkg/service -run MultiArch -count=1"
+            expect: FAIL
+          - action: implement
+            description: |
+              Add MultiArch to Service/Installer constructors or setters and propagate it from ClusterScope options. In offline multiarch mode prepare both native binary/checksum pairs,
+              install.sh, rke2-images-multiarch.tar.zst, and rainbond-images-multiarch.tar.zst. Detect each remote node architecture and upload only its native binary/checksum.
+              For the first server, explicitly place the two multiarch image archives in /var/lib/rancher/rke2/agent/images before starting RKE2; never present them under single-arch names.
+              Online multiarch mode downloads the same two multiarch bootstrap archives while the install script continues selecting native binaries.
+            run: "go test ./internal/rke2 ./pkg/service -count=1"
+            expect: PASS
+          - action: verify
+            description: Run repository quality gates before commit.
+            run: "go test ./... && go vet ./... && go build ./..."
+            expect: PASS
+        acceptance:
+          - cmd: "go test ./internal/rke2 ./pkg/service -count=1"
+            expect: PASS
+        references:
+          - path: docs/plans/2026-08-02-multiarch-worker-install-design.md:328-452
+            note: RKE2 prepare, bootstrap staging, online flow, and mirror contract.
+
+      - id: task-2.2
+        name: Validate live and new nodes before heterogeneous expansion
+        status: completed
+        files:
+          modify:
+            - path: pkg/cluster/status/types.go
+              lines: "27-37"
+            - path: pkg/cluster/status/snapshot.go
+              lines: "1-42"
+            - path: pkg/cluster/status/detector.go
+              lines: "141-227"
+            - path: pkg/cluster/status/detector_test.go
+              lines: "1-end"
+            - path: pkg/cluster/addnode/pipeline.go
+              lines: "14-186"
+            - path: pkg/cluster/addnode/pipeline_test.go
+              lines: "1-end"
+        steps:
+          - action: write-test
+            description: Add failing detector tests for Kubernetes architecture/server facts and pipeline tests proving validation precedes artifact preparation.
+            run: "go test ./pkg/cluster/status ./pkg/cluster/addnode -run 'Architecture|MultiArch' -count=1"
+            expect: FAIL
+          - action: implement
+            description: |
+              Extend kubectl custom columns to return architecture and explicit control-plane/master/etcd labels. Store normalized Architecture and authoritative Server state in NodeInfo/LiveNode.
+              Before confirmation or artifact preparation, detect uname -m for every new node, combine it with all unique registered live nodes, derive new server roles from YAML,
+              and call the shared architecture policy using ClusterScope.Options.MultiArch. Unknown live architecture or role is a blocking error.
+              Pass MultiArch to addnode RKE2 Service construction and preserve all existing lifecycle behavior.
+            run: "go test ./pkg/cluster/status ./pkg/cluster/addnode -count=1"
+            expect: PASS
+          - action: verify
+            description: Run repository quality gates before commit.
+            run: "go test ./... && go vet ./... && go build ./..."
+            expect: PASS
+        acceptance:
+          - cmd: "go test ./pkg/cluster/status ./pkg/cluster/addnode -count=1"
+            expect: PASS
+        references:
+          - path: docs/plans/2026-08-02-multiarch-worker-install-design.md:100-128
+            note: Existing-cluster expansion behavior.
+
+  - id: sprint-3
+    name: CNB heterogeneous chaos nodes
+    commits:
+      - id: commit-3
+        message: "feat: support multiarch source build assets"
+        tasks: [task-3.1]
+    tasks:
+      - id: task-3.1
+        name: Detect chaos architecture and distribute multiarch CNB assets
+        status: completed
+        files:
+          modify:
+            - path: cmd/addon/sourcebuild.go
+              lines: "14-100"
+            - path: internal/sourcebuild/service.go
+              lines: "15-768"
+            - path: internal/sourcebuild/service_test.go
+              lines: "1-end"
+            - path: pkg/packages/sourcebuild.go
+              lines: "57-98"
+            - path: pkg/packages/sourcebuild_test.go
+              lines: "37-end"
+        steps:
+          - action: write-test
+            description: Add failing tests for flag conflicts, remote architecture grouping, fail-before-upload, per-arch dependency distribution, full-platform import, and unconditional multiarch push.
+            run: "go test ./cmd/addon ./internal/sourcebuild ./pkg/packages -run MultiArch -count=1"
+            expect: FAIL
+          - action: implement
+            description: |
+              Add --multiarch and reject it with --arch. Do not default sourcebuild architecture from runtime.GOARCH. During check-cluster connect to every chaos node,
+              normalize uname -m, and validate the entire group before any upload. Mixed groups require --multiarch. Single groups infer the actual architecture.
+              Resolve all required local files before upload. Multiarch uses cnb-images-multiarch.tar.zst for every chaos node and cnb-packages-ARCH.tar.zst per node;
+              single-arch mode prefers cnb-images-ARCH.tar.zst and falls back to the multiarch archive.
+              Track dependency architecture in /opt/rainbond/grdata/cnb/.roi-cnb-arch and re-extract on missing/mismatch.
+              Import multiarch archives on every chaos node with ctr images import --all-platforms --no-unpack and do not skip based on default-platform image presence.
+              Select one publisher, retag canonical builder/run mappings, and directly ctr images push without --platform. In multiarch mode always push even when registry HTTP check returns 200.
+              Do not create temporary per-arch tags or construct manifests at runtime.
+            run: "go test ./cmd/addon ./internal/sourcebuild ./pkg/packages -count=1"
+            expect: PASS
+          - action: verify
+            description: Run repository quality gates before commit.
+            run: "go test ./... && go vet ./... && go build ./..."
+            expect: PASS
+        acceptance:
+          - cmd: "go test ./internal/sourcebuild -count=1"
+            expect: PASS
+        references:
+          - path: docs/plans/2026-08-02-multiarch-worker-install-design.md:454-528
+            note: Chaos policy, archive import, and canonical index publishing.
+
+  - id: sprint-4
+    name: Multiarch archive packaging
+    commits:
+      - id: commit-4
+        message: "feat: add multiarch image packaging scripts"
+        tasks: [task-4.1]
+    tasks:
+      - id: task-4.1
+        name: Package RKE2 Rainbond and CNB OCI archives
+        status: completed
+        files:
+          create:
+            - path: package-scripts/package-rke2-images-multiarch.sh
+            - path: package-scripts/package-rainbond-images-multiarch.sh
+            - path: package-scripts/package-cnb-images-multiarch.sh
+            - path: package-scripts/multiarch_test.go
+          modify:
+            - path: package-scripts/release.sh
+              lines: "1-end"
+            - path: package-scripts/package-cnb-images.sh
+              lines: "1-end"
+        steps:
+          - action: write-test
+            description: Add shell harness tests with fake ctr/zstd/curl/tosutil proving all-platform pull/export, expected filenames, and no credential literals.
+            run: "go test ./package-scripts -run MultiArch -count=1"
+            expect: FAIL
+          - action: implement
+            description: |
+              Each packaging script is standalone and contains its own isolated containerd namespace, ctr images pull --all-platforms,
+              ctr images check, ctr images export --all-platforms, zstd, cleanup, and optional upload logic. Never use docker save for a multiarch archive.
+              After export succeeds, synchronously remove all pulled images before optional upload; the exit trap performs the same cleanup after failures.
+              The RKE2 wrapper embeds the de-duplicated contents of the official amd64 and arm64 image-list assets for v1.30.4+rke2r1,
+              performs no runtime image-list download, pulls all platforms, and writes rke2-images-multiarch.tar.zst.
+              The Rainbond wrapper uses the existing release image list and writes rainbond-images-SHORT_VERSION-multiarch.tar.zst.
+              The CNB wrapper includes buildkit, Ubuntu builder/run, and amd64-only PHP builder/run, writing cnb-images-multiarch.tar.zst.
+              Upload is opt-in through environment variables and existing tosutil conventions; credentials must only come from TOS_ACCESS_KEY/TOS_SECRET_KEY.
+              Keep existing single-architecture scripts working and add a documented multiarch entry point rather than silently changing their output contract.
+            run: "go test ./package-scripts -count=1"
+            expect: PASS
+          - action: verify
+            description: Run shell syntax and repository quality gates before commit.
+            run: "bash -n package-scripts/package-*-images-multiarch.sh && go test ./... && go vet ./... && go build ./..."
+            expect: PASS
+        acceptance:
+          - cmd: "go test ./package-scripts -count=1"
+            expect: PASS
+        references:
+          - path: package-scripts/release.sh:1-68
+            note: Existing Rainbond image list and upload convention.
+          - path: package-scripts/package-cnb-images.sh:1-55
+            note: Existing CNB image list and single-arch behavior.

@@ -5,6 +5,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/rainbond/rainbond-offline-installer/internal/check/architecture"
 	"github.com/rainbond/rainbond-offline-installer/pkg/config/v1alpha1"
 )
 
@@ -15,6 +16,7 @@ type ProductionCheckerImpl struct {
 	progress   StepProgress
 	thresholds *CheckThresholds
 	executors  map[string]SSHExecutor // key: node name
+	multiArch  bool
 }
 
 // NewProductionChecker creates a new production checker
@@ -24,18 +26,23 @@ func NewProductionChecker(
 	logger Logger,
 	progress StepProgress,
 	thresholds *CheckThresholds,
+	multiArch ...bool,
 ) ProductionChecker {
 	if thresholds == nil {
 		thresholds = DefaultProductionThresholds()
 	}
 
-	return &ProductionCheckerImpl{
+	checker := &ProductionCheckerImpl{
 		cluster:    cluster,
 		logger:     logger,
 		progress:   progress,
 		thresholds: thresholds,
 		executors:  executors,
 	}
+	if len(multiArch) > 0 {
+		checker.multiArch = multiArch[0]
+	}
+	return checker
 }
 
 // RunChecks performs all production environment checks
@@ -137,7 +144,7 @@ func (p *ProductionCheckerImpl) runHardwareChecks(report *ProductionCheckReport)
 	return nil
 }
 
-// checkArchitectureConsistency verifies all nodes have the same architecture
+// checkArchitectureConsistency applies the shared server/worker architecture policy.
 func (p *ProductionCheckerImpl) checkArchitectureConsistency(report *ProductionCheckReport) error {
 	if len(report.HardwareResults) <= 1 {
 		// Single node cluster, no consistency check needed
@@ -151,34 +158,42 @@ func (p *ProductionCheckerImpl) checkArchitectureConsistency(report *ProductionC
 
 	var clusterArch string
 	archMap := make(map[string][]string) // arch -> node names
+	facts := make([]architecture.NodeFact, 0, len(report.HardwareResults))
 
 	for nodeName, result := range report.HardwareResults {
 		if result.Architecture == "" {
 			continue
 		}
 
-		archMap[result.Architecture] = append(archMap[result.Architecture], nodeName)
+		arch, err := architecture.Normalize(result.Architecture)
+		if err != nil {
+			return err
+		}
+		archMap[arch] = append(archMap[arch], nodeName)
+		facts = append(facts, architecture.NodeFact{
+			Name:   nodeName,
+			Arch:   arch,
+			Server: p.cluster.HasRole(nodeName, "master") || p.cluster.HasRole(nodeName, "etcd"),
+		})
 
 		if clusterArch == "" {
-			clusterArch = result.Architecture
+			clusterArch = arch
 		}
 	}
 
-	// Check if there are multiple architectures
-	if len(archMap) > 1 {
+	if err := architecture.Validate(facts, p.multiArch); err != nil {
 		report.ArchConsistent = false
-		errMsg := "Detected different architectures in the cluster (mixed architecture not supported):\n"
-		for arch, nodes := range archMap {
-			errMsg += fmt.Sprintf("  %s: %v\n", arch, nodes)
-		}
-		p.logger.Error(errMsg)
-		return fmt.Errorf("cluster architecture inconsistent: all nodes must use the same architecture (amd64 or arm64)")
+		p.logger.Error(err.Error())
+		return err
 	}
 
-	// All nodes have consistent architecture
-	report.ClusterArchitecture = clusterArch
+	if len(archMap) > 1 {
+		report.ClusterArchitecture = "mixed"
+	} else {
+		report.ClusterArchitecture = clusterArch
+	}
 	report.ArchConsistent = true
-	p.logger.Info("✓ Cluster architecture consistency check passed: %s", clusterArch)
+	p.logger.Info("✓ Cluster architecture policy check passed: %s", report.ClusterArchitecture)
 
 	return nil
 }

@@ -1,5 +1,7 @@
 #!/bin/bash
 
+# Multiarch entry point: VERSION=<version> ./package-rainbond-images-multiarch.sh
+
 set -euo pipefail
 
 VERSION=${VERSION:-v6.9.6-release}
@@ -34,7 +36,7 @@ download_image() {
     docker pull --platform linux/"$1" "${image}"
   done
 
-  docker save "${image_list[@]}" | zstd -T0 -19 -o rainbond-images-"${SHORT_VERSION}"-"$1".tar.zst
+  docker save --platform linux/"$1" "${image_list[@]}" | zstd -T0 -19 -o rainbond-images-"${SHORT_VERSION}"-"$1".tar.zst
 
   for image in "${image_list[@]}"; do
     docker rmi -f "${image}"

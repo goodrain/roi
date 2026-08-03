@@ -14,7 +14,9 @@ func GetRainbondPackages(ver, arch string) []Package {
 
 	// 架构映射
 	rainbondArch := arch
-	if arch == "arm64" {
+	if arch == "all" {
+		rainbondArch = "multiarch"
+	} else if arch == "arm64" {
 		rainbondArch = "arm64"
 	} else {
 		rainbondArch = "amd64"

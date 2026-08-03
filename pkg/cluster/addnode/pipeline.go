@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/rainbond/rainbond-offline-installer/internal/check/architecture"
 	"github.com/rainbond/rainbond-offline-installer/internal/rke2"
 	"github.com/rainbond/rainbond-offline-installer/pkg/cluster/status"
 	"github.com/rainbond/rainbond-offline-installer/pkg/config/v1alpha1"
@@ -20,15 +21,16 @@ var (
 	detectClusterStatusStep = func(cluster *v1alpha1.Cluster, sshManager scope.SSHManager) (*status.ClusterStatus, error) {
 		return status.NewDetector(cluster, sshManager).DetectClusterStatus()
 	}
-	prepareRKE2ArtifactsStep = func(cluster *v1alpha1.Cluster, packageMode string) error {
-		return rke2.NewService(cluster, packageMode).PrepareLocal()
+	prepareRKE2ArtifactsStep = func(cluster *v1alpha1.Cluster, packageMode string, multiArch bool) error {
+		return rke2.NewService(cluster, packageMode, multiArch).PrepareLocal()
 	}
-	prepareSystemDependenciesStep = PrepareSystemDependencies
-	prepareNodesConcurrentlyStep  = PrepareNodesConcurrently
-	prepareNodeSystemStep         = PrepareNodeSystem
-	installNodeStep               = installRKE2OnNode
-	waitNodesReadyStep            = waitForNodesReady
-	configureNodesStep            = configureNewNodes
+	validateAddNodeArchitectureStep = validateAddNodeArchitecture
+	prepareSystemDependenciesStep   = PrepareSystemDependencies
+	prepareNodesConcurrentlyStep    = PrepareNodesConcurrently
+	prepareNodeSystemStep           = PrepareNodeSystem
+	installNodeStep                 = installRKE2OnNode
+	waitNodesReadyStep              = waitForNodesReady
+	configureNodesStep              = configureNewNodes
 )
 
 // AddAllNodes adds all new nodes to an existing cluster
@@ -87,6 +89,12 @@ func AddNodes(clusterScope *scope.ClusterScope, nodes []*v1alpha1.HostConfig, cl
 		logger.Log.Infof("  - %s (%s) [%v]", node.Name, node.InternalAddress, roles)
 	}
 
+	multiArch := clusterScopeMultiArch(clusterScope)
+	logAddNodeSection("Validating Node Architectures")
+	if err := validateAddNodeArchitectureStep(clusterScope, nodes, clusterStatus, multiArch); err != nil {
+		return fmt.Errorf("failed to validate node architectures: %w", err)
+	}
+
 	// Step 2.5: Confirmation prompt
 	if !opts.SkipConfirm {
 		logger.Log.Infof("This will add %d new node(s) to the cluster", len(nodes))
@@ -105,7 +113,7 @@ func AddNodes(clusterScope *scope.ClusterScope, nodes []*v1alpha1.HostConfig, cl
 	// Step 3: Prepare RKE2 artifacts before touching target nodes so offline mode
 	// fails fast when the local package set is incomplete.
 	logAddNodeSection("Preparing RKE2 Artifacts")
-	if err := prepareRKE2ArtifactsStep(cluster, opts.PackageMode); err != nil {
+	if err := prepareRKE2ArtifactsStep(cluster, opts.PackageMode, multiArch); err != nil {
 		return fmt.Errorf("failed to prepare RKE2 artifacts: %w", err)
 	}
 
@@ -183,6 +191,59 @@ func AddNodes(clusterScope *scope.ClusterScope, nodes []*v1alpha1.HostConfig, cl
 	logger.Log.Success("✓ Successfully added %d nodes to cluster", len(nodes))
 
 	return nil
+}
+
+func clusterScopeMultiArch(clusterScope *scope.ClusterScope) bool {
+	return clusterScope != nil && clusterScope.Options != nil && clusterScope.Options.MultiArch
+}
+
+func validateAddNodeArchitecture(clusterScope *scope.ClusterScope, nodes []*v1alpha1.HostConfig, clusterStatus *status.ClusterStatus, multiArch ...bool) error {
+	if clusterScope == nil || clusterScope.Cluster == nil {
+		return fmt.Errorf("cluster scope is required")
+	}
+	if clusterStatus == nil {
+		return fmt.Errorf("live cluster status is required")
+	}
+
+	facts := make([]architecture.NodeFact, 0, len(nodes)+len(clusterStatus.Nodes))
+	for _, node := range clusterStatus.Snapshot().Nodes {
+		if !node.Registered {
+			continue
+		}
+		if strings.TrimSpace(node.Architecture) == "" {
+			return fmt.Errorf("registered node %s has unknown architecture", node.Name)
+		}
+		if !node.ServerRoleKnown {
+			return fmt.Errorf("registered node %s has unknown server role", node.Name)
+		}
+		facts = append(facts, architecture.NodeFact{Name: node.Name, Arch: node.Architecture, Server: node.Server})
+	}
+
+	for _, host := range nodes {
+		if host == nil {
+			return fmt.Errorf("new node configuration is nil")
+		}
+		conn, err := clusterScope.SSHManager.Connect(host)
+		if err != nil {
+			return fmt.Errorf("failed to connect to new node %s for architecture detection: %w", host.Name, err)
+		}
+		stdout, stderr, err := conn.RunCommand("uname -m")
+		if err != nil {
+			return fmt.Errorf("failed to detect architecture on new node %s: %s: %w", host.Name, strings.TrimSpace(stderr), err)
+		}
+		arch, err := architecture.Normalize(stdout)
+		if err != nil {
+			return fmt.Errorf("new node %s: %w", host.Name, err)
+		}
+		server := clusterScope.Cluster.HasRole(host.Name, "master") || clusterScope.Cluster.HasRole(host.Name, "etcd")
+		facts = append(facts, architecture.NodeFact{Name: host.Name, Arch: arch, Server: server})
+	}
+
+	enabled := clusterScopeMultiArch(clusterScope)
+	if len(multiArch) > 0 {
+		enabled = multiArch[0]
+	}
+	return architecture.Validate(facts, enabled)
 }
 
 func logAddNodeSection(title string) {

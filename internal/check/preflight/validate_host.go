@@ -1,11 +1,13 @@
 package preflight
 
 import (
+	"errors"
 	"fmt"
 	"regexp"
 	"strconv"
 	"strings"
 
+	"github.com/rainbond/rainbond-offline-installer/internal/check/architecture"
 	"github.com/rainbond/rainbond-offline-installer/pkg/config/v1alpha1"
 	"github.com/rainbond/rainbond-offline-installer/pkg/scope"
 )
@@ -31,6 +33,7 @@ var conflictingKubernetesServices = []string{
 type HostValidator struct {
 	cluster    *v1alpha1.Cluster
 	sshManager scope.SSHManager
+	multiArch  bool
 }
 
 type hostClockFact struct {
@@ -44,11 +47,15 @@ type hostConnection struct {
 }
 
 // NewHostValidator creates a host validator.
-func NewHostValidator(cluster *v1alpha1.Cluster, sshManager scope.SSHManager) *HostValidator {
-	return &HostValidator{
+func NewHostValidator(cluster *v1alpha1.Cluster, sshManager scope.SSHManager, multiArch ...bool) *HostValidator {
+	validator := &HostValidator{
 		cluster:    cluster,
 		sshManager: sshManager,
 	}
+	if len(multiArch) > 0 {
+		validator.multiArch = multiArch[0]
+	}
+	return validator
 }
 
 // Name returns the validator name.
@@ -63,6 +70,8 @@ func (v *HostValidator) Validate(report *Report) error {
 	}
 
 	hostConnections := make([]hostConnection, 0, len(v.cluster.Hosts))
+	architectureFacts := make([]architecture.NodeFact, 0, len(v.cluster.Hosts))
+	architecturesByHost := make(map[string]string, len(v.cluster.Hosts))
 	for i := range v.cluster.Hosts {
 		host := &v.cluster.Hosts[i]
 		conn, err := v.sshManager.Connect(host)
@@ -76,8 +85,17 @@ func (v *HostValidator) Validate(report *Report) error {
 		}
 		hostConnections = append(hostConnections, hostConnection{host: host.Name, conn: conn})
 
-		if err := v.checkArchitecture(conn, host.Name, report); err != nil {
+		arch, err := v.checkArchitecture(conn, host.Name, report)
+		if err != nil {
 			return err
+		}
+		if arch != "" {
+			architecturesByHost[host.Name] = arch
+			architectureFacts = append(architectureFacts, architecture.NodeFact{
+				Name:   host.Name,
+				Arch:   arch,
+				Server: v.cluster.HasRole(host.Name, "master") || v.cluster.HasRole(host.Name, "etcd"),
+			})
 		}
 		if err := v.checkInternalAddressBinding(conn, host.Name, host.InternalAddress, report); err != nil {
 			return err
@@ -99,9 +117,32 @@ func (v *HostValidator) Validate(report *Report) error {
 		}
 	}
 
+	if err := architecture.Validate(architectureFacts, v.multiArch); err != nil {
+		if err := addArchitecturePolicyBlocker(report, err); err != nil {
+			return err
+		}
+	}
+	if bootstrap := v.cluster.GetFirstServer(); bootstrap != nil {
+		if arch, ok := architecturesByHost[bootstrap.Name]; ok {
+			if err := architecture.ValidateBootstrap(bootstrap.Name, arch, v.multiArch); err != nil {
+				if err := addArchitecturePolicyBlocker(report, err); err != nil {
+					return err
+				}
+			}
+		}
+	}
 	if err := v.checkClockSkew(hostConnections, report); err != nil {
 		return err
 	}
+	return nil
+}
+
+func addArchitecturePolicyBlocker(report *Report, err error) error {
+	var policyErr *architecture.PolicyError
+	if !errors.As(err, &policyErr) {
+		return err
+	}
+	report.AddBlocker(policyErr.Code, "prepare", policyErr.Message)
 	return nil
 }
 
@@ -131,21 +172,19 @@ func (v *HostValidator) checkInternalAddressBinding(conn scope.SSHConnection, ho
 	return nil
 }
 
-func (v *HostValidator) checkArchitecture(conn scope.SSHConnection, hostName string, report *Report) error {
+func (v *HostValidator) checkArchitecture(conn scope.SSHConnection, hostName string, report *Report) (string, error) {
 	stdout, stderr, err := conn.RunCommand("uname -m")
 	if err != nil {
 		addHostInspectionBlocker(report, "host.arch.inspect_failed", hostName, "failed to detect architecture", stderr, err)
-		return nil
+		return "", nil
 	}
 
-	arch := strings.TrimSpace(stdout)
-	switch arch {
-	case "x86_64", "amd64", "aarch64", "arm64":
-		return nil
-	default:
-		report.AddBlocker("host.arch.unsupported", hostName, fmt.Sprintf("Unsupported architecture: %s (only x86_64/amd64 and aarch64/arm64 are supported)", arch))
-		return nil
+	arch, err := architecture.Normalize(stdout)
+	if err != nil {
+		report.AddBlocker(architecture.CodeUnsupported, hostName, err.Error())
+		return "", nil
 	}
+	return arch, nil
 }
 
 func (v *HostValidator) checkKernel(conn scope.SSHConnection, hostName string, report *Report) error {

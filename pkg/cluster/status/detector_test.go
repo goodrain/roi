@@ -59,6 +59,52 @@ func TestDetectClusterStatusIncludesLiveRKE2Role(t *testing.T) {
 	}
 }
 
+func TestGetNodeListIncludesNormalizedArchitectureAndServerRole(t *testing.T) {
+	logger.InitForTest()
+
+	conn := newFakeStatusConnection(map[string]fakeCommandResult{
+		nodeListCommand(): {stdout: `{
+  "items": [
+    {
+      "metadata": {"name": "master-1", "labels": {"node-role.kubernetes.io/control-plane": ""}},
+      "status": {
+        "addresses": [{"type": "InternalIP", "address": "10.0.0.10"}],
+        "nodeInfo": {"architecture": "amd64", "kubeletVersion": "v1.31.6+rke2r1"},
+        "conditions": [{"type": "Ready", "status": "True"}]
+      }
+    },
+    {
+      "metadata": {"name": "worker-arm", "labels": {}},
+      "status": {
+        "addresses": [{"type": "InternalIP", "address": "10.0.0.11"}],
+        "nodeInfo": {"architecture": "arm64", "kubeletVersion": "v1.31.6+rke2r1"},
+        "conditions": [{"type": "Ready", "status": "True"}]
+      }
+    }
+  ]
+}`},
+	})
+
+	nodes, err := NewDetector(testStatusCluster(), nil).getNodeList(conn)
+	if err != nil {
+		t.Fatalf("getNodeList() error = %v", err)
+	}
+
+	master := nodes["master-1"]
+	if master.Architecture != "amd64" || !master.Server || !master.ServerRoleKnown {
+		t.Fatalf("master facts = %#v, want amd64 authoritative server", master)
+	}
+	worker := nodes["worker-arm"]
+	if worker.Architecture != "arm64" || worker.Server || !worker.ServerRoleKnown {
+		t.Fatalf("worker facts = %#v, want arm64 authoritative worker", worker)
+	}
+
+	snapshot := (&ClusterStatus{Exists: true, Nodes: nodes}).Snapshot()
+	if got := snapshot.Nodes["worker-arm"].Architecture; got != "arm64" {
+		t.Fatalf("snapshot architecture = %q, want arm64", got)
+	}
+}
+
 func TestDetectClusterStatusUsesInternalAddressForJoinEndpoint(t *testing.T) {
 	logger.InitForTest()
 
@@ -283,7 +329,7 @@ func kubernetesVersionCommand() string {
 }
 
 func nodeListCommand() string {
-	return fmt.Sprintf("KUBECONFIG=%s /var/lib/rancher/rke2/bin/kubectl get nodes -o custom-columns='NAME:.metadata.name,VERSION:.status.nodeInfo.kubeletVersion,INTERNAL-IP:.status.addresses[?(@.type==\"InternalIP\")].address,ROLES:.metadata.labels.node-role\\.kubernetes\\.io/master,STATUS:.status.conditions[?(@.type==\"Ready\")].status' --no-headers", KubeconfigPath)
+	return fmt.Sprintf("KUBECONFIG=%s /var/lib/rancher/rke2/bin/kubectl get nodes -o json", KubeconfigPath)
 }
 
 func serverTokenCommand() string {

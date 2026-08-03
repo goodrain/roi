@@ -17,8 +17,36 @@ func TestGetRainbondPackagesNormalizesChartVersionInURL(t *testing.T) {
 		t.Fatal("rainbond chart package not found")
 	}
 
-	want := "https://chart.rainbond.com/charts/rainbond-6.9.2.tgz"
+	want := "https://chart.rainbond.com/charts/rainbond-6.9.6.tgz"
 	if len(chartPkg.URLs) != 1 || chartPkg.URLs[0] != want {
 		t.Fatalf("chart URL = %v, want [%s]", chartPkg.URLs, want)
 	}
+}
+
+func TestGetRainbondPackagesArchAllUsesVersionedMultiArchRemoteName(t *testing.T) {
+	pkgs := GetRainbondPackages("v6.9.6-release", "all")
+
+	pkg := findPackageByName(pkgs, "rainbond-images-multiarch.tar.zst")
+	if pkg == nil {
+		t.Fatal("multiarch Rainbond image package not found")
+	}
+	if pkg.Arch != "all" {
+		t.Fatalf("multiarch Rainbond image package arch = %q, want all", pkg.Arch)
+	}
+	wantURL := "https://pkg.rainbond.com/roi/rainbond-images-6.9.6-multiarch.tar.zst"
+	if len(pkg.URLs) != 1 || pkg.URLs[0] != wantURL {
+		t.Fatalf("multiarch Rainbond image URL = %v, want [%s]", pkg.URLs, wantURL)
+	}
+	if pkg.LocalPath != "rainbond-images-multiarch.tar.zst" {
+		t.Fatalf("multiarch Rainbond local path = %q", pkg.LocalPath)
+	}
+}
+
+func findPackageByName(pkgs []Package, name string) *Package {
+	for i := range pkgs {
+		if pkgs[i].Name == name {
+			return &pkgs[i]
+		}
+	}
+	return nil
 }

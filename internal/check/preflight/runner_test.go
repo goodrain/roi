@@ -1,6 +1,12 @@
 package preflight
 
-import "testing"
+import (
+	"testing"
+
+	"github.com/rainbond/rainbond-offline-installer/pkg/config/v1alpha1"
+	"github.com/rainbond/rainbond-offline-installer/pkg/options"
+	"github.com/rainbond/rainbond-offline-installer/pkg/scope"
+)
 
 type fakeValidator struct {
 	name  string
@@ -69,5 +75,23 @@ func TestRunnerRunExecutesValidateRemediateVerifyInOrder(t *testing.T) {
 		if order[i] != want[i] {
 			t.Fatalf("Run() order[%d] = %q, want %q (full=%v)", i, order[i], want[i], order)
 		}
+	}
+}
+
+func TestNewRunnerPropagatesMultiArchToHostValidator(t *testing.T) {
+	runner := NewRunner(&scope.ClusterScope{
+		Cluster: &v1alpha1.Cluster{},
+		Options: &options.InstallOptions{MultiArch: true},
+	})
+
+	if len(runner.validators) < 2 {
+		t.Fatalf("validators = %d, want config and host validators", len(runner.validators))
+	}
+	hostValidator, ok := runner.validators[1].(*HostValidator)
+	if !ok {
+		t.Fatalf("validators[1] = %T, want *HostValidator", runner.validators[1])
+	}
+	if !hostValidator.multiArch {
+		t.Fatal("HostValidator.multiArch = false, want true")
 	}
 }

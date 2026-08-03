@@ -72,6 +72,60 @@ func TestValidatePackageModeRejectsIncompleteOfflinePackages(t *testing.T) {
 	}
 }
 
+func TestValidatePackageModeMultiArchRequiresCompleteArtifactSet(t *testing.T) {
+	logger.InitForTest()
+
+	cluster := v1alpha1.GenerateSingleNodeConfig("172.16.0.169", "root", "node1")
+	cluster.ApplyDefaults()
+	cluster.InstallMode.OfflinePkgDir = t.TempDir()
+
+	required := getRequiredOfflineFiles(cluster, true)
+	createOfflinePackageFixtures(t, cluster.InstallMode.OfflinePkgDir, required)
+
+	if err := ValidatePackageMode(PackageModeOffline, cluster, true); err != nil {
+		t.Fatalf("ValidatePackageMode() error = %v, want complete multiarch set to pass", err)
+	}
+
+	for _, name := range []string{
+		"rke2.linux-amd64.tar.gz",
+		"sha256sum-amd64.txt",
+		"rke2.linux-arm64.tar.gz",
+		"sha256sum-arm64.txt",
+		"rke2-images-multiarch.tar.zst",
+		"rainbond-images-multiarch.tar.zst",
+	} {
+		path := filepath.Join(cluster.InstallMode.OfflinePkgDir, name)
+		if _, err := os.Stat(path); err != nil {
+			t.Fatalf("multiarch required set does not include %s", name)
+		}
+		if err := os.Remove(path); err != nil {
+			t.Fatalf("remove %s: %v", path, err)
+		}
+		if err := ValidatePackageMode(PackageModeOffline, cluster, true); err == nil {
+			t.Fatalf("ValidatePackageMode() = nil with missing multiarch artifact %s", name)
+		}
+		createOfflinePackageFixtures(t, cluster.InstallMode.OfflinePkgDir, []string{name})
+	}
+}
+
+func TestNewExecutorMultiArchRejectsSingleArchOfflinePackages(t *testing.T) {
+	logger.InitForTest()
+
+	cluster := v1alpha1.GenerateSingleNodeConfig("172.16.0.169", "root", "node1")
+	cluster.ApplyDefaults()
+	cluster.InstallMode.OfflinePkgDir = t.TempDir()
+	createOfflinePackageFixtures(t, cluster.InstallMode.OfflinePkgDir, getRequiredOfflineFiles(cluster, false))
+
+	_, err := NewExecutor(cluster, &InstallOptions{
+		Mode:        ModeSingleNode,
+		PackageMode: string(PackageModeOffline),
+		MultiArch:   true,
+	})
+	if err == nil {
+		t.Fatal("NewExecutor() error = nil, want multiarch validation to reject single-arch packages")
+	}
+}
+
 func TestNewExecutorHonorsExplicitOnlinePackageMode(t *testing.T) {
 	logger.InitForTest()
 
