@@ -275,8 +275,8 @@ sprints:
             description: |
               Create a reusable Bash helper that uses an isolated containerd namespace, ctr images pull --all-platforms for every source reference,
               ctr images check for native readiness, and ctr images export --all-platforms followed by zstd to enforce complete index content. Never use docker save for a multiarch archive.
-              The RKE2 wrapper accepts VERSION and either downloads or accepts an existing amd64 RKE2 archive, imports it only to discover exact image refs,
-              pulls all platforms, and writes rke2-images-multiarch.tar.zst.
+              The RKE2 wrapper accepts VERSION, downloads the official amd64 and arm64 image-list assets from the Rancher GitHub Release (or accepts local list overrides),
+              merges and de-duplicates the exact image refs, pulls all platforms, and writes rke2-images-multiarch.tar.zst.
               The Rainbond wrapper uses the existing release image list and writes rainbond-images-SHORT_VERSION-multiarch.tar.zst.
               The CNB wrapper includes buildkit, Ubuntu builder/run, and amd64-only PHP builder/run, writing cnb-images-multiarch.tar.zst.
               Upload is opt-in through environment variables and existing tosutil conventions; credentials must only come from TOS_ACCESS_KEY/TOS_SECRET_KEY.

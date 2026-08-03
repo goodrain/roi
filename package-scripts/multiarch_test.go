@@ -20,6 +20,7 @@ func TestMultiArchPackagingScriptsUseFullPlatformContainerdExport(t *testing.T) 
 	}
 
 	ctrLog := filepath.Join(tmp, "ctr.log")
+	curlLog := filepath.Join(tmp, "curl.log")
 	writeExecutable(t, filepath.Join(binDir, "ctr"), `#!/usr/bin/env bash
 set -euo pipefail
 printf '%s\n' "$*" >> "$CTR_LOG"
@@ -35,6 +36,39 @@ case " $* " in
     printf '%s\n' 'registry.example.invalid/rke2-system:v1' 'registry.example.invalid/rke2-runtime:v1'
     ;;
   *" images export "*) printf '%s' 'oci archive' ;;
+esac
+`)
+	writeExecutable(t, filepath.Join(binDir, "curl"), `#!/usr/bin/env bash
+set -euo pipefail
+printf '%s\n' "$*" >> "$CURL_LOG"
+url=""
+output=""
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    http://*|https://*) url="$1" ;;
+    -o)
+      shift
+      output="${1:-}"
+      ;;
+  esac
+  shift || true
+done
+test -n "$output"
+case "$url" in
+  *rke2-images.linux-amd64.txt)
+    printf '%s\n' \
+      'registry.example.invalid/rke2-shared:v1' \
+      'registry.example.invalid/rke2-amd64-only:v1' > "$output"
+    ;;
+  *rke2-images.linux-arm64.txt)
+    printf '%s\n' \
+      'registry.example.invalid/rke2-shared:v1' \
+      'registry.example.invalid/rke2-arm64-only:v1' > "$output"
+    ;;
+  *)
+    echo "unexpected curl URL: $url" >&2
+    exit 65
+    ;;
 esac
 `)
 	writeExecutable(t, filepath.Join(binDir, "zstd"), `#!/usr/bin/env bash
@@ -56,11 +90,6 @@ test -n "$output"
 cat > "$output"
 `)
 
-	rke2Archive := filepath.Join(tmp, "rke2-images.linux-amd64.tar.zst")
-	if err := os.WriteFile(rke2Archive, []byte("fixture"), 0644); err != nil {
-		t.Fatalf("write RKE2 fixture: %v", err)
-	}
-
 	scripts := []struct {
 		name string
 		env  []string
@@ -68,7 +97,7 @@ cat > "$output"
 	}{
 		{
 			name: "package-rke2-images-multiarch.sh",
-			env:  []string{"VERSION=v1.31.6+rke2r1", "RKE2_AMD64_ARCHIVE=" + rke2Archive},
+			env:  []string{"VERSION=v1.30.4+rke2r1"},
 			want: "rke2-images-multiarch.tar.zst",
 		},
 		{
@@ -91,9 +120,12 @@ cat > "$output"
 			cmd := exec.Command("bash", script)
 			cmd.Dir = tmp
 			cmd.Env = append(os.Environ(),
+				"PATH="+binDir+string(os.PathListSeparator)+os.Getenv("PATH"),
 				"CTR_BIN="+filepath.Join(binDir, "ctr"),
 				"ZSTD_BIN="+filepath.Join(binDir, "zstd"),
+				"CURL_BIN="+filepath.Join(binDir, "curl"),
 				"CTR_LOG="+ctrLog,
+				"CURL_LOG="+curlLog,
 				"OUTPUT_DIR="+outputDir,
 				"UPLOAD_MULTIARCH=false",
 			)
@@ -120,6 +152,29 @@ cat > "$output"
 		if !strings.Contains(log, want) {
 			t.Fatalf("ctr log missing %q:\n%s", want, log)
 		}
+	}
+	for _, want := range []string{
+		"v1.30.4%2Brke2r1/rke2-images.linux-amd64.txt",
+		"v1.30.4%2Brke2r1/rke2-images.linux-arm64.txt",
+	} {
+		data, err := os.ReadFile(curlLog)
+		if err != nil {
+			t.Fatalf("read curl log: %v", err)
+		}
+		if !strings.Contains(string(data), want) {
+			t.Fatalf("curl log missing %q:\n%s", want, data)
+		}
+	}
+	for _, want := range []string{
+		"registry.example.invalid/rke2-amd64-only:v1",
+		"registry.example.invalid/rke2-arm64-only:v1",
+	} {
+		if !strings.Contains(log, "images pull --all-platforms "+want) {
+			t.Fatalf("ctr log missing architecture-specific RKE2 image %q:\n%s", want, log)
+		}
+	}
+	if got := strings.Count(log, "images pull --all-platforms registry.example.invalid/rke2-shared:v1"); got != 1 {
+		t.Fatalf("shared RKE2 image pull count = %d, want 1:\n%s", got, log)
 	}
 }
 

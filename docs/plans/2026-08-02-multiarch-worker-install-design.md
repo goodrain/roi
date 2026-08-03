@@ -291,6 +291,10 @@ https://pkg.rainbond.com/roi/rainbond-images-<artifact-version>-multiarch.tar.zs
 https://pkg.rainbond.com/roi/cnb-images-multiarch.tar.zst
 ```
 
+`rke2-images-multiarch.tar.zst` 的发布脚本从对应 RKE2 GitHub Release 下载
+`rke2-images.linux-amd64.txt` 和 `rke2-images.linux-arm64.txt`，合并去重镜像引用后拉取全部平台内容，
+再通过 containerd 导出自包含的 multiarch OCI archive。脚本也允许通过环境变量传入本地的两份镜像列表。
+
 本地统一保存为：
 
 ```text
