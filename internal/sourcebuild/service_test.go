@@ -126,6 +126,128 @@ func TestLoadCNBImagesPushesToExternalRegistryWhenConfigured(t *testing.T) {
 	}
 }
 
+func TestDetectChaosArchitecturesRequiresMultiArchBeforeUpload(t *testing.T) {
+	logger.InitForTest()
+	service, chaosNodes, manager := newMultiArchTestService(t, false)
+
+	err := service.detectChaosArchitectures(chaosNodes)
+	if err == nil || !strings.Contains(err.Error(), "--multiarch") {
+		t.Fatalf("detectChaosArchitectures() error = %v, want --multiarch hint", err)
+	}
+	for _, want := range []string{"amd64: [chaos-amd]", "arm64: [chaos-arm]", "roi addon sourcebuild --multiarch"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Fatalf("detectChaosArchitectures() error = %q, want %q", err, want)
+		}
+	}
+	for name, conn := range manager.connections {
+		if len(conn.uploads) != 0 {
+			t.Fatalf("node %s uploads = %v, want validation before upload", name, conn.uploads)
+		}
+	}
+}
+
+func TestDetectChaosArchitecturesReportsExplicitArchMismatch(t *testing.T) {
+	logger.InitForTest()
+	service, chaosNodes, _ := newMultiArchTestService(t, false)
+	service.config.Arch = "arm64"
+
+	err := service.detectChaosArchitectures(chaosNodes[:1])
+	if err == nil {
+		t.Fatal("detectChaosArchitectures() error = nil, want explicit architecture mismatch")
+	}
+	for _, want := range []string{"--arch arm64", "amd64: [chaos-amd]", "roi addon sourcebuild --arch amd64"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Fatalf("detectChaosArchitectures() error = %q, want %q", err, want)
+		}
+	}
+}
+
+func TestDetectChaosArchitecturesGroupsNodesInMultiArchMode(t *testing.T) {
+	logger.InitForTest()
+	service, chaosNodes, _ := newMultiArchTestService(t, true)
+
+	if err := service.detectChaosArchitectures(chaosNodes); err != nil {
+		t.Fatalf("detectChaosArchitectures() error = %v", err)
+	}
+	if got := len(service.chaosNodesByArch["amd64"]); got != 1 {
+		t.Fatalf("amd64 nodes = %d, want 1", got)
+	}
+	if got := len(service.chaosNodesByArch["arm64"]); got != 1 {
+		t.Fatalf("arm64 nodes = %d, want 1", got)
+	}
+}
+
+func TestSetupCNBMultiArchUsesNativeDependencyAndWritesMarker(t *testing.T) {
+	logger.InitForTest()
+	service, chaosNodes, manager := newMultiArchTestService(t, true)
+	if err := service.detectChaosArchitectures(chaosNodes); err != nil {
+		t.Fatalf("detectChaosArchitectures() error = %v", err)
+	}
+
+	tempDir := t.TempDir()
+	for _, arch := range []string{"amd64", "arm64"} {
+		path := filepath.Join(tempDir, "cnb-packages-"+arch+".tar.zst")
+		if err := os.WriteFile(path, []byte(arch), 0644); err != nil {
+			t.Fatalf("write %s fixture: %v", arch, err)
+		}
+		service.cnbPackagePaths[arch] = path
+	}
+
+	if err := service.setupCNB(chaosNodes); err != nil {
+		t.Fatalf("setupCNB() error = %v", err)
+	}
+	for _, tc := range []struct {
+		node string
+		arch string
+	}{
+		{node: "chaos-amd", arch: "amd64"},
+		{node: "chaos-arm", arch: "arm64"},
+	} {
+		conn := manager.connections[tc.node]
+		if len(conn.uploads) != 1 || !strings.Contains(conn.uploads[0][0], "cnb-packages-"+tc.arch+".tar.zst") {
+			t.Fatalf("%s uploads = %v, want %s dependency", tc.node, conn.uploads, tc.arch)
+		}
+		marker := "echo -n '" + tc.arch + "' > /opt/rainbond/grdata/cnb/.roi-cnb-arch"
+		if !containsCommand(conn.commands, marker) {
+			t.Fatalf("%s commands = %v, want marker %q", tc.node, conn.commands, marker)
+		}
+	}
+}
+
+func TestLoadCNBImagesMultiArchImportsAllPlatformsAndAlwaysPushes(t *testing.T) {
+	logger.InitForTest()
+	service, chaosNodes, manager := newMultiArchTestService(t, true)
+	service.cnbImagePackageMultiArch = true
+	service.config.Cluster.Registry.External = v1alpha1.ExternalRegistryConfig{
+		Enabled:  true,
+		Domain:   "registry.example.invalid",
+		Username: "test-user",
+		Scheme:   "http",
+	}
+
+	publisher := manager.connections["chaos-amd"]
+	registryCheck := "curl -s -o /dev/null -w '%{http_code}' --user test-user: http://registry.example.invalid/v2/ubuntu-noble-builder/manifests/0.0.98 2>/dev/null"
+	publisher.results[registryCheck] = commandResult{stdout: "200\n"}
+
+	if err := service.loadCNBImages(chaosNodes); err != nil {
+		t.Fatalf("loadCNBImages() error = %v", err)
+	}
+	for _, node := range []string{"chaos-amd", "chaos-arm"} {
+		commands := manager.connections[node].commands
+		if !containsCommandSubstring(commands, "images import --all-platforms --no-unpack -") {
+			t.Fatalf("%s commands = %v, want full-platform import", node, commands)
+		}
+	}
+	if !containsCommandSubstring(publisher.commands, "images push --plain-http --user test-user: registry.example.invalid/ubuntu-noble-builder:0.0.98") {
+		t.Fatalf("publisher commands = %v, want push despite registry HTTP 200", publisher.commands)
+	}
+	for _, cmd := range publisher.commands {
+		if strings.Contains(cmd, "images push") && strings.Contains(cmd, "--platform") {
+			t.Fatalf("push command %q must not select a single platform", cmd)
+		}
+	}
+}
+
 func newTestService(t *testing.T) (*Service, []*v1alpha1.HostConfig, *fakeSSHManager) {
 	t.Helper()
 
@@ -155,6 +277,26 @@ func newTestService(t *testing.T) (*Service, []*v1alpha1.HostConfig, *fakeSSHMan
 	}
 	service.sshManager = manager
 
+	return service, cluster.GetChaosHosts(), manager
+}
+
+func newMultiArchTestService(t *testing.T, multiArch bool) (*Service, []*v1alpha1.HostConfig, *fakeSSHManager) {
+	t.Helper()
+	cluster := &v1alpha1.Cluster{
+		Hosts: []v1alpha1.HostConfig{
+			{Name: "chaos-amd", Address: "10.0.0.10", InternalAddress: "10.0.0.10"},
+			{Name: "chaos-arm", Address: "10.0.0.11", InternalAddress: "10.0.0.11"},
+		},
+		RoleGroups: v1alpha1.RoleGroups{RbdChaos: []string{"chaos-amd", "chaos-arm"}},
+	}
+	service := NewService(&Config{Cluster: cluster, MultiArch: multiArch})
+	manager := &fakeSSHManager{connections: map[string]*fakeSSHConnection{
+		"chaos-amd": newFakeSSHConnection(),
+		"chaos-arm": newFakeSSHConnection(),
+	}}
+	manager.connections["chaos-amd"].results["uname -m"] = commandResult{stdout: "x86_64\n"}
+	manager.connections["chaos-arm"].results["uname -m"] = commandResult{stdout: "aarch64\n"}
+	service.sshManager = manager
 	return service, cluster.GetChaosHosts(), manager
 }
 

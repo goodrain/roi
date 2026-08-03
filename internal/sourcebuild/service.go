@@ -5,9 +5,11 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 
+	"github.com/rainbond/rainbond-offline-installer/internal/check/architecture"
 	"github.com/rainbond/rainbond-offline-installer/pkg/config/v1alpha1"
 	"github.com/rainbond/rainbond-offline-installer/pkg/logger"
 	"github.com/rainbond/rainbond-offline-installer/pkg/packages"
@@ -22,6 +24,9 @@ type Config struct {
 	// Architecture (amd64 or arm64)
 	Arch string
 
+	// MultiArch enables heterogeneous amd64 and arm64 chaos nodes.
+	MultiArch bool
+
 	// Kubeconfig path
 	KubeconfigPath string
 }
@@ -31,6 +36,12 @@ type Service struct {
 	config     *Config
 	sshManager scope.SSHManager
 	checker    *Checker
+
+	chaosNodesByArch         map[string][]*v1alpha1.HostConfig
+	chaosNodeArch            map[string]string
+	cnbPackagePaths          map[string]string
+	cnbImagePackagePath      string
+	cnbImagePackageMultiArch bool
 }
 
 type cnbRegistryTarget struct {
@@ -50,9 +61,12 @@ func NewService(config *Config) *Service {
 	}
 
 	return &Service{
-		config:     config,
-		sshManager: scope.NewSSHManager(),
-		checker:    NewChecker(kubeconfigPath),
+		config:           config,
+		sshManager:       scope.NewSSHManager(),
+		checker:          NewChecker(kubeconfigPath),
+		chaosNodesByArch: make(map[string][]*v1alpha1.HostConfig),
+		chaosNodeArch:    make(map[string]string),
+		cnbPackagePaths:  make(map[string]string),
 	}
 }
 
@@ -134,8 +148,106 @@ func (s *Service) checkCluster() ([]*v1alpha1.HostConfig, error) {
 	if err := s.checkChaosNodePrerequisites(chaosNodes); err != nil {
 		return nil, err
 	}
+	if err := s.detectChaosArchitectures(chaosNodes); err != nil {
+		return nil, err
+	}
+	if err := s.resolveCNBAssets(); err != nil {
+		return nil, err
+	}
 
 	return chaosNodes, nil
+}
+
+func (s *Service) detectChaosArchitectures(chaosNodes []*v1alpha1.HostConfig) error {
+	if s.config.MultiArch && strings.TrimSpace(s.config.Arch) != "" {
+		return fmt.Errorf("--multiarch cannot be combined with --arch")
+	}
+
+	groups := make(map[string][]*v1alpha1.HostConfig)
+	nodeArch := make(map[string]string, len(chaosNodes))
+	for _, node := range chaosNodes {
+		conn, err := s.sshManager.Connect(node)
+		if err != nil {
+			return fmt.Errorf("failed to connect to %s for architecture detection: %w", node.Name, err)
+		}
+		stdout, stderr, err := conn.RunCommand("uname -m")
+		if err != nil {
+			return fmt.Errorf("failed to detect architecture on %s: %s: %w", node.Name, strings.TrimSpace(stderr), err)
+		}
+		arch, err := architecture.Normalize(stdout)
+		if err != nil {
+			return fmt.Errorf("chaos node %s: %w", node.Name, err)
+		}
+		groups[arch] = append(groups[arch], node)
+		nodeArch[node.Name] = arch
+	}
+
+	if len(groups) > 1 {
+		groupSummary := formatChaosArchitectureGroups(groups)
+		if strings.TrimSpace(s.config.Arch) != "" {
+			return fmt.Errorf("--arch cannot describe heterogeneous chaos nodes:\n%s\nrerun with: roi addon sourcebuild --multiarch", groupSummary)
+		}
+		if !s.config.MultiArch {
+			return fmt.Errorf("multiple architectures detected on rbd-chaos nodes:\n%s\nrerun with: roi addon sourcebuild --multiarch", groupSummary)
+		}
+	} else {
+		for detectedArch := range groups {
+			if s.config.Arch != "" && s.config.Arch != detectedArch {
+				return fmt.Errorf("--arch %s does not match chaos node architectures:\n%s\nrerun with: roi addon sourcebuild --arch %s", s.config.Arch, formatChaosArchitectureGroups(groups), detectedArch)
+			}
+			if s.config.Arch == "" {
+				s.config.Arch = detectedArch
+			}
+		}
+	}
+
+	s.chaosNodesByArch = groups
+	s.chaosNodeArch = nodeArch
+	for arch, nodes := range groups {
+		names := make([]string, 0, len(nodes))
+		for _, node := range nodes {
+			names = append(names, node.Name)
+		}
+		logger.Log.Infof("  ✓ %s chaos nodes: %v", arch, names)
+	}
+	return nil
+}
+
+func formatChaosArchitectureGroups(groups map[string][]*v1alpha1.HostConfig) string {
+	arches := make([]string, 0, len(groups))
+	for arch := range groups {
+		arches = append(arches, arch)
+	}
+	sort.Strings(arches)
+
+	lines := make([]string, 0, len(arches))
+	for _, arch := range arches {
+		names := make([]string, 0, len(groups[arch]))
+		for _, node := range groups[arch] {
+			names = append(names, node.Name)
+		}
+		sort.Strings(names)
+		lines = append(lines, fmt.Sprintf("  %s: [%s]", arch, strings.Join(names, " ")))
+	}
+	return strings.Join(lines, "\n")
+}
+
+func (s *Service) resolveCNBAssets() error {
+	for arch := range s.chaosNodesByArch {
+		path, err := s.ensureCNBPackageForArch(arch)
+		if err != nil {
+			return err
+		}
+		s.cnbPackagePaths[arch] = path
+	}
+
+	path, multiArch, err := s.selectCNBImagePackage()
+	if err != nil {
+		return err
+	}
+	s.cnbImagePackagePath = path
+	s.cnbImagePackageMultiArch = multiArch
+	return nil
 }
 
 // getChaosNodes returns the chaos nodes from cluster configuration
@@ -363,8 +475,6 @@ func humanizeBytes(bytes int64) string {
 
 // distributeCNBImages downloads and distributes CNB image package to chaos nodes
 func (s *Service) distributeCNBImages(chaosNodes []*v1alpha1.HostConfig) error {
-	const cnbImagesRemotePath = "/tmp/cnb-images.tar.zst"
-
 	// Ensure CNB images package is available locally
 	cnbImagesPath, err := s.ensureCNBImagePackage()
 	if err != nil {
@@ -376,6 +486,7 @@ func (s *Service) distributeCNBImages(chaosNodes []*v1alpha1.HostConfig) error {
 		return fmt.Errorf("failed to stat CNB images package: %w", err)
 	}
 	localFileSize := fileInfo.Size()
+	cnbImagesRemotePath := s.cnbImagesRemotePath()
 
 	for _, node := range chaosNodes {
 		conn, err := s.sshManager.Connect(node)
@@ -406,31 +517,67 @@ func (s *Service) distributeCNBImages(chaosNodes []*v1alpha1.HostConfig) error {
 
 // ensureCNBImagePackage ensures the CNB images package is available locally
 func (s *Service) ensureCNBImagePackage() (string, error) {
-	packagePath := filepath.Join("./offline-packages",
-		fmt.Sprintf("cnb-images-%s.tar.zst", s.config.Arch))
-
-	pkg := packages.Package{
-		Name:      fmt.Sprintf("cnb-images-%s.tar.zst", s.config.Arch),
-		LocalPath: packagePath,
+	if s.cnbImagePackagePath != "" {
+		return s.cnbImagePackagePath, nil
 	}
 
-	if pkg.Exists() {
-		logger.Log.Infof("  ✓ CNB images package found: %s", packagePath)
-		return packagePath, nil
+	path, multiArch, err := s.selectCNBImagePackage()
+	if err != nil {
+		return "", err
+	}
+	s.cnbImagePackagePath = path
+	s.cnbImagePackageMultiArch = multiArch
+	return path, nil
+}
+
+func (s *Service) selectCNBImagePackage() (string, bool, error) {
+	multiArchPath := filepath.Join("./offline-packages", "cnb-images-multiarch.tar.zst")
+	if s.config.MultiArch {
+		if packageExists(multiArchPath) {
+			logger.Log.Infof("  ✓ CNB multiarch images package found: %s", multiArchPath)
+			return multiArchPath, true, nil
+		}
+		return "", false, fmt.Errorf("CNB images package not found: %s, please run 'roi download --arch all' first", multiArchPath)
 	}
 
-	return "", fmt.Errorf("CNB images package not found: %s, please run 'roi download' first", packagePath)
+	arch := strings.TrimSpace(s.config.Arch)
+	nativePath := filepath.Join("./offline-packages", fmt.Sprintf("cnb-images-%s.tar.zst", arch))
+	if packageExists(nativePath) {
+		logger.Log.Infof("  ✓ CNB images package found: %s", nativePath)
+		return nativePath, false, nil
+	}
+	if packageExists(multiArchPath) {
+		logger.Log.Infof("  ✓ Using CNB multiarch images package for %s nodes: %s", arch, multiArchPath)
+		return multiArchPath, true, nil
+	}
+	return "", false, fmt.Errorf("CNB images package not found: expected %s or %s, please run 'roi download' first", nativePath, multiArchPath)
+}
+
+func packageExists(path string) bool {
+	pkg := packages.Package{LocalPath: path}
+	return pkg.Exists()
+}
+
+func (s *Service) cnbImagesRemotePath() string {
+	if s.cnbImagePackageMultiArch {
+		return "/tmp/cnb-images-multiarch.tar.zst"
+	}
+	return "/tmp/cnb-images.tar.zst"
 }
 
 // loadCNBImages loads CNB images into containerd on chaos nodes and pushes them to Rainbond's image hub.
 func (s *Service) loadCNBImages(chaosNodes []*v1alpha1.HostConfig) error {
 	const (
-		cnbImagesRemotePath = "/tmp/cnb-images.tar.zst"
-		ctrBin              = "/var/lib/rancher/rke2/bin/ctr"
-		containerdSock      = "/run/k3s/containerd/containerd.sock"
+		ctrBin         = "/var/lib/rancher/rke2/bin/ctr"
+		containerdSock = "/run/k3s/containerd/containerd.sock"
 	)
 
-	expectedImages := packages.GetCNBImages(s.config.Arch)
+	imageArch := s.config.Arch
+	if s.config.MultiArch {
+		imageArch = "all"
+	}
+	expectedImages := packages.GetCNBImages(imageArch)
+	cnbImagesRemotePath := s.cnbImagesRemotePath()
 
 	// Load images on all chaos nodes
 	for _, node := range chaosNodes {
@@ -439,15 +586,17 @@ func (s *Service) loadCNBImages(chaosNodes []*v1alpha1.HostConfig) error {
 			return fmt.Errorf("failed to connect to %s: %w", node.Name, err)
 		}
 
-		// Check if all CNB images already exist
-		allExist := true
-		for _, img := range expectedImages {
-			checkCmd := fmt.Sprintf("%s -a %s -n k8s.io images ls -q name==%s 2>/dev/null | head -1",
-				ctrBin, containerdSock, img)
-			digest, _, _ := conn.RunCommand(checkCmd)
-			if strings.TrimSpace(digest) == "" {
-				allExist = false
-				break
+		allExist := false
+		if !s.cnbImagePackageMultiArch {
+			allExist = true
+			for _, img := range expectedImages {
+				checkCmd := fmt.Sprintf("%s -a %s -n k8s.io images ls -q name==%s 2>/dev/null | head -1",
+					ctrBin, containerdSock, img)
+				digest, _, _ := conn.RunCommand(checkCmd)
+				if strings.TrimSpace(digest) == "" {
+					allExist = false
+					break
+				}
 			}
 		}
 
@@ -461,8 +610,12 @@ func (s *Service) loadCNBImages(chaosNodes []*v1alpha1.HostConfig) error {
 			// Import image content into containerd without eagerly unpacking layers.
 			// The sourcebuild flow only needs tag/push here, and unpacking is the
 			// most CPU/IO intensive part on single-node installs.
-			importCmd := fmt.Sprintf("zstd -d -c %s | %s -a %s -n k8s.io images import --no-unpack - 2>&1",
-				cnbImagesRemotePath, ctrBin, containerdSock)
+			importFlags := "--no-unpack"
+			if s.cnbImagePackageMultiArch {
+				importFlags = "--all-platforms --no-unpack"
+			}
+			importCmd := fmt.Sprintf("zstd -d -c %s | %s -a %s -n k8s.io images import %s - 2>&1",
+				cnbImagesRemotePath, ctrBin, containerdSock, importFlags)
 			stdout, stderr, err := conn.RunCommand(importCmd)
 			spinner.Stop()
 
@@ -492,7 +645,7 @@ func (s *Service) loadCNBImages(chaosNodes []*v1alpha1.HostConfig) error {
 	}
 
 	registryTarget := s.cnbRegistryTarget()
-	mappings := retargetCNBImageMappings(packages.GetCNBImageMappings(s.config.Arch), registryTarget)
+	mappings := retargetCNBImageMappings(packages.GetCNBImageMappings(imageArch), registryTarget)
 	for i, mapping := range mappings {
 		progress := fmt.Sprintf("[%d/%d]", i+1, len(mappings))
 
@@ -507,7 +660,7 @@ func (s *Service) loadCNBImages(chaosNodes []*v1alpha1.HostConfig) error {
 		httpCode, _, _ := firstConn.RunCommand(registryCheckCmd)
 		httpCode = strings.TrimSpace(httpCode)
 
-		if httpCode == "200" {
+		if httpCode == "200" && !s.config.MultiArch {
 			logger.Log.Infof("  %s ✓ %s already in registry", progress, mapping.TargetImage)
 			continue
 		}
@@ -632,20 +785,21 @@ func (s *Service) setupCNB(chaosNodes []*v1alpha1.HostConfig) error {
 		bpMirrorContent = "file://../../../../grdata/cnb"
 	)
 
-	// Step 1: Ensure CNB package is available locally
-	cnbPackagePath, err := s.ensureCNBPackage()
-	if err != nil {
-		return fmt.Errorf("failed to ensure CNB package: %w", err)
-	}
-
-	// Get local file size
-	fileInfo, err := os.Stat(cnbPackagePath)
-	if err != nil {
-		return fmt.Errorf("failed to stat CNB package: %w", err)
-	}
-	localFileSize := fileInfo.Size()
-
 	for _, node := range chaosNodes {
+		arch, err := s.architectureForChaosNode(node)
+		if err != nil {
+			return err
+		}
+		cnbPackagePath, err := s.ensureCNBPackageForArch(arch)
+		if err != nil {
+			return fmt.Errorf("failed to ensure CNB package for %s: %w", node.Name, err)
+		}
+		fileInfo, err := os.Stat(cnbPackagePath)
+		if err != nil {
+			return fmt.Errorf("failed to stat CNB package for %s: %w", node.Name, err)
+		}
+		localFileSize := fileInfo.Size()
+
 		conn, err := s.sshManager.Connect(node)
 		if err != nil {
 			return fmt.Errorf("failed to connect to %s: %w", node.Name, err)
@@ -654,7 +808,9 @@ func (s *Service) setupCNB(chaosNodes []*v1alpha1.HostConfig) error {
 		// Check if CNB is already set up (BP_DEPENDENCY_MIRROR exists with correct content)
 		checkCmd := fmt.Sprintf("cat %s/BP_DEPENDENCY_MIRROR 2>/dev/null", cnbDir)
 		existing, _, _ := conn.RunCommand(checkCmd)
-		if strings.TrimSpace(existing) == bpMirrorContent {
+		markerCmd := fmt.Sprintf("cat %s/.roi-cnb-arch 2>/dev/null", cnbDir)
+		marker, _, _ := conn.RunCommand(markerCmd)
+		if strings.TrimSpace(existing) == bpMirrorContent && strings.TrimSpace(marker) == arch {
 			// Also verify dist directory exists
 			distCheck := fmt.Sprintf("ls %s/dist/ >/dev/null 2>&1 && echo ok", cnbDir)
 			distOut, _, _ := conn.RunCommand(distCheck)
@@ -688,6 +844,10 @@ func (s *Service) setupCNB(chaosNodes []*v1alpha1.HostConfig) error {
 		if _, stderr, err := conn.RunCommand(mirrorCmd); err != nil {
 			return fmt.Errorf("failed to write BP_DEPENDENCY_MIRROR on %s: %s, %w", node.Name, stderr, err)
 		}
+		archMarkerCmd := fmt.Sprintf("echo -n '%s' > %s/.roi-cnb-arch", arch, cnbDir)
+		if _, stderr, err := conn.RunCommand(archMarkerCmd); err != nil {
+			return fmt.Errorf("failed to write CNB architecture marker on %s: %s, %w", node.Name, stderr, err)
+		}
 
 		// Cleanup remote temp file
 		cleanCmd := fmt.Sprintf("rm -f %s", cnbRemotePath)
@@ -701,20 +861,38 @@ func (s *Service) setupCNB(chaosNodes []*v1alpha1.HostConfig) error {
 
 // ensureCNBPackage ensures the CNB package is available locally
 func (s *Service) ensureCNBPackage() (string, error) {
+	return s.ensureCNBPackageForArch(s.config.Arch)
+}
+
+func (s *Service) ensureCNBPackageForArch(arch string) (string, error) {
+	if path := s.cnbPackagePaths[arch]; path != "" {
+		return path, nil
+	}
 	packagePath := filepath.Join("./offline-packages",
-		fmt.Sprintf("cnb-packages-%s.tar.zst", s.config.Arch))
+		fmt.Sprintf("cnb-packages-%s.tar.zst", arch))
 
 	pkg := packages.Package{
-		Name:      fmt.Sprintf("cnb-packages-%s.tar.zst", s.config.Arch),
+		Name:      fmt.Sprintf("cnb-packages-%s.tar.zst", arch),
 		LocalPath: packagePath,
 	}
 
 	if pkg.Exists() {
 		logger.Log.Infof("  ✓ CNB package found: %s", packagePath)
+		s.cnbPackagePaths[arch] = packagePath
 		return packagePath, nil
 	}
 
 	return "", fmt.Errorf("CNB package not found: %s, please run 'roi download' first", packagePath)
+}
+
+func (s *Service) architectureForChaosNode(node *v1alpha1.HostConfig) (string, error) {
+	if arch := s.chaosNodeArch[node.Name]; arch != "" {
+		return arch, nil
+	}
+	if arch := strings.TrimSpace(s.config.Arch); arch != "" {
+		return arch, nil
+	}
+	return "", fmt.Errorf("architecture for chaos node %s is unknown", node.Name)
 }
 
 // verifyCNB verifies CNB setup on chaos nodes
