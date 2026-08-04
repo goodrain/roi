@@ -1,9 +1,11 @@
 package install
 
 import (
+	"bytes"
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/rainbond/rainbond-offline-installer/pkg/config/v1alpha1"
@@ -69,6 +71,31 @@ func TestValidatePackageModeRejectsIncompleteOfflinePackages(t *testing.T) {
 
 	if err := ValidatePackageMode(PackageModeOffline, cluster); err == nil {
 		t.Fatal("ValidatePackageMode() = nil, want error when rainbond.tgz is missing")
+	}
+}
+
+func TestValidatePackageModeExplainsMultiArchPackageMismatch(t *testing.T) {
+	logger.InitForTest()
+
+	cluster := v1alpha1.GenerateSingleNodeConfig("172.16.0.169", "root", "node1")
+	cluster.ApplyDefaults()
+	cluster.InstallMode.OfflinePkgDir = t.TempDir()
+	createOfflinePackageFixtures(t, cluster.InstallMode.OfflinePkgDir, getRequiredOfflineFiles(cluster, true))
+
+	err := ValidatePackageMode(PackageModeOffline, cluster)
+	if err == nil {
+		t.Fatal("ValidatePackageMode() error = nil, want single-architecture validation to reject multiarch image archives")
+	}
+
+	for _, want := range []string{
+		fmt.Sprintf("rke2-images.linux-%s.tar.zst", detectLocalArch()),
+		fmt.Sprintf("rainbond-images-%s.tar.zst", detectLocalArch()),
+		"multiarch packages detected",
+		"--multiarch",
+	} {
+		if !strings.Contains(err.Error(), want) {
+			t.Fatalf("ValidatePackageMode() error = %q, want substring %q", err, want)
+		}
 	}
 }
 
@@ -183,6 +210,34 @@ func TestNewExecutorHonorsExplicitOfflinePackageMode(t *testing.T) {
 
 	if executor.packageMode != PackageModeOffline {
 		t.Fatalf("executor.packageMode = %s, want %s", executor.packageMode, PackageModeOffline)
+	}
+}
+
+func TestNewExecutorExplicitOfflineModeDoesNotLogOnlineAutoDetection(t *testing.T) {
+	logger.InitForTest()
+
+	cluster := v1alpha1.GenerateSingleNodeConfig("172.16.0.169", "root", "node1")
+	cluster.ApplyDefaults()
+	cluster.InstallMode.OfflinePkgDir = t.TempDir()
+
+	var output bytes.Buffer
+	oldOutput := logger.Log.Out
+	logger.Log.SetOutput(&output)
+	defer logger.Log.SetOutput(oldOutput)
+
+	_, err := NewExecutor(cluster, &InstallOptions{
+		Mode:        ModeSingleNode,
+		PackageMode: string(PackageModeOffline),
+	})
+	if err == nil {
+		t.Fatal("NewExecutor() error = nil, want incomplete offline packages to fail validation")
+	}
+
+	if strings.Contains(output.String(), "Using ONLINE mode") {
+		t.Fatalf("NewExecutor() log output = %q, want no contradictory online mode message", output.String())
+	}
+	if !strings.Contains(output.String(), "Using OFFLINE mode (--mode offline)") {
+		t.Fatalf("NewExecutor() log output = %q, want explicit offline mode message", output.String())
 	}
 }
 

@@ -33,9 +33,12 @@ func NewExecutor(cluster *v1alpha1.Cluster, opts *InstallOptions) (*Executor, er
 	}
 
 	// Resolve package mode (online/offline)
-	packageMode := DetectPackageMode(cluster, opts.MultiArch)
+	var packageMode PackageMode
 	if opts != nil && opts.PackageMode != "" {
 		packageMode = PackageMode(opts.PackageMode)
+		logger.Log.Infof("Using %s mode (--mode %s)", strings.ToUpper(string(packageMode)), packageMode)
+	} else {
+		packageMode = DetectPackageMode(cluster, opts.MultiArch)
 	}
 
 	// Validate package mode
