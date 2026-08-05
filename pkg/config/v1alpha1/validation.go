@@ -2,6 +2,7 @@ package v1alpha1
 
 import (
 	"fmt"
+	"net"
 	"strings"
 )
 
@@ -242,11 +243,44 @@ func (c *Cluster) validateKubernetes() error {
 		errs = append(errs, fmt.Sprintf("spec.kubernetes.mirror: invalid value '%s', must be 'cn' or 'official'", c.Kubernetes.Mirror))
 	}
 
+	if !isValidRegistrationAddress(c.Kubernetes.RegistrationAddress) {
+		errs = append(errs, "spec.kubernetes.registrationAddress must be an IP address or DNS hostname without a scheme, port, path, or surrounding whitespace")
+	}
+
 	if len(errs) > 0 {
 		return fmt.Errorf("%s", strings.Join(errs, "; "))
 	}
 
 	return nil
+}
+
+func isValidRegistrationAddress(address string) bool {
+	if address == "" {
+		return true
+	}
+	if address != strings.TrimSpace(address) {
+		return false
+	}
+	if net.ParseIP(address) != nil {
+		return true
+	}
+	if len(address) > 253 {
+		return false
+	}
+
+	for _, label := range strings.Split(address, ".") {
+		if len(label) == 0 || len(label) > 63 || label[0] == '-' || label[len(label)-1] == '-' {
+			return false
+		}
+		for _, char := range label {
+			if (char < 'a' || char > 'z') && (char < 'A' || char > 'Z') &&
+				(char < '0' || char > '9') && char != '-' {
+				return false
+			}
+		}
+	}
+
+	return true
 }
 
 func (c *Cluster) validateStorage() error {

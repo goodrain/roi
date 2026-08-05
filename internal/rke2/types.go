@@ -64,8 +64,9 @@ type ClusterStatus struct {
 
 // ServerConfig represents RKE2 server configuration
 type ServerConfig struct {
-	Token  string
-	Server string // Server URL to join (for additional server nodes)
+	Token   string
+	Server  string // Server URL to join (for additional server nodes)
+	TLSSans []string
 
 	Snapshotter      string
 	EmbeddedRegistry bool

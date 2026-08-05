@@ -56,8 +56,9 @@ type MirrorsConfig struct {
 
 // KubernetesConfig defines Kubernetes cluster configuration
 type KubernetesConfig struct {
-	Version string `yaml:"version"`          // Kubernetes version (required)
-	Mirror  string `yaml:"mirror,omitempty"` // Mirror region: cn, official (default: cn)
+	Version             string `yaml:"version"`                       // Kubernetes version (required)
+	Mirror              string `yaml:"mirror,omitempty"`              // Mirror region: cn, official (default: cn)
+	RegistrationAddress string `yaml:"registrationAddress,omitempty"` // Stable RKE2 registration IP or DNS hostname
 }
 
 // StorageConfig defines storage configurations

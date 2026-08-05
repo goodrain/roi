@@ -18,6 +18,15 @@ snapshotter: "{{ .Snapshotter }}"
 embedded-registry: true
 {{- end }}
 
+{{- if .TLSSans }}
+
+# Additional names and addresses for the API server certificate
+tls-san:
+{{- range .TLSSans }}
+  - "{{ . }}"
+{{- end }}
+{{- end }}
+
 {{- if .Server }}
 
 # Join to existing cluster

@@ -22,6 +22,40 @@ func TestGenerateServerConfigIncludesEmbeddedRegistryWithoutSnapshotter(t *testi
 	}
 }
 
+func TestGenerateServerConfigIncludesTLSSANs(t *testing.T) {
+	t.Parallel()
+
+	cfg := NewDefaultServerConfig("token")
+	cfg.TLSSans = []string{"rke2.internal.example", "10.0.0.100"}
+
+	out, err := GenerateServerConfig(cfg)
+	if err != nil {
+		t.Fatalf("GenerateServerConfig() error = %v, want nil", err)
+	}
+
+	for _, want := range []string{
+		"tls-san:",
+		`  - "rke2.internal.example"`,
+		`  - "10.0.0.100"`,
+	} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("GenerateServerConfig() = %q, want substring %q", out, want)
+		}
+	}
+}
+
+func TestGenerateServerConfigOmitsTLSSANsByDefault(t *testing.T) {
+	t.Parallel()
+
+	out, err := GenerateServerConfig(NewDefaultServerConfig("token"))
+	if err != nil {
+		t.Fatalf("GenerateServerConfig() error = %v, want nil", err)
+	}
+	if strings.Contains(out, "tls-san:") {
+		t.Fatalf("GenerateServerConfig() = %q, did not want tls-san without registration address", out)
+	}
+}
+
 func TestGenerateAgentConfigIncludesEmbeddedRegistryWithoutSnapshotter(t *testing.T) {
 	t.Parallel()
 

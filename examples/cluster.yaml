@@ -54,6 +54,12 @@ roleGroups:
   rbd-chaos:
     - worker1
 
+# Kubernetes configuration
+kubernetes:
+  # Optional stable IP or DNS hostname used by RKE2 servers and agents to join.
+  # Every RKE2 node must be able to resolve and reach this address.
+  registrationAddress: rke2.internal.example
+
 # Storage configuration
 storage:
   offline:

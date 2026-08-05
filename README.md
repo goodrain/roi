@@ -142,8 +142,9 @@ hosts:
 
   # Kubernetes 配置
   kubernetes:
-    type: rke2
     version: v1.28.8+rke2r1
+    # 可选：所有节点都能解析和访问的稳定 RKE2 注册地址，不带协议和端口
+    registrationAddress: rke2.internal.example
 
   # 存储配置
   storage:
@@ -186,6 +187,8 @@ hosts:
 说明:
 
 - `address` 用于 ROI 连接节点；`internalAddress` 用于 RKE2 节点注册和集群内部通信。多节点环境建议始终填写所有节点互通的内网 IP。如果只填写公网 IP，但公网安全组未开放 RKE2 所需端口，agent/server 加入集群会失败。
+- `kubernetes.registrationAddress` 可填写稳定的 IP 或 DNS 主机名。配置后，其他 server 和 agent 会通过该地址加入集群，并且所有 server 的 API 证书都会包含该地址；不配置时仍使用首个 server 的 `internalAddress`（缺失时使用 `address`）。
+- 使用 DNS 主机名时，安装前必须保证每个 RKE2 节点都能解析该名称。仅供节点访问时写入各节点 `/etc/hosts` 即可，不需要配置集群内 CoreDNS；地址不要包含 `https://`、端口或路径。
 - `storage.nfs.enabled` 和 `storage.existingStorageClass.enabled` 只能二选一。
 - 如果 `storage.nfs.enabled=true` 且没有配置 `storage.nfs.server`，必须显式配置 `roleGroups.nfs-server`。
 - 如果配置了 `storage.nfs.server`，表示使用外部 NFS，此时不要再配置 `roleGroups.nfs-server`。

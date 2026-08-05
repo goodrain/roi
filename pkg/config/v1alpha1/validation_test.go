@@ -25,6 +25,48 @@ func newValidClusterForValidation() *Cluster {
 	}
 }
 
+func TestValidateKubernetesRegistrationAddress(t *testing.T) {
+	tests := []struct {
+		name    string
+		address string
+		wantErr bool
+	}{
+		{name: "empty uses automatic address", address: ""},
+		{name: "dns hostname", address: "rke2.internal.example"},
+		{name: "single label hostname", address: "rke2-control-plane"},
+		{name: "ipv4 address", address: "10.0.0.100"},
+		{name: "ipv6 address", address: "2001:db8::100"},
+		{name: "url", address: "https://rke2.internal.example", wantErr: true},
+		{name: "hostname with port", address: "rke2.internal.example:9345", wantErr: true},
+		{name: "path", address: "rke2.internal.example/join", wantErr: true},
+		{name: "whitespace", address: " rke2.internal.example", wantErr: true},
+		{name: "invalid label", address: "rke2_.internal.example", wantErr: true},
+		{name: "leading hyphen", address: "-rke2.internal.example", wantErr: true},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cluster := newValidClusterForValidation()
+			cluster.Kubernetes.RegistrationAddress = tt.address
+			cluster.ApplyDefaults()
+
+			err := cluster.Validate()
+			if tt.wantErr {
+				if err == nil {
+					t.Fatal("Validate() error = nil, want registration address validation error")
+				}
+				if !strings.Contains(err.Error(), "spec.kubernetes.registrationAddress") {
+					t.Fatalf("Validate() error = %v, want registrationAddress field", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("Validate() error = %v, want nil", err)
+			}
+		})
+	}
+}
+
 func TestValidateStorageRejectsExistingStorageClassWithNFS(t *testing.T) {
 	cluster := newValidClusterForValidation()
 	cluster.Storage.NFS = NFSConfig{

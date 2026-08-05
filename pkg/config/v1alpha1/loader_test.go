@@ -7,6 +7,20 @@ import (
 	"testing"
 )
 
+func TestUnmarshalYAMLParsesKubernetesRegistrationAddress(t *testing.T) {
+	var cluster Cluster
+	config := []byte(`kubernetes:
+  registrationAddress: rke2.internal.example
+`)
+
+	if err := unmarshalYAML(config, &cluster); err != nil {
+		t.Fatalf("unmarshalYAML() error = %v, want nil", err)
+	}
+	if got, want := cluster.Kubernetes.RegistrationAddress, "rke2.internal.example"; got != want {
+		t.Fatalf("Kubernetes.RegistrationAddress = %q, want %q", got, want)
+	}
+}
+
 func TestLoadConfigRejectsLegacyLVMConfiguration(t *testing.T) {
 	t.Helper()
 

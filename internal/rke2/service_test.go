@@ -315,6 +315,59 @@ func TestJoinServerURLUsesInternalAddressWhenPublicAddressDiffers(t *testing.T) 
 	}
 }
 
+func TestJoinServerURLUsesConfiguredRegistrationAddress(t *testing.T) {
+	t.Parallel()
+
+	cluster := &v1alpha1.Cluster{
+		Kubernetes: v1alpha1.KubernetesConfig{
+			RegistrationAddress: "rke2.internal.example",
+		},
+	}
+	cluster.ApplyDefaults()
+
+	service := NewService(cluster, "offline")
+	got := service.joinServerURL(&v1alpha1.HostConfig{
+		Address:         "203.0.113.10",
+		InternalAddress: "10.0.0.10",
+	})
+	if want := "https://rke2.internal.example:9345"; got != want {
+		t.Fatalf("joinServerURL() = %q, want %q", got, want)
+	}
+}
+
+func TestJoinServerURLFormatsIPv6RegistrationAddress(t *testing.T) {
+	t.Parallel()
+
+	cluster := &v1alpha1.Cluster{
+		Kubernetes: v1alpha1.KubernetesConfig{
+			RegistrationAddress: "2001:db8::100",
+		},
+	}
+	cluster.ApplyDefaults()
+
+	service := NewService(cluster, "offline")
+	if got, want := service.joinServerURL(nil), "https://[2001:db8::100]:9345"; got != want {
+		t.Fatalf("joinServerURL() = %q, want %q", got, want)
+	}
+}
+
+func TestNewServiceAddsRegistrationAddressToServerTLSSANs(t *testing.T) {
+	t.Parallel()
+
+	cluster := &v1alpha1.Cluster{
+		Kubernetes: v1alpha1.KubernetesConfig{
+			RegistrationAddress: "rke2.internal.example",
+		},
+	}
+	cluster.ApplyDefaults()
+
+	service := NewService(cluster, "offline")
+	got := service.installer.serverConfig.TLSSans
+	if len(got) != 1 || got[0] != "rke2.internal.example" {
+		t.Fatalf("server TLS SANs = %#v, want registration address", got)
+	}
+}
+
 func TestJoinServerURLFallsBackToAddressWhenInternalAddressMissing(t *testing.T) {
 	t.Parallel()
 

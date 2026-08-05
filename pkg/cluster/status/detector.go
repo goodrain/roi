@@ -3,6 +3,7 @@ package status
 import (
 	"encoding/json"
 	"fmt"
+	"net"
 	"strings"
 
 	"github.com/rainbond/rainbond-offline-installer/internal/check/architecture"
@@ -103,7 +104,11 @@ func (d *Detector) DetectClusterStatus() (*ClusterStatus, error) {
 	}
 
 	// Step 6: Get API server endpoint
-	status.APIServerEndpoint = fmt.Sprintf("https://%s:9345", masterJoinAddress)
+	registrationAddress := strings.TrimSpace(d.cluster.Kubernetes.RegistrationAddress)
+	if registrationAddress == "" {
+		registrationAddress = masterJoinAddress
+	}
+	status.APIServerEndpoint = "https://" + net.JoinHostPort(registrationAddress, "9345")
 
 	return status, nil
 }

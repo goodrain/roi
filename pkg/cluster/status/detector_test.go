@@ -152,6 +152,41 @@ func TestDetectClusterStatusUsesInternalAddressForJoinEndpoint(t *testing.T) {
 	}
 }
 
+func TestDetectClusterStatusUsesConfiguredRegistrationAddressForJoinEndpoint(t *testing.T) {
+	logger.InitForTest()
+
+	cluster := testStatusCluster()
+	cluster.Kubernetes.RegistrationAddress = "rke2.internal.example"
+
+	manager := &fakeSSHManager{
+		connections: map[string]*fakeSSHConnection{
+			"master-1": newFakeStatusConnection(map[string]fakeCommandResult{
+				clusterExistsCommand():     {stdout: "exists\n"},
+				kubernetesVersionCommand(): {stdout: "v1.31.6+rke2r1\n"},
+				nodeListCommand(): {
+					stdout: "master-1 v1.31.6+rke2r1 10.0.0.10 true True\n",
+				},
+				serverTokenCommand():      {},
+				rke2ServerActiveCommand(): {stdout: "active\n"},
+				rke2AgentActiveCommand():  {stdout: "inactive\n"},
+			}),
+		},
+	}
+
+	detector := NewDetector(cluster, manager)
+	clusterStatus, err := detector.DetectClusterStatus()
+	if err != nil {
+		t.Fatalf("DetectClusterStatus() error = %v, want nil", err)
+	}
+
+	if got, want := clusterStatus.APIServerEndpoint, "https://rke2.internal.example:9345"; got != want {
+		t.Fatalf("APIServerEndpoint = %q, want %q", got, want)
+	}
+	if got, want := clusterStatus.FirstMasterIP, "10.0.0.10"; got != want {
+		t.Fatalf("FirstMasterIP = %q, want %q", got, want)
+	}
+}
+
 func TestDetectClusterStatusIncludesReadyState(t *testing.T) {
 	logger.InitForTest()
 

@@ -42,6 +42,9 @@ func NewService(cluster *v1alpha1.Cluster, packageMode string, multiArch ...bool
 	installer.SetRainbondVersion(cluster.Rainbond.Version)
 	installer.SetRegistryConfig(NewRegistryConfigForCluster(cluster))
 	installer.SetAllowDeferredSystemAddons(clusterHasDedicatedWorkerHosts(cluster))
+	if registrationAddress := strings.TrimSpace(cluster.Kubernetes.RegistrationAddress); registrationAddress != "" {
+		installer.serverConfig.TLSSans = []string{registrationAddress}
+	}
 
 	return &Service{
 		cluster:            cluster,
@@ -284,7 +287,11 @@ func isLocalHostAddress(address string) bool {
 }
 
 func (s *Service) joinServerURL(server *v1alpha1.HostConfig) string {
-	return fmt.Sprintf("https://%s:9345", joinServerAddress(server))
+	address := strings.TrimSpace(s.cluster.Kubernetes.RegistrationAddress)
+	if address == "" {
+		address = joinServerAddress(server)
+	}
+	return "https://" + net.JoinHostPort(address, "9345")
 }
 
 func joinServerAddress(server *v1alpha1.HostConfig) string {
