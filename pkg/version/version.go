@@ -6,7 +6,7 @@ import "strings"
 // Example:
 //
 //	go build -ldflags "-X github.com/rainbond/rainbond-offline-installer/pkg/version.Version=v1.0.0 \
-//	  -X github.com/rainbond/rainbond-offline-installer/pkg/version.RainbondVersion=v6.9.6-release \
+//	  -X github.com/rainbond/rainbond-offline-installer/pkg/version.RainbondVersion=v6.9.7-release \
 //	  -X github.com/rainbond/rainbond-offline-installer/pkg/version.GitCommit=$(git rev-parse --short HEAD) \
 //	  -X github.com/rainbond/rainbond-offline-installer/pkg/version.BuildTime=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 var (
@@ -14,7 +14,7 @@ var (
 	Version = "dev"
 
 	// RainbondVersion is the corresponding Rainbond version this ROI release supports
-	RainbondVersion = "v6.9.6-release"
+	RainbondVersion = "v6.9.7-release"
 
 	// GitCommit is the git commit hash
 	GitCommit = "unknown"
@@ -35,7 +35,7 @@ func GetShortVersion() string {
 }
 
 // NormalizeRainbondArtifactVersion converts a Rainbond release version like
-// "v6.9.6-release" to the artifact version used by chart and package URLs.
+// "v6.9.7-release" to the artifact version used by chart and package URLs.
 func NormalizeRainbondArtifactVersion(ver string) string {
 	ver = strings.TrimPrefix(ver, "v")
 	ver = strings.TrimSuffix(ver, "-release")
