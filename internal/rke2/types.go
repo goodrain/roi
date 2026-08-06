@@ -67,6 +67,7 @@ type ServerConfig struct {
 	Token   string
 	Server  string // Server URL to join (for additional server nodes)
 	TLSSans []string
+	CNI     string
 
 	Snapshotter      string
 	EmbeddedRegistry bool

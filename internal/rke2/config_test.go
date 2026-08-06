@@ -20,6 +20,24 @@ func TestGenerateServerConfigIncludesEmbeddedRegistryWithoutSnapshotter(t *testi
 	if !strings.Contains(out, `embedded-registry: true`) {
 		t.Fatalf("GenerateServerConfig() = %q, want embedded registry enabled", out)
 	}
+	if !strings.Contains(out, `cni: "canal"`) {
+		t.Fatalf("GenerateServerConfig() = %q, want default Canal CNI", out)
+	}
+}
+
+func TestGenerateServerConfigIncludesConfiguredCNI(t *testing.T) {
+	t.Parallel()
+
+	cfg := NewDefaultServerConfig("token")
+	cfg.CNI = "calico"
+
+	out, err := GenerateServerConfig(cfg)
+	if err != nil {
+		t.Fatalf("GenerateServerConfig() error = %v, want nil", err)
+	}
+	if !strings.Contains(out, `cni: "calico"`) {
+		t.Fatalf("GenerateServerConfig() = %q, want Calico CNI", out)
+	}
 }
 
 func TestGenerateServerConfigIncludesTLSSANs(t *testing.T) {

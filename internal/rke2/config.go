@@ -69,6 +69,7 @@ func NewDefaultServerConfig(token string) *ServerConfig {
 
 	return &ServerConfig{
 		Token:            token,
+		CNI:              "canal",
 		EmbeddedRegistry: true,
 	}
 }

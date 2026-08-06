@@ -448,6 +448,41 @@ func TestValidateHostsRejectsMissingInternalAddressForMultiNode(t *testing.T) {
 	}
 }
 
+func TestValidateKubernetesRejectsUnsupportedCNI(t *testing.T) {
+	cluster := &Cluster{
+		Kubernetes: KubernetesConfig{
+			Version: "v1.31.6+rke2r1",
+			CNI:     "weave",
+		},
+	}
+
+	err := cluster.validateKubernetes()
+	if err == nil {
+		t.Fatal("validateKubernetes() error = nil, want unsupported CNI validation failure")
+	}
+	if !strings.Contains(err.Error(), "spec.kubernetes.cni") {
+		t.Fatalf("validateKubernetes() error = %v, want CNI validation error", err)
+	}
+}
+
+func TestValidateKubernetesAcceptsSupportedCNIs(t *testing.T) {
+	for _, cni := range []string{"canal", "calico", "cilium", "flannel", "none", "multus,calico"} {
+		t.Run(cni, func(t *testing.T) {
+			cluster := &Cluster{Kubernetes: KubernetesConfig{Version: "v1.31.6+rke2r1", CNI: cni}}
+			if err := cluster.validateKubernetes(); err != nil {
+				t.Fatalf("validateKubernetes() error = %v, want nil", err)
+			}
+		})
+	}
+}
+
+func TestValidateKubernetesAllowsEmptyCNIForDefaulting(t *testing.T) {
+	cluster := &Cluster{Kubernetes: KubernetesConfig{Version: "v1.31.6+rke2r1"}}
+	if err := cluster.validateKubernetes(); err != nil {
+		t.Fatalf("validateKubernetes() error = %v, want nil", err)
+	}
+}
+
 func TestValidateHostsRejectsDuplicateInternalAddress(t *testing.T) {
 	cluster := &Cluster{
 		Hosts: []HostConfig{

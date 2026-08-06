@@ -42,6 +42,9 @@ func NewService(cluster *v1alpha1.Cluster, packageMode string, multiArch ...bool
 	installer.SetRainbondVersion(cluster.Rainbond.Version)
 	installer.SetRegistryConfig(NewRegistryConfigForCluster(cluster))
 	installer.SetAllowDeferredSystemAddons(clusterHasDedicatedWorkerHosts(cluster))
+	if cni := strings.TrimSpace(cluster.Kubernetes.CNI); cni != "" {
+		installer.serverConfig.CNI = cni
+	}
 	if registrationAddress := strings.TrimSpace(cluster.Kubernetes.RegistrationAddress); registrationAddress != "" {
 		installer.serverConfig.TLSSans = []string{registrationAddress}
 	}

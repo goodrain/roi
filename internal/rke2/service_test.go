@@ -368,6 +368,20 @@ func TestNewServiceAddsRegistrationAddressToServerTLSSANs(t *testing.T) {
 	}
 }
 
+func TestNewServiceConfiguresCalicoCNI(t *testing.T) {
+	t.Parallel()
+
+	cluster := &v1alpha1.Cluster{
+		Kubernetes: v1alpha1.KubernetesConfig{CNI: "calico"},
+	}
+	cluster.ApplyDefaults()
+
+	service := NewService(cluster, "offline")
+	if got, want := service.installer.serverConfig.CNI, "calico"; got != want {
+		t.Fatalf("server CNI = %q, want %q", got, want)
+	}
+}
+
 func TestJoinServerURLFallsBackToAddressWhenInternalAddressMissing(t *testing.T) {
 	t.Parallel()
 

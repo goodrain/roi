@@ -243,6 +243,10 @@ func (c *Cluster) validateKubernetes() error {
 		errs = append(errs, fmt.Sprintf("spec.kubernetes.mirror: invalid value '%s', must be 'cn' or 'official'", c.Kubernetes.Mirror))
 	}
 
+	if c.Kubernetes.CNI != "" && !isValidCNI(c.Kubernetes.CNI) {
+		errs = append(errs, "spec.kubernetes.cni must be one of 'canal', 'calico', 'cilium', 'flannel', 'none', or 'multus,<plugin>'")
+	}
+
 	if !isValidRegistrationAddress(c.Kubernetes.RegistrationAddress) {
 		errs = append(errs, "spec.kubernetes.registrationAddress must be an IP address or DNS hostname without a scheme, port, path, or surrounding whitespace")
 	}
@@ -252,6 +256,23 @@ func (c *Cluster) validateKubernetes() error {
 	}
 
 	return nil
+}
+
+func isValidCNI(cni string) bool {
+	validPrimary := map[string]bool{
+		"canal":   true,
+		"calico":  true,
+		"cilium":  true,
+		"flannel": true,
+		"none":    true,
+	}
+
+	plugins := strings.Split(cni, ",")
+	if len(plugins) == 1 {
+		return validPrimary[plugins[0]]
+	}
+
+	return len(plugins) == 2 && plugins[0] == "multus" && plugins[1] != "none" && validPrimary[plugins[1]]
 }
 
 func isValidRegistrationAddress(address string) bool {

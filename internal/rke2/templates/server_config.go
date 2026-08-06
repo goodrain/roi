@@ -17,6 +17,11 @@ snapshotter: "{{ .Snapshotter }}"
 {{- if .EmbeddedRegistry }}
 embedded-registry: true
 {{- end }}
+{{- if .CNI }}
+
+# CNI plugin
+cni: "{{ .CNI }}"
+{{- end }}
 
 {{- if .TLSSans }}
 

@@ -11,6 +11,7 @@ func TestUnmarshalYAMLParsesKubernetesRegistrationAddress(t *testing.T) {
 	var cluster Cluster
 	config := []byte(`kubernetes:
   registrationAddress: rke2.internal.example
+  cni: calico
 `)
 
 	if err := unmarshalYAML(config, &cluster); err != nil {
@@ -18,6 +19,31 @@ func TestUnmarshalYAMLParsesKubernetesRegistrationAddress(t *testing.T) {
 	}
 	if got, want := cluster.Kubernetes.RegistrationAddress, "rke2.internal.example"; got != want {
 		t.Fatalf("Kubernetes.RegistrationAddress = %q, want %q", got, want)
+	}
+	if got, want := cluster.Kubernetes.CNI, "calico"; got != want {
+		t.Fatalf("Kubernetes.CNI = %q, want %q", got, want)
+	}
+}
+
+func TestApplyDefaultsNormalizesKubernetesCNI(t *testing.T) {
+	tests := []struct {
+		name string
+		cni  string
+		want string
+	}{
+		{name: "defaults to canal", want: "canal"},
+		{name: "normalizes configured CNI", cni: " CALICO ", want: "calico"},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			cluster := &Cluster{Kubernetes: KubernetesConfig{CNI: tc.cni}}
+			cluster.ApplyDefaults()
+
+			if got := cluster.Kubernetes.CNI; got != tc.want {
+				t.Fatalf("Kubernetes.CNI = %q, want %q", got, tc.want)
+			}
+		})
 	}
 }
 

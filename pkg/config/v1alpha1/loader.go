@@ -92,6 +92,10 @@ func (c *Cluster) ApplyDefaults() {
 	if c.Kubernetes.Mirror == "" {
 		c.Kubernetes.Mirror = "cn" // Default to China mirror: https://pkg.rainbond.com
 	}
+	c.Kubernetes.CNI = strings.TrimSpace(strings.ToLower(c.Kubernetes.CNI))
+	if c.Kubernetes.CNI == "" {
+		c.Kubernetes.CNI = "canal"
+	}
 
 	// Default Rainbond settings
 	if c.Rainbond.Version == "" {
