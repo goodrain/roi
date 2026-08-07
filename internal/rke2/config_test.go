@@ -91,6 +91,19 @@ func TestGenerateAgentConfigIncludesEmbeddedRegistryWithoutSnapshotter(t *testin
 	}
 }
 
+func TestGenerateRainbondConfigSetsMaxPods(t *testing.T) {
+	t.Parallel()
+
+	out, err := GenerateRainbondConfig()
+	if err != nil {
+		t.Fatalf("GenerateRainbondConfig() error = %v, want nil", err)
+	}
+
+	if !strings.Contains(out, "kubelet-arg:\n  - \"max-pods=250\"") {
+		t.Fatalf("GenerateRainbondConfig() = %q, want max-pods set to 250", out)
+	}
+}
+
 func TestGenerateRegistryConfigIncludesEmbeddedMirrorRegistries(t *testing.T) {
 	t.Parallel()
 

@@ -1081,7 +1081,7 @@ func (i *Installer) uploadRainbondConfig(conn Connection) error {
 		return fmt.Errorf("failed to move rainbond config file: %w", err)
 	}
 
-	logger.Log.Infof("[%s] ✓ Rainbond configuration deployed: disabled rke2-ingress-nginx", conn.GetHost())
+	logger.Log.Infof("[%s] ✓ Rainbond configuration deployed: disabled rke2-ingress-nginx, max pods 250", conn.GetHost())
 	return nil
 }
 
