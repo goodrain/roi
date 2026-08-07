@@ -178,11 +178,22 @@ func TestGetCNBImageMappingsAMD64(t *testing.T) {
 		"goodrain.me/run-jammy-full:0.1.141",
 	}
 	var gotTargets []string
+	var gotPushTargets []string
 	for _, mapping := range got {
 		gotTargets = append(gotTargets, mapping.TargetImage)
+		if mapping.PushToRegistry {
+			gotPushTargets = append(gotPushTargets, mapping.TargetImage)
+		}
 	}
 	if !reflect.DeepEqual(gotTargets, wantTargets) {
 		t.Fatalf("GetCNBImageMappings() targets = %v, want %v", gotTargets, wantTargets)
+	}
+	wantPushTargets := []string{
+		"goodrain.me/ubuntu-noble-run:0.0.73",
+		"goodrain.me/run-jammy-full:0.1.141",
+	}
+	if !reflect.DeepEqual(gotPushTargets, wantPushTargets) {
+		t.Fatalf("GetCNBImageMappings() push targets = %v, want %v", gotPushTargets, wantPushTargets)
 	}
 }
 
@@ -199,10 +210,18 @@ func TestGetCNBImageMappingsARM64(t *testing.T) {
 		"goodrain.me/ubuntu-noble-run:0.0.73",
 	}
 	var gotTargets []string
+	var gotPushTargets []string
 	for _, mapping := range got {
 		gotTargets = append(gotTargets, mapping.TargetImage)
+		if mapping.PushToRegistry {
+			gotPushTargets = append(gotPushTargets, mapping.TargetImage)
+		}
 	}
 	if !reflect.DeepEqual(gotTargets, wantTargets) {
 		t.Fatalf("GetCNBImageMappings() targets = %v, want %v", gotTargets, wantTargets)
+	}
+	wantPushTargets := []string{"goodrain.me/ubuntu-noble-run:0.0.73"}
+	if !reflect.DeepEqual(gotPushTargets, wantPushTargets) {
+		t.Fatalf("GetCNBImageMappings() push targets = %v, want %v", gotPushTargets, wantPushTargets)
 	}
 }

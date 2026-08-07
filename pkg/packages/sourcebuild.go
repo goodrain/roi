@@ -12,10 +12,11 @@ const (
 	CNBPHPRunTag             = "0.1.141"
 )
 
-// ImageMapping defines the mapping from a source image to a target image.
+// ImageMapping defines the mapping from an imported image to its offline reference.
 type ImageMapping struct {
-	SourceImage string
-	TargetImage string
+	SourceImage    string
+	TargetImage    string
+	PushToRegistry bool
 }
 
 // GetCNBPackages returns the CNB buildpack packages for download.
@@ -90,7 +91,8 @@ func GetCNBImages(arch string) []string {
 	return images
 }
 
-// GetCNBImageMappings returns the CNB image mappings for tag and push to goodrain.me.
+// GetCNBImageMappings returns CNB image mappings. Builder images stay local on
+// chaos nodes, while run images are published for lifecycle creator access.
 func GetCNBImageMappings(arch string) []ImageMapping {
 	mappings := []ImageMapping{
 		{
@@ -98,8 +100,9 @@ func GetCNBImageMappings(arch string) []ImageMapping {
 			TargetImage: fmt.Sprintf("goodrain.me/ubuntu-noble-builder:%s", CNBBuilderTag),
 		},
 		{
-			SourceImage: fmt.Sprintf("%s/ubuntu-noble-run:%s", SourceBuildImageRegistry, CNBRunTag),
-			TargetImage: fmt.Sprintf("goodrain.me/ubuntu-noble-run:%s", CNBRunTag),
+			SourceImage:    fmt.Sprintf("%s/ubuntu-noble-run:%s", SourceBuildImageRegistry, CNBRunTag),
+			TargetImage:    fmt.Sprintf("goodrain.me/ubuntu-noble-run:%s", CNBRunTag),
+			PushToRegistry: true,
 		},
 	}
 	if arch != "arm64" {
@@ -109,8 +112,9 @@ func GetCNBImageMappings(arch string) []ImageMapping {
 				TargetImage: fmt.Sprintf("goodrain.me/builder-jammy-full:%s", CNBPHPBuilderTag),
 			},
 			ImageMapping{
-				SourceImage: fmt.Sprintf("%s/run-jammy-full:%s", SourceBuildImageRegistry, CNBPHPRunTag),
-				TargetImage: fmt.Sprintf("goodrain.me/run-jammy-full:%s", CNBPHPRunTag),
+				SourceImage:    fmt.Sprintf("%s/run-jammy-full:%s", SourceBuildImageRegistry, CNBPHPRunTag),
+				TargetImage:    fmt.Sprintf("goodrain.me/run-jammy-full:%s", CNBPHPRunTag),
+				PushToRegistry: true,
 			},
 		)
 	}

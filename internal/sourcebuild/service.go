@@ -578,6 +578,24 @@ func (s *Service) loadCNBImages(chaosNodes []*v1alpha1.HostConfig) error {
 	}
 	expectedImages := packages.GetCNBImages(imageArch)
 	cnbImagesRemotePath := s.cnbImagesRemotePath()
+	registryTarget := s.cnbRegistryTarget()
+	mappings := retargetCNBImageMappings(packages.GetCNBImageMappings(imageArch), registryTarget)
+
+	tagImage := func(conn scope.SSHConnection, mapping packages.ImageMapping) error {
+		rmCmd := fmt.Sprintf("%s -a %s -n k8s.io images rm %s 2>/dev/null",
+			ctrBin, containerdSock, mapping.TargetImage)
+		conn.RunCommand(rmCmd)
+
+		tagCmd := fmt.Sprintf("%s -a %s -n k8s.io images tag %s %s",
+			ctrBin, containerdSock, mapping.SourceImage, mapping.TargetImage)
+		if _, stderr, err := conn.RunCommand(tagCmd); err != nil {
+			if detail := strings.TrimSpace(stderr); detail != "" {
+				return fmt.Errorf("%s: %s: %w", mapping.SourceImage, detail, err)
+			}
+			return fmt.Errorf("%s: %w", mapping.SourceImage, err)
+		}
+		return nil
+	}
 
 	// Load images on all chaos nodes
 	for _, node := range chaosNodes {
@@ -632,22 +650,35 @@ func (s *Service) loadCNBImages(chaosNodes []*v1alpha1.HostConfig) error {
 			logger.Log.Infof("  ✓ %s: CNB images imported", node.Name)
 		}
 
+		for _, mapping := range mappings {
+			if mapping.PushToRegistry {
+				continue
+			}
+			if err := tagImage(conn, mapping); err != nil {
+				return fmt.Errorf("failed to tag CNB builder image on %s: %w", node.Name, err)
+			}
+		}
+
 		// Cleanup temp file
 		cleanCmd := fmt.Sprintf("rm -f %s", cnbImagesRemotePath)
 		conn.RunCommand(cleanCmd)
 	}
 
-	// Push CNB images to the configured registry from first node
+	// Push CNB run images to the configured registry from the first node.
 	firstNode := chaosNodes[0]
 	firstConn, err := s.sshManager.Connect(firstNode)
 	if err != nil {
 		return fmt.Errorf("failed to connect to %s: %w", firstNode.Name, err)
 	}
 
-	registryTarget := s.cnbRegistryTarget()
-	mappings := retargetCNBImageMappings(packages.GetCNBImageMappings(imageArch), registryTarget)
-	for i, mapping := range mappings {
-		progress := fmt.Sprintf("[%d/%d]", i+1, len(mappings))
+	pushMappings := make([]packages.ImageMapping, 0, len(mappings))
+	for _, mapping := range mappings {
+		if mapping.PushToRegistry {
+			pushMappings = append(pushMappings, mapping)
+		}
+	}
+	for i, mapping := range pushMappings {
+		progress := fmt.Sprintf("[%d/%d]", i+1, len(pushMappings))
 
 		// Check if target image already in registry
 		registryCheckCmd := fmt.Sprintf(
@@ -665,15 +696,8 @@ func (s *Service) loadCNBImages(chaosNodes []*v1alpha1.HostConfig) error {
 			continue
 		}
 
-		// Tag
-		rmCmd := fmt.Sprintf("%s -a %s -n k8s.io images rm %s 2>/dev/null",
-			ctrBin, containerdSock, mapping.TargetImage)
-		firstConn.RunCommand(rmCmd)
-
-		tagCmd := fmt.Sprintf("%s -a %s -n k8s.io images tag %s %s",
-			ctrBin, containerdSock, mapping.SourceImage, mapping.TargetImage)
-		if _, stderr, err := firstConn.RunCommand(tagCmd); err != nil {
-			return fmt.Errorf("failed to tag CNB image %s: %s, %w", mapping.SourceImage, stderr, err)
+		if err := tagImage(firstConn, mapping); err != nil {
+			return fmt.Errorf("failed to tag CNB run image: %w", err)
 		}
 
 		// Push
