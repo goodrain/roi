@@ -25,6 +25,7 @@ var (
 		return rke2.NewService(cluster, packageMode, multiArch).PrepareLocal()
 	}
 	validateAddNodeArchitectureStep = validateAddNodeArchitecture
+	validateAddNodeClockSkewStep    = validateAddNodeClockSkew
 	prepareSystemDependenciesStep   = PrepareSystemDependencies
 	prepareNodesConcurrentlyStep    = PrepareNodesConcurrently
 	prepareNodeSystemStep           = PrepareNodeSystem
@@ -93,6 +94,10 @@ func AddNodes(clusterScope *scope.ClusterScope, nodes []*v1alpha1.HostConfig, cl
 	logAddNodeSection("Validating Node Architectures")
 	if err := validateAddNodeArchitectureStep(clusterScope, nodes, clusterStatus, multiArch); err != nil {
 		return fmt.Errorf("failed to validate node architectures: %w", err)
+	}
+	logAddNodeSection("Validating Node Clocks")
+	if err := validateAddNodeClockSkewStep(clusterScope, nodes); err != nil {
+		return fmt.Errorf("failed to validate node clocks: %w", err)
 	}
 
 	// Step 2.5: Confirmation prompt

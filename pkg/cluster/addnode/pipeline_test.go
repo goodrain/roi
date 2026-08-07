@@ -181,6 +181,205 @@ func TestAddNodesArchitectureFailurePrecedesArtifactPreparation(t *testing.T) {
 	}
 }
 
+func TestValidateAddNodeClockSkewRejectsOutOfSyncNodeWithCommandExample(t *testing.T) {
+	cluster := &v1alpha1.Cluster{
+		Hosts: []v1alpha1.HostConfig{
+			{Name: "master-1", Address: "10.0.0.10", InternalAddress: "10.0.0.10", User: "root", Password: "secret"},
+			{Name: "worker-1", Address: "10.0.0.11", InternalAddress: "10.0.0.11", User: "root", Password: "secret"},
+		},
+		RoleGroups: v1alpha1.RoleGroups{
+			Master: []string{"master-1"},
+			Etcd:   []string{"master-1"},
+			Worker: []string{"worker-1"},
+		},
+	}
+	clusterScope := &scope.ClusterScope{
+		Cluster: cluster,
+		SSHManager: &fakeSSHManager{connections: map[string]*fakeSSHConnection{
+			"master-1": {results: map[string]commandResult{addNodeEpochCommand: {stdout: "1000\n"}}},
+			"worker-1": {results: map[string]commandResult{addNodeEpochCommand: {stdout: "29800\n"}}},
+		}},
+	}
+
+	err := validateAddNodeClockSkew(clusterScope, []*v1alpha1.HostConfig{&cluster.Hosts[1]})
+	if err == nil {
+		t.Fatal("validateAddNodeClockSkew() = nil, want clock skew error")
+	}
+
+	for _, want := range []string{
+		"worker-1",
+		"master-1",
+		"28800 seconds",
+		"SERVER_EPOCH=$(ssh root@10.0.0.10 date +%s)",
+		`sudo date -s "@${SERVER_EPOCH}"`,
+		"sudo hwclock --systohc --utc",
+	} {
+		if !strings.Contains(err.Error(), want) {
+			t.Fatalf("validateAddNodeClockSkew() error = %q, want substring %q", err, want)
+		}
+	}
+}
+
+func TestValidateAddNodeClockSkewAcceptsNodeWithinLimit(t *testing.T) {
+	cluster := &v1alpha1.Cluster{
+		Hosts: []v1alpha1.HostConfig{
+			{Name: "master-1", Address: "10.0.0.10", InternalAddress: "10.0.0.10", User: "root", Password: "secret"},
+			{Name: "worker-1", Address: "10.0.0.11", InternalAddress: "10.0.0.11", User: "root", Password: "secret"},
+		},
+		RoleGroups: v1alpha1.RoleGroups{
+			Master: []string{"master-1"},
+			Etcd:   []string{"master-1"},
+			Worker: []string{"worker-1"},
+		},
+	}
+	clusterScope := &scope.ClusterScope{
+		Cluster: cluster,
+		SSHManager: &fakeSSHManager{connections: map[string]*fakeSSHConnection{
+			"master-1": {results: map[string]commandResult{addNodeEpochCommand: {stdout: "1000\n"}}},
+			"worker-1": {results: map[string]commandResult{addNodeEpochCommand: {stdout: "1060\n"}}},
+		}},
+	}
+
+	if err := validateAddNodeClockSkew(clusterScope, []*v1alpha1.HostConfig{&cluster.Hosts[1]}); err != nil {
+		t.Fatalf("validateAddNodeClockSkew() error = %v, want nil", err)
+	}
+}
+
+func TestValidateAddNodeClockSkewReportsNodeBehindReference(t *testing.T) {
+	cluster := &v1alpha1.Cluster{
+		Hosts: []v1alpha1.HostConfig{
+			{Name: "master-1", Address: "10.0.0.10", User: "root"},
+			{Name: "worker-1", Address: "10.0.0.11", User: "root"},
+		},
+		RoleGroups: v1alpha1.RoleGroups{Master: []string{"master-1"}, Etcd: []string{"master-1"}, Worker: []string{"worker-1"}},
+	}
+	clusterScope := &scope.ClusterScope{
+		Cluster: cluster,
+		SSHManager: &fakeSSHManager{connections: map[string]*fakeSSHConnection{
+			"master-1": {results: map[string]commandResult{addNodeEpochCommand: {stdout: "2000\n"}}},
+			"worker-1": {results: map[string]commandResult{addNodeEpochCommand: {stdout: "1900\n"}}},
+		}},
+	}
+
+	err := validateAddNodeClockSkew(clusterScope, []*v1alpha1.HostConfig{&cluster.Hosts[1]})
+	if err == nil || !strings.Contains(err.Error(), "100 seconds behind") {
+		t.Fatalf("validateAddNodeClockSkew() error = %v, want behind-reference error", err)
+	}
+}
+
+func TestValidateAddNodeClockSkewRejectsInvalidInputsAndClockOutput(t *testing.T) {
+	t.Run("uninitialized scope", func(t *testing.T) {
+		if err := validateAddNodeClockSkew(nil, nil); err == nil {
+			t.Fatal("validateAddNodeClockSkew() = nil, want initialization error")
+		}
+	})
+
+	t.Run("missing reference server", func(t *testing.T) {
+		clusterScope := &scope.ClusterScope{
+			Cluster:    &v1alpha1.Cluster{},
+			SSHManager: &fakeSSHManager{},
+		}
+		if err := validateAddNodeClockSkew(clusterScope, nil); err == nil {
+			t.Fatal("validateAddNodeClockSkew() = nil, want missing reference error")
+		}
+	})
+
+	t.Run("nil target", func(t *testing.T) {
+		cluster := &v1alpha1.Cluster{
+			Hosts:      []v1alpha1.HostConfig{{Name: "master-1"}},
+			RoleGroups: v1alpha1.RoleGroups{Master: []string{"master-1"}, Etcd: []string{"master-1"}},
+		}
+		clusterScope := &scope.ClusterScope{Cluster: cluster, SSHManager: &fakeSSHManager{}}
+		if err := validateAddNodeClockSkew(clusterScope, []*v1alpha1.HostConfig{nil}); err == nil {
+			t.Fatal("validateAddNodeClockSkew() = nil, want nil target error")
+		}
+	})
+
+	t.Run("unparseable target clock", func(t *testing.T) {
+		cluster := &v1alpha1.Cluster{
+			Hosts: []v1alpha1.HostConfig{
+				{Name: "master-1"},
+				{Name: "worker-1"},
+			},
+			RoleGroups: v1alpha1.RoleGroups{Master: []string{"master-1"}, Etcd: []string{"master-1"}, Worker: []string{"worker-1"}},
+		}
+		clusterScope := &scope.ClusterScope{
+			Cluster: cluster,
+			SSHManager: &fakeSSHManager{connections: map[string]*fakeSSHConnection{
+				"master-1": {results: map[string]commandResult{addNodeEpochCommand: {stdout: "1000\n"}}},
+				"worker-1": {results: map[string]commandResult{addNodeEpochCommand: {stdout: "not-a-number\n"}}},
+			}},
+		}
+
+		err := validateAddNodeClockSkew(clusterScope, []*v1alpha1.HostConfig{&cluster.Hosts[1]})
+		if err == nil || !strings.Contains(err.Error(), "could not parse system clock") {
+			t.Fatalf("validateAddNodeClockSkew() error = %v, want parse error", err)
+		}
+	})
+}
+
+func TestClockSyncCommandExampleSupportsCustomSSHPort(t *testing.T) {
+	reference := &v1alpha1.HostConfig{
+		Name:    "master-1",
+		Address: "10.0.0.10",
+		Port:    2222,
+	}
+
+	got := clockSyncCommandExample(reference)
+	if !strings.Contains(got, "ssh -p 2222 root@10.0.0.10 date +%s") {
+		t.Fatalf("clockSyncCommandExample() = %q, want custom SSH port and default root user", got)
+	}
+}
+
+func TestAddNodesClockSkewFailurePrecedesArtifactPreparation(t *testing.T) {
+	logger.InitForTest()
+
+	cluster := &v1alpha1.Cluster{
+		Hosts: []v1alpha1.HostConfig{
+			{Name: "master-1", Address: "10.0.0.10", InternalAddress: "10.0.0.10"},
+			{Name: "worker-1", Address: "10.0.0.11", InternalAddress: "10.0.0.11"},
+		},
+		RoleGroups: v1alpha1.RoleGroups{
+			Master: []string{"master-1"},
+			Etcd:   []string{"master-1"},
+			Worker: []string{"worker-1"},
+		},
+	}
+	clusterScope := &scope.ClusterScope{Cluster: cluster}
+	clusterStatus := &clusterstatus.ClusterStatus{Nodes: map[string]*clusterstatus.NodeInfo{
+		"master-1": {Name: "master-1", Registered: true, Ready: true, Server: true, ServerRoleKnown: true, Architecture: "amd64"},
+	}}
+
+	originalArchitecture := validateAddNodeArchitectureStep
+	originalClockSkew := validateAddNodeClockSkewStep
+	originalPrepare := prepareRKE2ArtifactsStep
+	defer func() {
+		validateAddNodeArchitectureStep = originalArchitecture
+		validateAddNodeClockSkewStep = originalClockSkew
+		prepareRKE2ArtifactsStep = originalPrepare
+	}()
+
+	validateAddNodeArchitectureStep = func(clusterScope *scope.ClusterScope, nodes []*v1alpha1.HostConfig, clusterStatus *clusterstatus.ClusterStatus, multiArch ...bool) error {
+		return nil
+	}
+	validateAddNodeClockSkewStep = func(clusterScope *scope.ClusterScope, nodes []*v1alpha1.HostConfig) error {
+		return fmt.Errorf("clock skew detected")
+	}
+	prepared := false
+	prepareRKE2ArtifactsStep = func(cluster *v1alpha1.Cluster, packageMode string, multiArch bool) error {
+		prepared = true
+		return nil
+	}
+
+	err := AddNodes(clusterScope, []*v1alpha1.HostConfig{&cluster.Hosts[1]}, clusterStatus, ExecutionOptions{SkipConfirm: true})
+	if err == nil || !strings.Contains(err.Error(), "clock skew detected") {
+		t.Fatalf("AddNodes() error = %v, want clock skew failure", err)
+	}
+	if prepared {
+		t.Fatal("RKE2 artifacts were prepared before clock skew validation")
+	}
+}
+
 func TestValidateOfflineExpandPrerequisitesRejectsMissingNFSClient(t *testing.T) {
 	cluster := &v1alpha1.Cluster{
 		Hosts: []v1alpha1.HostConfig{
@@ -299,6 +498,7 @@ func TestAddNodesLogsCompactSectionsAndNodeContext(t *testing.T) {
 
 	originalPrepareRKE2ArtifactsStep := prepareRKE2ArtifactsStep
 	originalValidateAddNodeArchitectureStep := validateAddNodeArchitectureStep
+	originalValidateAddNodeClockSkewStep := validateAddNodeClockSkewStep
 	originalPrepareSystemDependenciesStep := prepareSystemDependenciesStep
 	originalPrepareNodesConcurrentlyStep := prepareNodesConcurrentlyStep
 	originalInstallNodeStep := installNodeStep
@@ -307,6 +507,7 @@ func TestAddNodesLogsCompactSectionsAndNodeContext(t *testing.T) {
 	defer func() {
 		prepareRKE2ArtifactsStep = originalPrepareRKE2ArtifactsStep
 		validateAddNodeArchitectureStep = originalValidateAddNodeArchitectureStep
+		validateAddNodeClockSkewStep = originalValidateAddNodeClockSkewStep
 		prepareSystemDependenciesStep = originalPrepareSystemDependenciesStep
 		prepareNodesConcurrentlyStep = originalPrepareNodesConcurrentlyStep
 		installNodeStep = originalInstallNodeStep
@@ -315,6 +516,9 @@ func TestAddNodesLogsCompactSectionsAndNodeContext(t *testing.T) {
 	}()
 
 	validateAddNodeArchitectureStep = func(clusterScope *scope.ClusterScope, nodes []*v1alpha1.HostConfig, clusterStatus *clusterstatus.ClusterStatus, multiArch ...bool) error {
+		return nil
+	}
+	validateAddNodeClockSkewStep = func(clusterScope *scope.ClusterScope, nodes []*v1alpha1.HostConfig) error {
 		return nil
 	}
 	prepareRKE2ArtifactsStep = func(cluster *v1alpha1.Cluster, packageMode string, multiArch bool) error { return nil }
