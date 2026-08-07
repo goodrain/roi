@@ -385,18 +385,11 @@ func (s *Service) getDeploymentStatus() (*DeploymentStatus, error) {
 	status.Deployed = true
 
 	// 统计Pod状态
-	totalPods := len(pods.Items)
-	readyPods := 0
-
 	for _, pod := range pods.Items {
 		podStatus := buildRainbondPodStatus(pod)
-
-		if podStatus.Ready && pod.Status.Phase == corev1.PodRunning {
-			readyPods++
-		}
-
 		status.Pods = append(status.Pods, podStatus)
 	}
+	readyPods, totalPods := deploymentPodCounts(status.Pods)
 
 	// 判断整体状态
 	if readyPods == totalPods {
@@ -424,9 +417,10 @@ func buildRainbondPodStatus(pod corev1.Pod) PodStatus {
 			readyContainers++
 		}
 	}
-	if len(pod.Status.ContainerStatuses) > 0 && readyContainers == len(pod.Status.ContainerStatuses) {
-		podStatus.Ready = true
-	}
+	podStatus.Ready = pod.Status.Phase == corev1.PodSucceeded ||
+		(pod.Status.Phase == corev1.PodRunning &&
+			len(pod.Status.ContainerStatuses) > 0 &&
+			readyContainers == len(pod.Status.ContainerStatuses))
 
 	return podStatus
 }
