@@ -28,7 +28,7 @@ func newTestClusterForMySQL() *v1alpha1.Cluster {
 			Worker: []string{"worker1"},
 		},
 		Rainbond: v1alpha1.RainbondConfig{
-			Version: "v6.9.7",
+			Version: "v6.9.8",
 		},
 	}
 }

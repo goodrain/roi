@@ -68,8 +68,8 @@ cat > "$output"
 		},
 		{
 			name: "package-rainbond-images-multiarch.sh",
-			env:  []string{"VERSION=v6.9.7-release"},
-			want: "rainbond-images-6.9.7-multiarch.tar.zst",
+			env:  []string{"VERSION=v6.9.8-release"},
+			want: "rainbond-images-6.9.8-multiarch.tar.zst",
 		},
 		{
 			name: "package-cnb-images-multiarch.sh",

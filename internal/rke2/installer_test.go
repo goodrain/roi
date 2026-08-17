@@ -268,7 +268,7 @@ func TestInstallRKE2UsingScriptUsesOnlineCommandInOnlineMode(t *testing.T) {
 
 	installer := NewInstallerWithMirror("v1.30.4+rke2r1", "token", RKE2BinaryURLCN)
 	installer.SetPackageMode("online")
-	installer.SetRainbondVersion("v6.9.7-release")
+	installer.SetRainbondVersion("v6.9.8-release")
 	installer.SetOnlineBootstrapDir(stagingDir)
 
 	if err := installer.installRKE2UsingScript(conn, "server", true); err != nil {
