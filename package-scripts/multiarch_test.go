@@ -8,6 +8,190 @@ import (
 	"testing"
 )
 
+func TestRKE2PackagingScriptSupportsArchitectureArgument(t *testing.T) {
+	tests := []struct {
+		arch       string
+		outputName string
+		wantPull   string
+		wantExport string
+	}{
+		{
+			arch:       "amd64",
+			outputName: "rke2-images.linux-amd64.tar.zst",
+			wantPull:   "images pull --platform linux/amd64",
+			wantExport: "images export --platform linux/amd64",
+		},
+		{
+			arch:       "arm64",
+			outputName: "rke2-images.linux-arm64.tar.zst",
+			wantPull:   "images pull --platform linux/arm64",
+			wantExport: "images export --platform linux/arm64",
+		},
+		{
+			arch:       "all",
+			outputName: "rke2-images-multiarch.tar.zst",
+			wantPull:   "images pull --all-platforms",
+			wantExport: "images export --all-platforms --skip-manifest-json",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.arch, func(t *testing.T) {
+			log := runPackagingScript(t, "package-rke2-images-multiarch.sh", tt.arch, tt.outputName)
+			if !strings.Contains(log, tt.wantPull) {
+				t.Fatalf("ctr log missing pull command %q:\n%s", tt.wantPull, log)
+			}
+			if !strings.Contains(log, tt.wantExport) {
+				t.Fatalf("ctr log missing export command %q:\n%s", tt.wantExport, log)
+			}
+		})
+	}
+}
+
+func TestRKE2PackagingScriptRejectsInvalidArchitecture(t *testing.T) {
+	script, err := filepath.Abs("package-rke2-images-multiarch.sh")
+	if err != nil {
+		t.Fatalf("resolve script path: %v", err)
+	}
+
+	for _, args := range [][]string{nil, {"s390x"}, {"amd64", "arm64"}} {
+		cmdArgs := append([]string{script}, args...)
+		cmd := exec.Command("bash", cmdArgs...)
+		output, err := cmd.CombinedOutput()
+		if err == nil {
+			t.Fatalf("args %v succeeded, want usage error", args)
+		}
+		if !strings.Contains(string(output), "Usage:") || !strings.Contains(string(output), "amd64|arm64|all") {
+			t.Fatalf("args %v output = %q, want usage", args, output)
+		}
+	}
+}
+
+func TestCalicoPackagingScriptSupportsArchitectureArgument(t *testing.T) {
+	tests := []struct {
+		arch       string
+		outputName string
+		wantPull   string
+		wantExport string
+	}{
+		{
+			arch:       "amd64",
+			outputName: "rke2-images-calico.linux-amd64.tar.zst",
+			wantPull:   "images pull --platform linux/amd64",
+			wantExport: "images export --platform linux/amd64",
+		},
+		{
+			arch:       "arm64",
+			outputName: "rke2-images-calico.linux-arm64.tar.zst",
+			wantPull:   "images pull --platform linux/arm64",
+			wantExport: "images export --platform linux/arm64",
+		},
+		{
+			arch:       "all",
+			outputName: "rke2-images-calico-multiarch.tar.zst",
+			wantPull:   "images pull --all-platforms",
+			wantExport: "images export --all-platforms --skip-manifest-json",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.arch, func(t *testing.T) {
+			log := runPackagingScript(t, "package-calico-images-multiarch.sh", tt.arch, tt.outputName)
+			if got := strings.Count(log, "images pull "); got != 11 {
+				t.Fatalf("Calico image pull count = %d, want 11:\n%s", got, log)
+			}
+			for _, want := range []string{
+				tt.wantPull,
+				tt.wantExport,
+				"docker.io/rancher/mirrored-calico-node:v3.28.1",
+				"images remove --sync",
+			} {
+				if !strings.Contains(log, want) {
+					t.Fatalf("ctr log missing %q:\n%s", want, log)
+				}
+			}
+		})
+	}
+}
+
+func TestCalicoPackagingScriptRejectsInvalidArchitecture(t *testing.T) {
+	script, err := filepath.Abs("package-calico-images-multiarch.sh")
+	if err != nil {
+		t.Fatalf("resolve script path: %v", err)
+	}
+
+	for _, args := range [][]string{nil, {"s390x"}, {"amd64", "arm64"}} {
+		cmdArgs := append([]string{script}, args...)
+		cmd := exec.Command("bash", cmdArgs...)
+		output, err := cmd.CombinedOutput()
+		if err == nil {
+			t.Fatalf("args %v succeeded, want usage error", args)
+		}
+		if !strings.Contains(string(output), "Usage:") || !strings.Contains(string(output), "amd64|arm64|all") {
+			t.Fatalf("args %v output = %q, want usage", args, output)
+		}
+	}
+}
+
+func runPackagingScript(t *testing.T, scriptName, arch, outputName string) string {
+	t.Helper()
+
+	tmp := t.TempDir()
+	binDir := filepath.Join(tmp, "bin")
+	if err := os.MkdirAll(binDir, 0755); err != nil {
+		t.Fatalf("mkdir fake bin: %v", err)
+	}
+
+	ctrLog := filepath.Join(tmp, "ctr.log")
+	writeExecutable(t, filepath.Join(binDir, "ctr"), `#!/usr/bin/env bash
+set -euo pipefail
+printf '%s\n' "$*" >> "$CTR_LOG"
+case " $* " in
+  *" images export "*) printf '%s' 'oci archive' ;;
+esac
+`)
+	writeExecutable(t, filepath.Join(binDir, "sudo"), `#!/usr/bin/env bash
+set -euo pipefail
+exec "$@"
+`)
+	writeExecutable(t, filepath.Join(binDir, "zstd"), `#!/usr/bin/env bash
+set -euo pipefail
+output=""
+while [ "$#" -gt 0 ]; do
+  if [ "$1" = "-o" ]; then
+    shift
+    output="${1:-}"
+  fi
+  shift || true
+done
+test -n "$output"
+cat > "$output"
+`)
+
+	script, err := filepath.Abs(scriptName)
+	if err != nil {
+		t.Fatalf("resolve script path: %v", err)
+	}
+	cmd := exec.Command("bash", script, arch)
+	cmd.Dir = tmp
+	cmd.Env = []string{
+		"PATH=" + binDir + string(os.PathListSeparator) + os.Getenv("PATH"),
+		"CTR_LOG=" + ctrLog,
+	}
+	if output, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("script failed: %v\n%s", err, output)
+	}
+
+	if _, err := os.Stat(filepath.Join(tmp, outputName)); err != nil {
+		t.Fatalf("expected output %s: %v", outputName, err)
+	}
+	ctrData, err := os.ReadFile(ctrLog)
+	if err != nil {
+		t.Fatalf("read ctr log: %v", err)
+	}
+	return string(ctrData)
+}
+
 func TestMultiArchPackagingScriptsUseFullPlatformContainerdExport(t *testing.T) {
 	tmp := t.TempDir()
 	binDir := filepath.Join(tmp, "bin")
@@ -37,6 +221,10 @@ case " $* " in
   *" images export "*) printf '%s' 'oci archive' ;;
 esac
 `)
+	writeExecutable(t, filepath.Join(binDir, "sudo"), `#!/usr/bin/env bash
+set -euo pipefail
+exec "$@"
+`)
 	writeExecutable(t, filepath.Join(binDir, "zstd"), `#!/usr/bin/env bash
 set -euo pipefail
 if [ "${1:-}" = "-d" ]; then
@@ -55,16 +243,23 @@ done
 test -n "$output"
 cat > "$output"
 `)
+	writeExecutable(t, filepath.Join(tmp, "tosutil"), `#!/usr/bin/env bash
+set -euo pipefail
+exit 0
+`)
 
 	scripts := []struct {
-		name string
-		env  []string
-		want string
+		name            string
+		args            []string
+		env             []string
+		want            string
+		outputInWorkDir bool
 	}{
 		{
-			name: "package-rke2-images-multiarch.sh",
-			env:  []string{"VERSION=v1.30.4+rke2r1"},
-			want: "rke2-images-multiarch.tar.zst",
+			name:            "package-rke2-images-multiarch.sh",
+			args:            []string{"all"},
+			want:            "rke2-images-multiarch.tar.zst",
+			outputInWorkDir: true,
 		},
 		{
 			name: "package-rainbond-images-multiarch.sh",
@@ -89,7 +284,8 @@ cat > "$output"
 			}
 			script := filepath.Join(isolatedDir, tc.name)
 			writeExecutable(t, script, string(scriptContent))
-			cmd := exec.Command("bash", script)
+			cmdArgs := append([]string{script}, tc.args...)
+			cmd := exec.Command("bash", cmdArgs...)
 			cmd.Dir = tmp
 			cmd.Env = append(os.Environ(),
 				"PATH="+binDir+string(os.PathListSeparator)+os.Getenv("PATH"),
@@ -98,12 +294,18 @@ cat > "$output"
 				"CTR_LOG="+ctrLog,
 				"OUTPUT_DIR="+outputDir,
 				"UPLOAD_MULTIARCH=false",
+				"TOS_ACCESS_KEY=test",
+				"TOS_SECRET_KEY=test",
 			)
 			cmd.Env = append(cmd.Env, tc.env...)
 			if output, err := cmd.CombinedOutput(); err != nil {
 				t.Fatalf("%s failed: %v\n%s", tc.name, err, output)
 			}
-			if _, err := os.Stat(filepath.Join(outputDir, tc.want)); err != nil {
+			wantDir := outputDir
+			if tc.outputInWorkDir {
+				wantDir = tmp
+			}
+			if _, err := os.Stat(filepath.Join(wantDir, tc.want)); err != nil {
 				t.Fatalf("expected output %s: %v", tc.want, err)
 			}
 		})
@@ -123,8 +325,8 @@ cat > "$output"
 			t.Fatalf("ctr log missing %q:\n%s", want, log)
 		}
 	}
-	if !strings.Contains(log, "images export --all-platforms --platform linux/arm64") {
-		t.Fatalf("RKE2 export does not select the arm64 compatibility manifest:\n%s", log)
+	if !strings.Contains(log, "images export --all-platforms --skip-manifest-json") {
+		t.Fatalf("RKE2 export is not architecture-neutral:\n%s", log)
 	}
 	for _, want := range []string{
 		"docker.io/rancher/rke2-runtime:v1.30.4-rke2r1",
@@ -146,6 +348,7 @@ cat > "$output"
 func TestMultiArchScriptsAreSelfContained(t *testing.T) {
 	for _, name := range []string{
 		"package-rke2-images-multiarch.sh",
+		"package-calico-images-multiarch.sh",
 		"package-rainbond-images-multiarch.sh",
 		"package-cnb-images-multiarch.sh",
 	} {
@@ -160,7 +363,20 @@ func TestMultiArchScriptsAreSelfContained(t *testing.T) {
 		if strings.Contains(content, "docker save") {
 			t.Fatalf("%s uses docker save for a multiarch archive", name)
 		}
-		for _, want := range []string{"images pull --all-platforms", "images export --all-platforms", "images remove --sync"} {
+		for _, want := range []string{"images remove --sync"} {
+			if !strings.Contains(content, want) {
+				t.Fatalf("%s missing standalone command %q", name, want)
+			}
+		}
+		if name == "package-rke2-images-multiarch.sh" || name == "package-calico-images-multiarch.sh" {
+			for _, want := range []string{"pull_args=(--all-platforms)", "export_args=(--all-platforms --skip-manifest-json)"} {
+				if !strings.Contains(content, want) {
+					t.Fatalf("%s missing multiarch option %q", name, want)
+				}
+			}
+			continue
+		}
+		for _, want := range []string{"images pull --all-platforms", "images export --all-platforms"} {
 			if !strings.Contains(content, want) {
 				t.Fatalf("%s missing standalone command %q", name, want)
 			}

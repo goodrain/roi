@@ -2,76 +2,44 @@
 
 set -euo pipefail
 
-# Usage: VERSION=v1.30.4+rke2r1 ./package-rke2-images-multiarch.sh
-# Image list source:
-#   rke2-images.linux-amd64.txt and rke2-images.linux-arm64.txt from
-#   https://github.com/rancher/rke2/releases/tag/v1.30.4%2Brke2r1
+usage() {
+  echo "Usage: $0 <amd64|arm64|all>" >&2
+}
 
-EMBEDDED_RKE2_VERSION=v1.30.4+rke2r1
-VERSION=${VERSION:-$EMBEDDED_RKE2_VERSION}
-OUTPUT_DIR=${OUTPUT_DIR:-.}
-CTR_BIN=${CTR_BIN:-ctr}
-ZSTD_BIN=${ZSTD_BIN:-zstd}
-MULTIARCH_NAMESPACE=${MULTIARCH_NAMESPACE:-roi-rke2-multiarch-$$}
-MULTIARCH_NAMESPACE_READY=false
-image_list=()
-CONTAINERD_ADDRESS=${CONTAINERD_ADDRESS:-/run/k3s/containerd/containerd.sock}
-
-if [ "$VERSION" != "$EMBEDDED_RKE2_VERSION" ]; then
-  echo "embedded RKE2 image list only supports $EMBEDDED_RKE2_VERSION, got $VERSION" >&2
+if [ "$#" -ne 1 ]; then
+  usage
   exit 1
 fi
 
-ctr_root() {
-  if [ -n "${CONTAINERD_ADDRESS:-}" ]; then
-    "$CTR_BIN" --address "$CONTAINERD_ADDRESS" "$@"
-    return
+arch=$1
+case "$arch" in
+  amd64|arm64)
+    pull_args=(--platform "linux/$arch")
+    export_args=(--platform "linux/$arch")
+    output="rke2-images.linux-$arch.tar.zst"
+    ;;
+  all)
+    pull_args=(--all-platforms)
+    export_args=(--all-platforms --skip-manifest-json)
+    output="rke2-images-multiarch.tar.zst"
+    ;;
+  *)
+    usage
+    exit 1
+    ;;
+esac
+
+for command in ctr zstd; do
+  if ! command -v "$command" >/dev/null 2>&1; then
+    echo "Required command not found: $command" >&2
+    exit 1
   fi
-  "$CTR_BIN" "$@"
-}
+done
 
-ctr_namespace() {
-  ctr_root -n "$MULTIARCH_NAMESPACE" "$@"
-}
+namespace="roi-package"
+containerd_address="/run/containerd/containerd.sock"
 
-remove_images() {
-  if [ "${#image_list[@]}" -eq 0 ]; then
-    return 0
-  fi
-  ctr_namespace images remove --sync "${image_list[@]}"
-  image_list=()
-}
-
-cleanup() {
-  if [ "$MULTIARCH_NAMESPACE_READY" = true ]; then
-    remove_images >/dev/null 2>&1 || true
-    ctr_root namespaces remove "$MULTIARCH_NAMESPACE" >/dev/null 2>&1 || true
-  fi
-}
-trap cleanup EXIT
-
-upload_if_enabled() {
-  local source=$1
-  local destination=$2
-  local UPLOAD_MULTIARCH=true
-  if [ "${UPLOAD_MULTIARCH:-false}" != true ]; then
-    return 0
-  fi
-
-  : "${TOS_ACCESS_KEY:?TOS_ACCESS_KEY is required when UPLOAD_MULTIARCH=true}"
-  : "${TOS_SECRET_KEY:?TOS_SECRET_KEY is required when UPLOAD_MULTIARCH=true}"
-  local tosutil_bin=${TOSUTIL_BIN:-./tosutil}
-  if [ ! -x "$tosutil_bin" ]; then
-    echo "tosutil is not executable: $tosutil_bin" >&2
-    return 1
-  fi
-
-  "$tosutil_bin" config -i "$TOS_ACCESS_KEY" -k "$TOS_SECRET_KEY" -e tos-cn-beijing.volces.com -re cn-beijing
-  "$tosutil_bin" cp "$source" "$destination"
-}
-
-# The amd64 and arm64 release files contain the same 18 multiarch references.
-image_list=(
+images=(
   "docker.io/rancher/rke2-runtime:v1.30.4-rke2r1"
   "docker.io/rancher/hardened-kubernetes:v1.30.4-rke2r1-build20240815"
   "docker.io/rancher/hardened-coredns:v1.11.1-build20240305"
@@ -92,15 +60,30 @@ image_list=(
   "docker.io/rancher/hardened-flannel:v0.25.5-build20240801"
 )
 
-output="$OUTPUT_DIR/rke2-images-multiarch.tar.zst"
-ctr_root namespaces create "$MULTIARCH_NAMESPACE" >/dev/null 2>&1 || true
-MULTIARCH_NAMESPACE_READY=true
-for image in "${image_list[@]}"; do
-  ctr_namespace images pull --all-platforms "$image"
-  ctr_namespace images check "name==$image"
+ctr_root() {
+  sudo ctr --address "$containerd_address" "$@"
+}
+
+ctr_images() {
+  ctr_root -n "$namespace" images "$@"
+}
+
+cleanup() {
+  ctr_images remove --sync "${images[@]}" >/dev/null 2>&1 || true
+  ctr_root namespaces remove "$namespace" >/dev/null 2>&1 || true
+}
+
+if ! ctr_root namespaces ls | grep -q "$namespace"; then
+  ctr_root namespaces create "$namespace" >/dev/null
+fi
+
+for image in "${images[@]}"; do
+  echo "Pulling $image"
+  ctr_images pull "${pull_args[@]}" "$image"
+  ctr_images check "name==$image"
 done
 
-mkdir -p "$(dirname "$output")"
-ctr_namespace images export --all-platforms --platform linux/arm64 - "${image_list[@]}" | "$ZSTD_BIN" -T0 -19 -o "$output"
-remove_images
-upload_if_enabled "$output" "tos://rainbond-pkg/rke2/releases/download/${VERSION}/rke2-images-multiarch.tar.zst"
+echo "Exporting $output"
+ctr_images export "${export_args[@]}" - "${images[@]}" | zstd -T0 -19 -f -o "$output"
+cleanup
+echo "Created $output"
