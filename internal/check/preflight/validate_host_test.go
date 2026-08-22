@@ -189,7 +189,7 @@ func TestHostValidatorAllowsMixedWorkersWithMultiArch(t *testing.T) {
 	}
 }
 
-func TestHostValidatorBlocksAMD64BootstrapWithMultiArch(t *testing.T) {
+func TestHostValidatorAllowsAMD64BootstrapWithMultiArch(t *testing.T) {
 	cluster := validPreflightCluster()
 	manager := &fakeSSHManager{
 		connections: map[string]*fakeSSHConnection{
@@ -201,8 +201,8 @@ func TestHostValidatorBlocksAMD64BootstrapWithMultiArch(t *testing.T) {
 	if err := NewHostValidator(cluster, manager, true).Validate(report); err != nil {
 		t.Fatalf("Validate() error = %v", err)
 	}
-	if !hasFindingCode(report.Blockers, "cluster.arch.bootstrap_requires_arm64") {
-		t.Fatalf("blockers = %#v, want bootstrap architecture finding", report.Blockers)
+	if hasFindingCode(report.Blockers, "cluster.arch.bootstrap_requires_arm64") {
+		t.Fatalf("blockers = %#v, did not want bootstrap architecture finding", report.Blockers)
 	}
 }
 

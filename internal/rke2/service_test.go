@@ -186,7 +186,11 @@ func TestPrepareLocalOnlineMultiArchSelectsMultiArchBootstrapImages(t *testing.T
 	if err := service.PrepareLocal(); err != nil {
 		t.Fatalf("PrepareLocal() error = %v", err)
 	}
-	want := []string{"rke2-images-multiarch.tar.zst", "rainbond-images-multiarch.tar.zst"}
+	want := []string{
+		"rke2-images-multiarch.tar.zst",
+		bootstrapRuntimeArchive(detectLocalArch()),
+		"rainbond-images-multiarch.tar.zst",
+	}
 	if len(downloaded) != len(want) {
 		t.Fatalf("downloaded = %v, want %v", downloaded, want)
 	}

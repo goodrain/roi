@@ -71,6 +71,7 @@ type ServerConfig struct {
 
 	Snapshotter      string
 	EmbeddedRegistry bool
+	RuntimeImage     string
 
 	// Node configuration
 	NodeName       string // Node name (hostname)

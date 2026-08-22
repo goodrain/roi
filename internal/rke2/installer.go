@@ -219,6 +219,8 @@ func (i *Installer) requiredOfflineArtifacts(arch string) []string {
 			"rke2.linux-arm64.tar.gz",
 			"sha256sum-arm64.txt",
 			"rke2-images-multiarch.tar.zst",
+			"rke2-runtime-bootstrap-amd64.tar.zst",
+			"rke2-runtime-bootstrap-arm64.tar.zst",
 			"rainbond-images-multiarch.tar.zst",
 		}
 	}
@@ -658,6 +660,7 @@ func (i *Installer) installRKE2UsingScript(conn Connection, installType string, 
 	// not "localhost".
 	host := conn.GetHost()
 	isLocalhost := conn.IsLocal()
+	arch := detectLocalArch()
 
 	var artifactPath string
 	if isLocalhost {
@@ -674,10 +677,11 @@ func (i *Installer) installRKE2UsingScript(conn Connection, installType string, 
 		}
 
 		// Detect remote host architecture
-		arch, err := detectRemoteArch(conn)
+		detectedArch, err := detectRemoteArch(conn)
 		if err != nil {
 			return fmt.Errorf("failed to detect remote architecture: %w", err)
 		}
+		arch = detectedArch
 		logger.Log.Infof("[%s] Detected architecture: %s", conn.GetHost(), arch)
 
 		// Upload the core offline artifacts to every node, and reserve the large image bundles
@@ -711,7 +715,7 @@ func (i *Installer) installRKE2UsingScript(conn Connection, installType string, 
 	}
 
 	if includeOfflineImages && i.multiArch {
-		if err := i.stageOfflineBootstrapImages(conn); err != nil {
+		if err := i.stageOfflineBootstrapImages(conn, arch); err != nil {
 			return err
 		}
 	}
@@ -778,12 +782,16 @@ func (i *Installer) installRKE2UsingScript(conn Connection, installType string, 
 	return nil
 }
 
-func (i *Installer) stageOfflineBootstrapImages(conn Connection) error {
+func (i *Installer) stageOfflineBootstrapImages(conn Connection, arch string) error {
 	if _, _, err := conn.RunCommand(fmt.Sprintf("mkdir -p %s", RKE2AgentImagesDir)); err != nil {
 		return fmt.Errorf("failed to create offline bootstrap image directory: %w", err)
 	}
 
-	for _, name := range []string{"rke2-images-multiarch.tar.zst", "rainbond-images-multiarch.tar.zst"} {
+	for _, name := range []string{
+		"rke2-images-multiarch.tar.zst",
+		bootstrapRuntimeArchive(arch),
+		"rainbond-images-multiarch.tar.zst",
+	} {
 		localPath := filepath.Join(i.artifactsDir, name)
 		remotePath := filepath.Join(RKE2AgentImagesDir, name)
 		logger.Log.Infof("[%s] Staging offline bootstrap image %s to %s", conn.GetHost(), name, remotePath)
@@ -870,7 +878,7 @@ func (i *Installer) stageOnlineBootstrapImages(conn Connection) error {
 	}
 
 	arch := detectLocalArch()
-	if !i.multiArch && !conn.IsLocal() {
+	if !conn.IsLocal() {
 		detectedArch, err := detectRemoteArch(conn)
 		if err != nil {
 			return fmt.Errorf("failed to detect remote architecture for online bootstrap images: %w", err)
@@ -931,17 +939,26 @@ func (i *Installer) buildOnlineInstallSummary(installType string) string {
 func (i *Installer) uploadServerConfig(conn Connection, isFirstServer bool, hostName, internalIP, externalIP string) error {
 	logger.Log.Debugf("[%s] Uploading server configuration...", conn.GetHost())
 
-	// Set node configuration
-	i.serverConfig.NodeName = hostName
-	i.serverConfig.NodeIP = internalIP
-	// Only set node-external-ip if it's different from node-ip
-	if externalIP != "" && externalIP != internalIP {
-		i.serverConfig.NodeExternalIP = externalIP
-	} else {
-		i.serverConfig.NodeExternalIP = ""
+	serverConfig := *i.serverConfig
+	if i.multiArch && isFirstServer {
+		arch, err := detectRemoteArch(conn)
+		if err != nil {
+			return fmt.Errorf("failed to detect bootstrap architecture for runtime image: %w", err)
+		}
+		serverConfig.RuntimeImage = bootstrapRuntimeImage(i.version, arch)
 	}
 
-	configContent, err := GenerateServerConfig(i.serverConfig)
+	// Set node configuration
+	serverConfig.NodeName = hostName
+	serverConfig.NodeIP = internalIP
+	// Only set node-external-ip if it's different from node-ip
+	if externalIP != "" && externalIP != internalIP {
+		serverConfig.NodeExternalIP = externalIP
+	} else {
+		serverConfig.NodeExternalIP = ""
+	}
+
+	configContent, err := GenerateServerConfig(&serverConfig)
 	if err != nil {
 		return fmt.Errorf("failed to generate config: %w", err)
 	}
@@ -1295,6 +1312,15 @@ func normalizeArch(arch string) string {
 	default:
 		return ""
 	}
+}
+
+func bootstrapRuntimeArchive(arch string) string {
+	return fmt.Sprintf("rke2-runtime-bootstrap-%s.tar.zst", arch)
+}
+
+func bootstrapRuntimeImage(rke2Version, arch string) string {
+	tag := strings.ReplaceAll(rke2Version, "+", "-")
+	return fmt.Sprintf("docker.io/rancher/rke2-runtime:%s-bootstrap-%s", tag, arch)
 }
 
 // normalizeGoArch normalizes Go's GOARCH to our standard format

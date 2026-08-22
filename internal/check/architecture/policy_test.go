@@ -123,7 +123,7 @@ func TestValidate(t *testing.T) {
 	}
 }
 
-func TestValidateBootstrap(t *testing.T) {
+func TestValidateBootstrapAllowsAnyArchitecture(t *testing.T) {
 	t.Parallel()
 
 	tests := []struct {
@@ -145,7 +145,6 @@ func TestValidateBootstrap(t *testing.T) {
 			name:      "amd64 bootstrap with multiarch",
 			arch:      "x86_64",
 			multiArch: true,
-			wantCode:  CodeBootstrapRequiresARM64,
 		},
 	}
 

@@ -95,6 +95,8 @@ func TestAnalyzeArchAllProducesCompleteDeDuplicatedManifest(t *testing.T) {
 		"rke2.linux-arm64.tar.gz":                    "arm64",
 		"sha256sum-arm64.txt":                        "arm64",
 		"rke2-images-multiarch.tar.zst":              "all",
+		"rke2-runtime-bootstrap-amd64.tar.zst":       "amd64",
+		"rke2-runtime-bootstrap-arm64.tar.zst":       "arm64",
 		"rainbond-images-multiarch.tar.zst":          "all",
 		"cnb-images-multiarch.tar.zst":               "all",
 		"cnb-packages-amd64.tar.zst":                 "amd64",

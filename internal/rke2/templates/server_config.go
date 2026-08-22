@@ -17,6 +17,9 @@ snapshotter: "{{ .Snapshotter }}"
 {{- if .EmbeddedRegistry }}
 embedded-registry: true
 {{- end }}
+{{- if .RuntimeImage }}
+runtime-image: "{{ .RuntimeImage }}"
+{{- end }}
 {{- if .CNI }}
 
 # CNI plugin

@@ -74,6 +74,20 @@ func TestGenerateServerConfigOmitsTLSSANsByDefault(t *testing.T) {
 	}
 }
 
+func TestGenerateServerConfigIncludesRuntimeImage(t *testing.T) {
+	t.Parallel()
+
+	cfg := NewDefaultServerConfig("token")
+	cfg.RuntimeImage = "docker.io/rancher/rke2-runtime:v1.30.4-rke2r1-bootstrap-amd64"
+	out, err := GenerateServerConfig(cfg)
+	if err != nil {
+		t.Fatalf("GenerateServerConfig() error = %v, want nil", err)
+	}
+	if !strings.Contains(out, `runtime-image: "docker.io/rancher/rke2-runtime:v1.30.4-rke2r1-bootstrap-amd64"`) {
+		t.Fatalf("GenerateServerConfig() = %q, want configured runtime image", out)
+	}
+}
+
 func TestGenerateAgentConfigIncludesEmbeddedRegistryWithoutSnapshotter(t *testing.T) {
 	t.Parallel()
 

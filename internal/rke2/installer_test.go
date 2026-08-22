@@ -25,6 +25,7 @@ type scriptedConnection struct {
 	responses map[string][]scriptedResponse
 	commands  []string
 	uploads   []string
+	writes    map[string]string
 }
 
 func (s *scriptedConnection) RunCommand(cmd string) (string, string, error) {
@@ -48,6 +49,10 @@ func (s *scriptedConnection) Upload(localPath, remotePath string) error {
 }
 
 func (s *scriptedConnection) WriteFile(path, content string, mode int) error {
+	if s.writes == nil {
+		s.writes = make(map[string]string)
+	}
+	s.writes[path] = content
 	return nil
 }
 
@@ -406,6 +411,8 @@ func TestPrepareLocalMultiArchCopiesCompleteArtifactSet(t *testing.T) {
 		"rke2.linux-arm64.tar.gz",
 		"sha256sum-arm64.txt",
 		"rke2-images-multiarch.tar.zst",
+		"rke2-runtime-bootstrap-amd64.tar.zst",
+		"rke2-runtime-bootstrap-arm64.tar.zst",
 		"rainbond-images-multiarch.tar.zst",
 	}
 	for _, name := range want {
@@ -451,6 +458,7 @@ func TestInstallRKE2UsingScriptStagesMultiArchImagesOnRemoteBootstrap(t *testing
 		"/tmp/rke2-artifacts/sha256sum-amd64.txt -> /tmp/rke2-artifacts/sha256sum-amd64.txt",
 		"/tmp/rke2-artifacts/install.sh -> /tmp/rke2-artifacts/install.sh",
 		"/tmp/rke2-artifacts/rke2-images-multiarch.tar.zst -> /var/lib/rancher/rke2/agent/images/rke2-images-multiarch.tar.zst",
+		"/tmp/rke2-artifacts/rke2-runtime-bootstrap-amd64.tar.zst -> /var/lib/rancher/rke2/agent/images/rke2-runtime-bootstrap-amd64.tar.zst",
 		"/tmp/rke2-artifacts/rainbond-images-multiarch.tar.zst -> /var/lib/rancher/rke2/agent/images/rainbond-images-multiarch.tar.zst",
 	} {
 		if !containsUpload(conn.uploads, want) {
@@ -475,11 +483,83 @@ func TestInstallRKE2UsingScriptStagesMultiArchImagesOnLocalBootstrap(t *testing.
 	if err := installer.installRKE2UsingScript(conn, "server", true); err != nil {
 		t.Fatalf("installRKE2UsingScript() error = %v", err)
 	}
-	for _, name := range []string{"rke2-images-multiarch.tar.zst", "rainbond-images-multiarch.tar.zst"} {
+	for _, name := range []string{
+		"rke2-images-multiarch.tar.zst",
+		bootstrapRuntimeArchive(detectLocalArch()),
+		"rainbond-images-multiarch.tar.zst",
+	} {
 		want := "cp /tmp/rke2-artifacts/" + name + " /var/lib/rancher/rke2/agent/images/" + name
 		if !containsCommandSubstring(conn.commands, want) {
 			t.Fatalf("commands = %v, want %q", conn.commands, want)
 		}
+	}
+}
+
+func TestUploadServerConfigSetsArchitectureRuntimeOnlyOnMultiArchBootstrap(t *testing.T) {
+	tests := []struct {
+		name          string
+		multiArch     bool
+		bootstrap     bool
+		machineArch   string
+		wantRuntime   string
+		wantArchProbe bool
+	}{
+		{
+			name:          "amd64 multiarch bootstrap",
+			multiArch:     true,
+			bootstrap:     true,
+			machineArch:   "x86_64",
+			wantRuntime:   "docker.io/rancher/rke2-runtime:v1.30.4-rke2r1-bootstrap-amd64",
+			wantArchProbe: true,
+		},
+		{
+			name:          "arm64 multiarch bootstrap",
+			multiArch:     true,
+			bootstrap:     true,
+			machineArch:   "aarch64",
+			wantRuntime:   "docker.io/rancher/rke2-runtime:v1.30.4-rke2r1-bootstrap-arm64",
+			wantArchProbe: true,
+		},
+		{
+			name:        "additional multiarch server",
+			multiArch:   true,
+			machineArch: "x86_64",
+		},
+		{
+			name:      "single architecture bootstrap",
+			bootstrap: true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			conn := &scriptedConnection{
+				host:      "server-1",
+				responses: map[string][]scriptedResponse{},
+			}
+			if tt.machineArch != "" {
+				conn.responses["uname -m"] = []scriptedResponse{{stdout: tt.machineArch + "\n"}}
+			}
+
+			installer := NewInstaller("v1.30.4+rke2r1", "token")
+			installer.SetMultiArch(tt.multiArch)
+			if err := installer.uploadServerConfig(conn, tt.bootstrap, "server-1", "10.0.0.10", "10.0.0.10"); err != nil {
+				t.Fatalf("uploadServerConfig() error = %v", err)
+			}
+
+			config := conn.writes["/tmp/rke2-server-config.yaml"]
+			if tt.wantRuntime != "" {
+				want := `runtime-image: "` + tt.wantRuntime + `"`
+				if !strings.Contains(config, want) {
+					t.Fatalf("config = %q, want %q", config, want)
+				}
+			} else if strings.Contains(config, "runtime-image:") {
+				t.Fatalf("config = %q, did not want runtime-image", config)
+			}
+			if got := containsCommandSubstring(conn.commands, "uname -m"); got != tt.wantArchProbe {
+				t.Fatalf("architecture probe = %t, want %t; commands=%v", got, tt.wantArchProbe, conn.commands)
+			}
+		})
 	}
 }
 

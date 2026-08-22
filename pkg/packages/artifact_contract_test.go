@@ -63,6 +63,20 @@ func TestAnalyzeArchAllArtifactContracts(t *testing.T) {
 			url:       "https://pkg.rainbond.com/rke2/releases/download/v1.30.4+rke2r1/rke2-images-multiarch.tar.zst",
 			localPath: "rke2-images-multiarch.tar.zst",
 		},
+		"rke2-runtime-bootstrap-amd64.tar.zst": {
+			component: "rke2",
+			arch:      "amd64",
+			required:  true,
+			url:       "https://pkg.rainbond.com/rke2/releases/download/v1.30.4+rke2r1/rke2-runtime-bootstrap-amd64.tar.zst",
+			localPath: "rke2-runtime-bootstrap-amd64.tar.zst",
+		},
+		"rke2-runtime-bootstrap-arm64.tar.zst": {
+			component: "rke2",
+			arch:      "arm64",
+			required:  true,
+			url:       "https://pkg.rainbond.com/rke2/releases/download/v1.30.4+rke2r1/rke2-runtime-bootstrap-arm64.tar.zst",
+			localPath: "rke2-runtime-bootstrap-arm64.tar.zst",
+		},
 		"rainbond.tgz": {
 			component: "rainbond",
 			arch:      "all",

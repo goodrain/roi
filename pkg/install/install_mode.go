@@ -37,6 +37,8 @@ func getCoreRequiredOfflineFiles(multiArch bool) []string {
 			"rke2.linux-arm64.tar.gz",
 			"sha256sum-arm64.txt",
 			"rke2-images-multiarch.tar.zst",
+			"rke2-runtime-bootstrap-amd64.tar.zst",
+			"rke2-runtime-bootstrap-arm64.tar.zst",
 			"rainbond-images-multiarch.tar.zst",
 		}
 	}

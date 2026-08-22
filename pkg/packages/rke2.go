@@ -126,7 +126,7 @@ func getMultiArchRKE2Packages(rke2Version string) []Package {
 		)
 	}
 
-	return append(packages, Package{
+	packages = append(packages, Package{
 		Name:      "rke2-images-multiarch.tar.zst",
 		Component: "rke2",
 		Version:   rke2Version,
@@ -137,4 +137,21 @@ func getMultiArchRKE2Packages(rke2Version string) []Package {
 		LocalPath: "rke2-images-multiarch.tar.zst",
 		Required:  true,
 	})
+
+	for _, arch := range []string{"amd64", "arm64"} {
+		name := fmt.Sprintf("rke2-runtime-bootstrap-%s.tar.zst", arch)
+		packages = append(packages, Package{
+			Name:      name,
+			Component: "rke2",
+			Version:   rke2Version,
+			Arch:      arch,
+			URLs: []string{
+				fmt.Sprintf("https://pkg.rainbond.com/rke2/releases/download/%s/%s", rke2Version, name),
+			},
+			LocalPath: name,
+			Required:  true,
+		})
+	}
+
+	return packages
 }

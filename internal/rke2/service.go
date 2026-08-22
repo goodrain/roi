@@ -209,24 +209,31 @@ func (s *Service) prepareOnlineBootstrapImages() error {
 func selectOnlineBootstrapImagePackages(rke2Version, rainbondVersion, arch string, multiArch ...bool) ([]*packages.Package, error) {
 	var selected []*packages.Package
 	requestedArch := arch
-	rke2ImageName := fmt.Sprintf("rke2-images.linux-%s.tar.zst", arch)
+	rke2ImageNames := []string{fmt.Sprintf("rke2-images.linux-%s.tar.zst", arch)}
 	rainbondImageName := fmt.Sprintf("rainbond-images-%s.tar.zst", arch)
 	if len(multiArch) > 0 && multiArch[0] {
 		requestedArch = "all"
-		rke2ImageName = "rke2-images-multiarch.tar.zst"
+		rke2ImageNames = []string{
+			"rke2-images-multiarch.tar.zst",
+			bootstrapRuntimeArchive(arch),
+		}
 		rainbondImageName = "rainbond-images-multiarch.tar.zst"
 	}
 
-	for _, pkg := range packages.GetRKE2Packages(rke2Version, requestedArch) {
-		if pkg.Name == rke2ImageName {
-			copy := pkg
-			selected = append(selected, &copy)
-			break
+	rke2Packages := packages.GetRKE2Packages(rke2Version, requestedArch)
+	for _, imageName := range rke2ImageNames {
+		found := false
+		for _, pkg := range rke2Packages {
+			if pkg.Name == imageName {
+				copy := pkg
+				selected = append(selected, &copy)
+				found = true
+				break
+			}
 		}
-	}
-
-	if len(selected) == 0 {
-		return nil, fmt.Errorf("rke2 bootstrap image package not found for version %s arch %s", rke2Version, arch)
+		if !found {
+			return nil, fmt.Errorf("rke2 bootstrap image package %s not found for version %s arch %s", imageName, rke2Version, arch)
+		}
 	}
 
 	for _, pkg := range packages.GetRainbondPackages(rainbondVersion, requestedArch) {
