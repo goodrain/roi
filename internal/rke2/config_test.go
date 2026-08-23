@@ -118,6 +118,24 @@ func TestGenerateRainbondConfigSetsMaxPods(t *testing.T) {
 	}
 }
 
+func TestGenerateCalicoNodeAddressConfigUsesKubernetesInternalIP(t *testing.T) {
+	t.Parallel()
+
+	out := GenerateCalicoNodeAddressConfig()
+
+	for _, want := range []string{
+		"kind: HelmChartConfig",
+		"name: rke2-calico",
+		"namespace: kube-system",
+		"nodeAddressAutodetectionV4:",
+		"kubernetes: NodeInternalIP",
+	} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("GenerateCalicoNodeAddressConfig() = %q, want substring %q", out, want)
+		}
+	}
+}
+
 func TestGenerateRegistryConfigIncludesEmbeddedMirrorRegistries(t *testing.T) {
 	t.Parallel()
 

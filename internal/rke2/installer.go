@@ -498,6 +498,9 @@ func (i *Installer) InstallServer(conn Connection, isFirstServer bool, hostName,
 
 			// Check if server service is already running
 			if IsServerRunning(conn) {
+				if err := i.uploadBootstrapCalicoNodeAddressConfig(conn, isFirstServer); err != nil {
+					return err
+				}
 				logger.Log.Infof("[%s] RKE2 server is already running, skipping installation", conn.GetHost())
 				return nil
 			}
@@ -513,6 +516,10 @@ func (i *Installer) InstallServer(conn Connection, isFirstServer bool, hostName,
 
 	// Generate and upload config BEFORE installation
 	if err := i.uploadServerConfig(conn, isFirstServer, hostName, internalIP, externalIP); err != nil {
+		return err
+	}
+
+	if err := i.uploadBootstrapCalicoNodeAddressConfig(conn, isFirstServer); err != nil {
 		return err
 	}
 
@@ -539,6 +546,39 @@ func (i *Installer) InstallServer(conn Connection, isFirstServer bool, hostName,
 	}
 
 	logger.Log.Infof("[%s] RKE2 server installed successfully", conn.GetHost())
+	return nil
+}
+
+// uploadBootstrapCalicoNodeAddressConfig configures the cluster-scoped Calico
+// HelmChartConfig from the bootstrap server only.
+func (i *Installer) uploadBootstrapCalicoNodeAddressConfig(conn Connection, isBootstrapServer bool) error {
+	if !isBootstrapServer {
+		return nil
+	}
+
+	return i.uploadCalicoNodeAddressConfig(conn)
+}
+
+// uploadCalicoNodeAddressConfig configures Calico to use the Kubernetes
+// NodeInternalIP when Calico is the selected RKE2 CNI. This avoids unreliable
+// first-found interface selection on multi-homed nodes.
+func (i *Installer) uploadCalicoNodeAddressConfig(conn Connection) error {
+	if i.serverConfig == nil || !strings.EqualFold(strings.TrimSpace(i.serverConfig.CNI), "calico") {
+		return nil
+	}
+
+	configContent := GenerateCalicoNodeAddressConfig()
+
+	const tmpFile = "/tmp/rke2-calico-config.yaml"
+	if err := conn.WriteFile(tmpFile, configContent, 0644); err != nil {
+		return fmt.Errorf("failed to write Calico node address config: %w", err)
+	}
+
+	if _, _, err := conn.RunCommand(fmt.Sprintf("mv %s %s", tmpFile, RKE2CalicoConfigFile)); err != nil {
+		return fmt.Errorf("failed to move Calico node address config: %w", err)
+	}
+
+	logger.Log.Infof("[%s] Calico NodeInternalIP autodetection configuration deployed", conn.GetHost())
 	return nil
 }
 

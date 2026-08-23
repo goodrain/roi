@@ -61,6 +61,12 @@ func GenerateRainbondConfig() (string, error) {
 	return buf.String(), nil
 }
 
+// GenerateCalicoNodeAddressConfig returns the HelmChartConfig that makes
+// Calico select the Kubernetes NodeInternalIP as its underlay address.
+func GenerateCalicoNodeAddressConfig() string {
+	return templates.CalicoNodeAddressConfig
+}
+
 // NewDefaultServerConfig creates a default server configuration
 func NewDefaultServerConfig(token string) *ServerConfig {
 	if token == "" {

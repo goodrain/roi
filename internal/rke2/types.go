@@ -19,6 +19,7 @@ const (
 	// Files
 	RKE2ConfigFile         = "/etc/rancher/rke2/config.yaml"
 	RKE2RainbondConfigFile = "/etc/rancher/rke2/config.yaml.d/00-rbd.yaml"
+	RKE2CalicoConfigFile   = "/var/lib/rancher/rke2/server/manifests/rke2-calico-config.yaml"
 	RKE2TokenFile          = "/var/lib/rancher/rke2/server/token"
 	RKE2KubeconfigFile     = "/etc/rancher/rke2/rke2.yaml"
 

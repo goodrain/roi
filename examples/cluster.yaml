@@ -56,7 +56,7 @@ roleGroups:
 
 # Kubernetes configuration
 kubernetes:
-  # RKE2 CNI plugin. Defaults to canal; set to calico before the first installation if needed.
+  # RKE2 CNI plugin. Defaults to canal; setting calico makes ROI configure Calico to use each node's Kubernetes InternalIP.
   # cni: calico
   # Optional stable IP or DNS hostname used by RKE2 servers and agents to join.
   # Every RKE2 node must be able to resolve and reach this address.

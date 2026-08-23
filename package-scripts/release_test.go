@@ -21,7 +21,6 @@ func TestReleaseSavesPulledPlatformVariant(t *testing.T) {
 	}
 
 	dockerLog := filepath.Join(tmp, "docker.log")
-	dockerState := filepath.Join(tmp, "docker-platform")
 	writeExecutable(t, filepath.Join(binDir, "docker"), `#!/usr/bin/env bash
 set -euo pipefail
 printf '%s\n' "$*" >> "$DOCKER_LOG"
@@ -46,32 +45,22 @@ case "$1" in
       echo "docker pull missing --platform" >&2
       exit 40
     fi
-    printf '%s' "$platform" > "$DOCKER_STATE"
     ;;
   save)
     shift
-    expected="$(cat "$DOCKER_STATE")"
-    has_platform=0
     while [ "$#" -gt 0 ]; do
       case "$1" in
         --platform)
-          shift
-          if [ "${1:-}" = "$expected" ]; then
-            has_platform=1
-          fi
+          echo "docker save must not include --platform" >&2
+          exit 42
           ;;
         --platform=*)
-          if [ "${1#--platform=}" = "$expected" ]; then
-            has_platform=1
-          fi
+          echo "docker save must not include --platform" >&2
+          exit 42
           ;;
       esac
       shift || true
     done
-    if [ "$has_platform" -ne 1 ]; then
-      echo "docker save missing --platform $expected" >&2
-      exit 42
-    fi
     printf 'fake image archive'
     ;;
   rmi)
@@ -109,7 +98,6 @@ exit 0
 	cmd.Env = append(os.Environ(),
 		"PATH="+binDir+string(os.PathListSeparator)+os.Getenv("PATH"),
 		"DOCKER_LOG="+dockerLog,
-		"DOCKER_STATE="+dockerState,
 		"TOS_ACCESS_KEY=test-access-key",
 		"TOS_SECRET_KEY=test-secret-key",
 	)
@@ -123,11 +111,16 @@ exit 0
 		t.Fatalf("read docker log: %v", err)
 	}
 	log := string(logData)
-	if !strings.Contains(log, "save --platform linux/amd64 ") {
-		t.Fatalf("docker save did not target linux/amd64:\n%s", log)
+	for _, platform := range []string{"linux/amd64", "linux/arm64"} {
+		if !strings.Contains(log, "pull --platform "+platform+" ") {
+			t.Fatalf("docker pull did not target %s:\n%s", platform, log)
+		}
 	}
-	if !strings.Contains(log, "save --platform linux/arm64 ") {
-		t.Fatalf("docker save did not target linux/arm64:\n%s", log)
+
+	for _, command := range strings.Split(strings.TrimSpace(log), "\n") {
+		if strings.HasPrefix(command, "save ") && strings.Contains(command, "--platform") {
+			t.Fatalf("docker save must not include --platform:\n%s", command)
+		}
 	}
 }
 

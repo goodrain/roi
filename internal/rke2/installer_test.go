@@ -26,6 +26,7 @@ type scriptedConnection struct {
 	commands  []string
 	uploads   []string
 	writes    map[string]string
+	writeErr  error
 }
 
 func (s *scriptedConnection) RunCommand(cmd string) (string, string, error) {
@@ -49,6 +50,9 @@ func (s *scriptedConnection) Upload(localPath, remotePath string) error {
 }
 
 func (s *scriptedConnection) WriteFile(path, content string, mode int) error {
+	if s.writeErr != nil {
+		return s.writeErr
+	}
 	if s.writes == nil {
 		s.writes = make(map[string]string)
 	}
@@ -661,6 +665,129 @@ func TestInstallRKE2UsingScriptSkipsSelfUploadForLocalBootstrapNode(t *testing.T
 	}
 	if !containsCommandSubstring(conn.commands, "INSTALL_RKE2_ARTIFACT_PATH=/tmp/rke2-artifacts") {
 		t.Fatalf("commands=%v, want offline artifact path command", conn.commands)
+	}
+}
+
+func TestUploadBootstrapCalicoNodeAddressConfigWritesConfig(t *testing.T) {
+	logger.InitForTest()
+
+	conn := &scriptedConnection{host: "master1"}
+	installer := NewInstallerWithMirror("v1.30.4+rke2r1", "token", RKE2BinaryURLCN)
+	installer.serverConfig.CNI = "calico"
+
+	if err := installer.uploadBootstrapCalicoNodeAddressConfig(conn, true); err != nil {
+		t.Fatalf("uploadBootstrapCalicoNodeAddressConfig() error = %v, want nil", err)
+	}
+
+	config, ok := conn.writes["/tmp/rke2-calico-config.yaml"]
+	if !ok {
+		t.Fatalf("writes = %#v, want Calico HelmChartConfig", conn.writes)
+	}
+	if !strings.Contains(config, "kubernetes: NodeInternalIP") {
+		t.Fatalf("Calico HelmChartConfig = %q, want NodeInternalIP autodetection", config)
+	}
+	if !containsCommandSubstring(conn.commands, "mv /tmp/rke2-calico-config.yaml /var/lib/rancher/rke2/server/manifests/rke2-calico-config.yaml") {
+		t.Fatalf("commands = %v, want Calico HelmChartConfig moved into RKE2 manifests", conn.commands)
+	}
+}
+
+func TestInstallServerWritesCalicoNodeAddressConfigWhenServerIsAlreadyRunning(t *testing.T) {
+	logger.InitForTest()
+
+	conn := &scriptedConnection{
+		host: "master1",
+		responses: map[string][]scriptedResponse{
+			"rke2 --version 2>/dev/null | head -1": {{stdout: "rke2 version v1.30.4+rke2r1\n"}},
+			"systemctl is-active rke2-server":      {{stdout: "active\n"}},
+		},
+	}
+	installer := NewInstallerWithMirror("v1.30.4+rke2r1", "token", RKE2BinaryURLCN)
+	installer.SetPackageMode("online")
+	installer.serverConfig.CNI = "calico"
+
+	if err := installer.InstallServer(conn, true, "master1", "192.168.1.10", "192.168.1.10"); err != nil {
+		t.Fatalf("InstallServer() error = %v, want nil", err)
+	}
+	if _, ok := conn.writes["/tmp/rke2-calico-config.yaml"]; !ok {
+		t.Fatalf("writes = %#v, want Calico HelmChartConfig for running server", conn.writes)
+	}
+	if containsCommandSubstring(conn.commands, "INSTALL_RKE2_TYPE='server'") {
+		t.Fatalf("commands = %v, did not want RKE2 reinstall", conn.commands)
+	}
+}
+
+func TestInstallServerSkipsCalicoNodeAddressConfigForOtherCNIs(t *testing.T) {
+	logger.InitForTest()
+
+	conn := &scriptedConnection{
+		host: "master1",
+		responses: map[string][]scriptedResponse{
+			"which rke2 2>/dev/null": {{err: errors.New("not found")}},
+		},
+	}
+	installer := NewInstallerWithMirror("v1.30.4+rke2r1", "token", RKE2BinaryURLCN)
+	installer.SetPackageMode("online")
+
+	if err := installer.InstallServer(conn, false, "master1", "192.168.1.10", "192.168.1.10"); err != nil {
+		t.Fatalf("InstallServer() error = %v, want nil", err)
+	}
+	if _, ok := conn.writes["/tmp/rke2-calico-config.yaml"]; ok {
+		t.Fatalf("writes = %#v, did not want Calico HelmChartConfig for Canal", conn.writes)
+	}
+}
+
+func TestUploadBootstrapCalicoNodeAddressConfigSkipsNonBootstrapServer(t *testing.T) {
+	conn := &scriptedConnection{host: "master2"}
+	installer := NewInstallerWithMirror("v1.30.4+rke2r1", "token", RKE2BinaryURLCN)
+	installer.serverConfig.CNI = "calico"
+
+	if err := installer.uploadBootstrapCalicoNodeAddressConfig(conn, false); err != nil {
+		t.Fatalf("uploadBootstrapCalicoNodeAddressConfig() error = %v, want nil", err)
+	}
+	if _, ok := conn.writes["/tmp/rke2-calico-config.yaml"]; ok {
+		t.Fatalf("writes = %#v, did not want Calico HelmChartConfig on non-bootstrap server", conn.writes)
+	}
+}
+
+func TestUploadCalicoNodeAddressConfigReportsWriteFailure(t *testing.T) {
+	conn := &scriptedConnection{
+		host:     "master1",
+		writeErr: errors.New("disk is read-only"),
+	}
+	installer := NewInstaller("v1.30.4+rke2r1", "token")
+	installer.serverConfig.CNI = "calico"
+
+	err := installer.uploadCalicoNodeAddressConfig(conn)
+	if err == nil || !strings.Contains(err.Error(), "failed to write Calico node address config") {
+		t.Fatalf("uploadCalicoNodeAddressConfig() error = %v, want write failure", err)
+	}
+}
+
+func TestUploadCalicoNodeAddressConfigSkipsNonCalicoCNI(t *testing.T) {
+	conn := &scriptedConnection{host: "master1"}
+	installer := NewInstaller("v1.30.4+rke2r1", "token")
+
+	if err := installer.uploadCalicoNodeAddressConfig(conn); err != nil {
+		t.Fatalf("uploadCalicoNodeAddressConfig() error = %v, want nil", err)
+	}
+	if len(conn.writes) != 0 {
+		t.Fatalf("writes = %#v, did not want Calico HelmChartConfig for Canal", conn.writes)
+	}
+}
+
+func TestUploadCalicoNodeAddressConfigReportsMoveFailure(t *testing.T) {
+	conn := &scriptedConnection{
+		host: "master1",
+		responses: map[string][]scriptedResponse{
+			"mv /tmp/rke2-calico-config.yaml": {{err: errors.New("permission denied")}},
+		},
+	}
+	installer := NewInstaller("v1.30.4+rke2r1", "token")
+	installer.serverConfig.CNI = "calico"
+
+	err := installer.uploadCalicoNodeAddressConfig(conn)
+	if err == nil || !strings.Contains(err.Error(), "failed to move Calico node address config") {
+		t.Fatalf("uploadCalicoNodeAddressConfig() error = %v, want move failure", err)
 	}
 }
 
