@@ -184,7 +184,7 @@ func (s *Service) prepareOnlineBootstrapImages() error {
 	}
 
 	arch := detectLocalArch()
-	imagePkgs, err := selectOnlineBootstrapImagePackages(s.installer.version, s.cluster.Rainbond.Version, arch, s.multiArch)
+	imagePkgs, err := selectOnlineBootstrapImagePackages(s.installer.version, s.cluster.Rainbond.Version, arch, s.cluster.Kubernetes.CNI, s.multiArch)
 	if err != nil {
 		return err
 	}
@@ -206,7 +206,7 @@ func (s *Service) prepareOnlineBootstrapImages() error {
 	return nil
 }
 
-func selectOnlineBootstrapImagePackages(rke2Version, rainbondVersion, arch string, multiArch ...bool) ([]*packages.Package, error) {
+func selectOnlineBootstrapImagePackages(rke2Version, rainbondVersion, arch, cni string, multiArch ...bool) ([]*packages.Package, error) {
 	var selected []*packages.Package
 	requestedArch := arch
 	rke2ImageNames := []string{fmt.Sprintf("rke2-images.linux-%s.tar.zst", arch)}
@@ -215,9 +215,14 @@ func selectOnlineBootstrapImagePackages(rke2Version, rainbondVersion, arch strin
 		requestedArch = "all"
 		rke2ImageNames = []string{
 			"rke2-images-multiarch.tar.zst",
-			bootstrapRuntimeArchive(arch),
 		}
 		rainbondImageName = "rainbond-images-multiarch.tar.zst"
+	}
+	if packages.CNIRequiresCalicoImages(cni) {
+		rke2ImageNames = append(rke2ImageNames, packages.CalicoImagePackageName(requestedArch))
+	}
+	if requestedArch == "all" {
+		rke2ImageNames = append(rke2ImageNames, bootstrapRuntimeArchive(arch))
 	}
 
 	rke2Packages := packages.GetRKE2Packages(rke2Version, requestedArch)

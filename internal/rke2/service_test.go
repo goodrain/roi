@@ -1,6 +1,7 @@
 package rke2
 
 import (
+	"reflect"
 	"strings"
 	"testing"
 
@@ -198,6 +199,73 @@ func TestPrepareLocalOnlineMultiArchSelectsMultiArchBootstrapImages(t *testing.T
 		if downloaded[i] != want[i] {
 			t.Fatalf("downloaded[%d] = %q, want %q", i, downloaded[i], want[i])
 		}
+	}
+}
+
+func TestPrepareLocalOnlineCalicoSelectsArchitectureSpecificCalicoImage(t *testing.T) {
+	logger.InitForTest()
+
+	cluster := &v1alpha1.Cluster{
+		Hosts: []v1alpha1.HostConfig{{
+			Name: "localhost", Address: "127.0.0.1", InternalAddress: "127.0.0.1", User: "root",
+		}},
+		RoleGroups: v1alpha1.RoleGroups{Master: []string{"localhost"}, Etcd: []string{"localhost"}},
+	}
+	cluster.ApplyDefaults()
+	cluster.Kubernetes.CNI = "calico"
+
+	service := NewService(cluster, "online")
+	service.onlineBootstrapDir = t.TempDir()
+	var downloaded []string
+	service.downloadPackage = func(pkg *packages.Package, outputDir string) error {
+		downloaded = append(downloaded, pkg.Name)
+		return nil
+	}
+
+	if err := service.PrepareLocal(); err != nil {
+		t.Fatalf("PrepareLocal() error = %v", err)
+	}
+	want := []string{
+		"rke2-images.linux-" + detectLocalArch() + ".tar.zst",
+		"rke2-images-calico.linux-" + detectLocalArch() + ".tar.zst",
+		"rainbond-images-" + detectLocalArch() + ".tar.zst",
+	}
+	if !reflect.DeepEqual(downloaded, want) {
+		t.Fatalf("downloaded = %v, want %v", downloaded, want)
+	}
+}
+
+func TestPrepareLocalOnlineMultiArchCalicoSelectsMultiArchCalicoImage(t *testing.T) {
+	logger.InitForTest()
+
+	cluster := &v1alpha1.Cluster{
+		Hosts: []v1alpha1.HostConfig{{
+			Name: "localhost", Address: "127.0.0.1", InternalAddress: "127.0.0.1", User: "root",
+		}},
+		RoleGroups: v1alpha1.RoleGroups{Master: []string{"localhost"}, Etcd: []string{"localhost"}},
+	}
+	cluster.ApplyDefaults()
+	cluster.Kubernetes.CNI = "calico"
+
+	service := NewService(cluster, "online", true)
+	service.onlineBootstrapDir = t.TempDir()
+	var downloaded []string
+	service.downloadPackage = func(pkg *packages.Package, outputDir string) error {
+		downloaded = append(downloaded, pkg.Name)
+		return nil
+	}
+
+	if err := service.PrepareLocal(); err != nil {
+		t.Fatalf("PrepareLocal() error = %v", err)
+	}
+	want := []string{
+		"rke2-images-multiarch.tar.zst",
+		"rke2-images-calico-multiarch.tar.zst",
+		bootstrapRuntimeArchive(detectLocalArch()),
+		"rainbond-images-multiarch.tar.zst",
+	}
+	if !reflect.DeepEqual(downloaded, want) {
+		t.Fatalf("downloaded = %v, want %v", downloaded, want)
 	}
 }
 

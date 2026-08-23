@@ -16,6 +16,7 @@ import (
 
 	"github.com/rainbond/rainbond-offline-installer/internal/rke2/diagnostics"
 	"github.com/rainbond/rainbond-offline-installer/pkg/logger"
+	"github.com/rainbond/rainbond-offline-installer/pkg/packages"
 	"github.com/rainbond/rainbond-offline-installer/pkg/version"
 )
 
@@ -212,25 +213,35 @@ func (i *Installer) PrepareLocal() error {
 
 func (i *Installer) requiredOfflineArtifacts(arch string) []string {
 	if i.multiArch {
-		return []string{
+		artifacts := []string{
 			"install.sh",
 			"rke2.linux-amd64.tar.gz",
 			"sha256sum-amd64.txt",
 			"rke2.linux-arm64.tar.gz",
 			"sha256sum-arm64.txt",
 			"rke2-images-multiarch.tar.zst",
+		}
+		if packages.CNIRequiresCalicoImages(i.serverConfig.CNI) {
+			artifacts = append(artifacts, packages.CalicoImagePackageName("all"))
+		}
+		return append(artifacts,
 			"rke2-runtime-bootstrap-amd64.tar.zst",
 			"rke2-runtime-bootstrap-arm64.tar.zst",
 			"rainbond-images-multiarch.tar.zst",
-		}
+		)
 	}
 
-	return []string{
+	artifacts := []string{
 		fmt.Sprintf("rke2.linux-%s.tar.gz", arch),
 		fmt.Sprintf("rke2-images.linux-%s.tar.zst", arch),
+	}
+	if packages.CNIRequiresCalicoImages(i.serverConfig.CNI) {
+		artifacts = append(artifacts, packages.CalicoImagePackageName(arch))
+	}
+	return append(artifacts,
 		fmt.Sprintf("rainbond-images-%s.tar.zst", arch),
 		"install.sh",
-	}
+	)
 }
 
 // copyFile copies a file from src to dst
@@ -694,8 +705,11 @@ func (i *Installer) installRKE2UsingScript(conn Connection, installType string, 
 		if includeOfflineImages && !i.multiArch {
 			artifacts = append(artifacts,
 				fmt.Sprintf("rke2-images.linux-%s.tar.zst", arch),
-				fmt.Sprintf("rainbond-images-%s.tar.zst", arch),
 			)
+			if packages.CNIRequiresCalicoImages(i.serverConfig.CNI) {
+				artifacts = append(artifacts, packages.CalicoImagePackageName(arch))
+			}
+			artifacts = append(artifacts, fmt.Sprintf("rainbond-images-%s.tar.zst", arch))
 		}
 
 		for _, artifact := range artifacts {
@@ -787,11 +801,14 @@ func (i *Installer) stageOfflineBootstrapImages(conn Connection, arch string) er
 		return fmt.Errorf("failed to create offline bootstrap image directory: %w", err)
 	}
 
-	for _, name := range []string{
+	images := []string{
 		"rke2-images-multiarch.tar.zst",
-		bootstrapRuntimeArchive(arch),
-		"rainbond-images-multiarch.tar.zst",
-	} {
+	}
+	if packages.CNIRequiresCalicoImages(i.serverConfig.CNI) {
+		images = append(images, packages.CalicoImagePackageName("all"))
+	}
+	images = append(images, bootstrapRuntimeArchive(arch), "rainbond-images-multiarch.tar.zst")
+	for _, name := range images {
 		localPath := filepath.Join(i.artifactsDir, name)
 		remotePath := filepath.Join(RKE2AgentImagesDir, name)
 		logger.Log.Infof("[%s] Staging offline bootstrap image %s to %s", conn.GetHost(), name, remotePath)
@@ -886,7 +903,7 @@ func (i *Installer) stageOnlineBootstrapImages(conn Connection) error {
 		arch = detectedArch
 	}
 
-	imagePkgs, err := selectOnlineBootstrapImagePackages(i.version, i.rainbondVersion, arch, i.multiArch)
+	imagePkgs, err := selectOnlineBootstrapImagePackages(i.version, i.rainbondVersion, arch, i.serverConfig.CNI, i.multiArch)
 	if err != nil {
 		return err
 	}

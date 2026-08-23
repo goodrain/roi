@@ -472,6 +472,53 @@ func TestInstallRKE2UsingScriptStagesMultiArchImagesOnRemoteBootstrap(t *testing
 	}
 }
 
+func TestInstallRKE2UsingScriptStagesSingleArchCalicoImageOnRemoteBootstrap(t *testing.T) {
+	logger.InitForTest()
+
+	conn := &scriptedConnection{
+		host: "master1",
+		responses: map[string][]scriptedResponse{
+			"uname -m": {{stdout: "x86_64\n"}},
+		},
+	}
+	installer := NewInstaller("v1.30.4+rke2r1", "token")
+	installer.SetPackageMode("offline")
+	installer.serverConfig.CNI = "calico"
+
+	if err := installer.installRKE2UsingScript(conn, "server", true); err != nil {
+		t.Fatalf("installRKE2UsingScript() error = %v", err)
+	}
+
+	want := "/tmp/rke2-artifacts/rke2-images-calico.linux-amd64.tar.zst -> /tmp/rke2-artifacts/rke2-images-calico.linux-amd64.tar.zst"
+	if !containsUpload(conn.uploads, want) {
+		t.Fatalf("uploads = %v, want %q", conn.uploads, want)
+	}
+}
+
+func TestInstallRKE2UsingScriptStagesMultiArchCalicoImageOnRemoteBootstrap(t *testing.T) {
+	logger.InitForTest()
+
+	conn := &scriptedConnection{
+		host: "master1",
+		responses: map[string][]scriptedResponse{
+			"uname -m": {{stdout: "x86_64\n"}},
+		},
+	}
+	installer := NewInstaller("v1.30.4+rke2r1", "token")
+	installer.SetPackageMode("offline")
+	installer.SetMultiArch(true)
+	installer.serverConfig.CNI = "calico"
+
+	if err := installer.installRKE2UsingScript(conn, "server", true); err != nil {
+		t.Fatalf("installRKE2UsingScript() error = %v", err)
+	}
+
+	want := "/tmp/rke2-artifacts/rke2-images-calico-multiarch.tar.zst -> /var/lib/rancher/rke2/agent/images/rke2-images-calico-multiarch.tar.zst"
+	if !containsUpload(conn.uploads, want) {
+		t.Fatalf("uploads = %v, want %q", conn.uploads, want)
+	}
+}
+
 func TestInstallRKE2UsingScriptStagesMultiArchImagesOnLocalBootstrap(t *testing.T) {
 	logger.InitForTest()
 

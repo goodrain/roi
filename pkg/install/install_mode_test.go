@@ -137,6 +137,54 @@ func TestValidatePackageModeMultiArchRequiresCompleteArtifactSet(t *testing.T) {
 	}
 }
 
+func TestRequiredOfflineFilesRequireCalicoImageOnlyForCalicoCNI(t *testing.T) {
+	logger.InitForTest()
+
+	tests := []struct {
+		name      string
+		cni       string
+		multiArch bool
+		want      string
+	}{
+		{
+			name: "single architecture calico",
+			cni:  "calico",
+			want: "rke2-images-calico.linux-" + detectLocalArch() + ".tar.zst",
+		},
+		{
+			name:      "multi architecture calico",
+			cni:       "calico",
+			multiArch: true,
+			want:      "rke2-images-calico-multiarch.tar.zst",
+		},
+		{
+			name: "canal does not require calico images",
+			cni:  "canal",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cluster := v1alpha1.GenerateSingleNodeConfig("172.16.0.169", "root", "node1")
+			cluster.ApplyDefaults()
+			cluster.Kubernetes.CNI = tt.cni
+
+			required := getRequiredOfflineFiles(cluster, tt.multiArch)
+			if tt.want == "" {
+				for _, name := range required {
+					if strings.Contains(name, "images-calico") {
+						t.Fatalf("required files = %v, did not want a Calico image for CNI %q", required, tt.cni)
+					}
+				}
+				return
+			}
+			if !containsString(required, tt.want) {
+				t.Fatalf("required files = %v, want %q", required, tt.want)
+			}
+		})
+	}
+}
+
 func TestNewExecutorMultiArchRejectsSingleArchOfflinePackages(t *testing.T) {
 	logger.InitForTest()
 

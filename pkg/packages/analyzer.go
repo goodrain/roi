@@ -47,7 +47,7 @@ func (a *Analyzer) Analyze() (*PackageManifest, error) {
 	manifest := NewManifest()
 
 	// 1. RKE2 包（必需）
-	rke2Pkgs := GetRKE2Packages(a.cluster.Kubernetes.Version, a.arch)
+	rke2Pkgs := a.getRKE2Packages()
 	manifest.AddPackages(rke2Pkgs)
 
 	// 2. 存储包
@@ -94,7 +94,7 @@ func (a *Analyzer) AnalyzeComponents(components []string) (*PackageManifest, err
 
 	// RKE2
 	if componentMap["rke2"] {
-		rke2Pkgs := GetRKE2Packages(a.cluster.Kubernetes.Version, a.arch)
+		rke2Pkgs := a.getRKE2Packages()
 		manifest.AddPackages(rke2Pkgs)
 	}
 
@@ -128,6 +128,22 @@ func (a *Analyzer) AnalyzeComponents(components []string) (*PackageManifest, err
 	}
 
 	return manifest, nil
+}
+
+func (a *Analyzer) getRKE2Packages() []Package {
+	pkgs := GetRKE2Packages(a.cluster.Kubernetes.Version, a.arch)
+	if !CNIRequiresCalicoImages(a.cluster.Kubernetes.CNI) {
+		return pkgs
+	}
+
+	calicoPackageName := CalicoImagePackageName(a.arch)
+	for i := range pkgs {
+		if pkgs[i].Name == calicoPackageName {
+			pkgs[i].Required = true
+			break
+		}
+	}
+	return pkgs
 }
 
 func validateDownloadArch(arch string) error {

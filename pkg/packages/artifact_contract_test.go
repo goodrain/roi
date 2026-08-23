@@ -63,6 +63,13 @@ func TestAnalyzeArchAllArtifactContracts(t *testing.T) {
 			url:       "https://pkg.rainbond.com/rke2/releases/download/v1.30.4+rke2r1/rke2-images-multiarch.tar.zst",
 			localPath: "rke2-images-multiarch.tar.zst",
 		},
+		"rke2-images-calico-multiarch.tar.zst": {
+			component: "rke2",
+			arch:      "all",
+			required:  false,
+			url:       "https://pkg.rainbond.com/rke2/releases/download/v1.30.4+rke2r1/rke2-images-calico-multiarch.tar.zst",
+			localPath: "rke2-images-calico-multiarch.tar.zst",
+		},
 		"rke2-runtime-bootstrap-amd64.tar.zst": {
 			component: "rke2",
 			arch:      "amd64",
@@ -147,6 +154,13 @@ func TestAnalyzeNativeArchitectureArtifactContracts(t *testing.T) {
 					required:  true,
 					url:       fmt.Sprintf("https://pkg.rainbond.com/rke2/releases/download/v1.30.4+rke2r1/rke2-images.linux-%s.tar.zst", arch),
 					localPath: fmt.Sprintf("rke2-images.linux-%s.tar.zst", arch),
+				},
+				fmt.Sprintf("rke2-images-calico.linux-%s.tar.zst", arch): {
+					component: "rke2",
+					arch:      arch,
+					required:  false,
+					url:       fmt.Sprintf("https://pkg.rainbond.com/rke2/releases/download/v1.30.4+rke2r1/rke2-images-calico.linux-%s.tar.zst", arch),
+					localPath: fmt.Sprintf("rke2-images-calico.linux-%s.tar.zst", arch),
 				},
 				fmt.Sprintf("sha256sum-%s.txt", arch): {
 					component: "rke2",

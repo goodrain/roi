@@ -2,6 +2,7 @@ package packages
 
 import (
 	"fmt"
+	"strings"
 
 	"github.com/rainbond/rainbond-offline-installer/pkg/version"
 )
@@ -65,6 +66,9 @@ func GetRKE2Packages(rke2Version, arch string) []Package {
 			Size:      0, // fetched from server
 			Required:  true,
 		},
+
+		// Calico CNI 镜像包。roi download 始终下载，安装时仅 Calico CNI 必需。
+		newCalicoImagePackage(rke2Version, arch),
 
 		// SHA256 校验文件 (根据架构选择)
 		{
@@ -138,6 +142,8 @@ func getMultiArchRKE2Packages(rke2Version string) []Package {
 		Required:  true,
 	})
 
+	packages = append(packages, newCalicoImagePackage(rke2Version, "all"))
+
 	for _, arch := range []string{"amd64", "arm64"} {
 		name := fmt.Sprintf("rke2-runtime-bootstrap-%s.tar.zst", arch)
 		packages = append(packages, Package{
@@ -154,4 +160,38 @@ func getMultiArchRKE2Packages(rke2Version string) []Package {
 	}
 
 	return packages
+}
+
+// CalicoImagePackageName returns the Calico image archive name for a download architecture.
+func CalicoImagePackageName(arch string) string {
+	if arch == "all" {
+		return "rke2-images-calico-multiarch.tar.zst"
+	}
+	return fmt.Sprintf("rke2-images-calico.linux-%s.tar.zst", arch)
+}
+
+// CNIRequiresCalicoImages reports whether the configured RKE2 CNI includes Calico.
+func CNIRequiresCalicoImages(cni string) bool {
+	for _, plugin := range strings.Split(strings.ToLower(cni), ",") {
+		if strings.TrimSpace(plugin) == "calico" {
+			return true
+		}
+	}
+	return false
+}
+
+func newCalicoImagePackage(rke2Version, arch string) Package {
+	name := CalicoImagePackageName(arch)
+
+	return Package{
+		Name:      name,
+		Component: "rke2",
+		Version:   rke2Version,
+		Arch:      arch,
+		URLs: []string{
+			fmt.Sprintf("https://pkg.rainbond.com/rke2/releases/download/%s/%s", rke2Version, name),
+		},
+		LocalPath: name,
+		Required:  false,
+	}
 }
