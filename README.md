@@ -273,7 +273,7 @@ roi up --prune-nodes worker-2
 - bare `roi up` 不会再根据 `cluster.yaml` 的节点变更自动扩缩容。
 - 如果 ROI 检测到 live cluster 和 `cluster.yaml` 存在节点 diff，会直接提示重新使用 `--add-nodes`、`--prune-nodes`，或二者组合。
 - `--add-nodes` 和 `--prune-nodes` 可组合用于同一次节点替换，但都不能和 `--stage`、`--single` 组合。
-- 使用 `--prune-nodes` 时，请先把节点从 `roleGroups` 移除，但保留 `hosts` 中的 SSH 信息；ROI 需要复用该节点的地址、用户和密码完成下线与卸载。
+- 使用 `--prune-nodes` 时无需预先编辑 `cluster.yaml`；目标节点应继续保留在 `hosts` 和 `roleGroups` 中。执行前 ROI 会将原配置备份为 `cluster.yaml.before-prune-nodes`，完成下线后自动清理节点引用，并在有效配置顶部注释已删除的节点名。
 - 离线扩容时，执行机本地必须已有 `offline-packages/` 中的 RKE2/Rainbond 离线包；如果集群启用了 NFS，共享存储目标节点还必须预先安装 `nfs-utils` 或 `nfs-common`。
 
 ## 📚 详细文档
@@ -331,7 +331,8 @@ roi up --stage rke2,nfs,rainbond
 - `--add-nodes` 和 `--prune-nodes` 只用于已有 live cluster 的扩缩容，不会触发整套安装 phase
 - `--add-nodes` 和 `--prune-nodes` 必须显式指定节点名，ROI 不会自动替你选择所有变更节点
 - 节点替换场景可同时传入 `--add-nodes` 和 `--prune-nodes`
-- 使用 `--prune-nodes` 时，先从 `roleGroups` 中移除目标节点，但保留 `hosts` 条目，直到节点完成下线
+- 使用 `--prune-nodes` 时保持 `cluster.yaml` 原样；命令开始前会生成 `<配置文件>.before-prune-nodes` 原样备份。每个节点成功下线后，ROI 会自动从 `hosts` 和全部 `roleGroups` 中移除该节点，并在文件顶部累计 `# ROI pruned nodes: ...` 注释
+- `--prune-nodes` 仅允许删除 RKE2 worker agent；control-plane、etcd 和内置 NFS 节点会被安全检查阻止
 
 #### roi recover-config - 恢复 cluster.yaml
 

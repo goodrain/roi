@@ -1,6 +1,7 @@
 package install
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/rainbond/rainbond-offline-installer/pkg/cluster/status"
@@ -109,16 +110,34 @@ func TestBuildExecutionPlan(t *testing.T) {
 		}
 	})
 
-	t.Run("prune target still present in config becomes blocked", func(t *testing.T) {
+	t.Run("explicit prune target may remain in config", func(t *testing.T) {
 		plan := BuildExecutionPlan(testSnapshotWithWorkers(), &ConfigDiff{
+			ExistingNodes: []string{"worker-2"},
+		}, nil, []string{"worker-2"})
+
+		if plan.Mode != PlanPrune {
+			t.Fatalf("plan.Mode = %q, want %q", plan.Mode, PlanPrune)
+		}
+		if len(plan.Items) != 1 || plan.Items[0].Action != "prune" {
+			t.Fatalf("plan.Items = %#v, want a single prune action", plan.Items)
+		}
+	})
+
+	t.Run("unknown live role reports detected role", func(t *testing.T) {
+		snapshot := testSnapshotWithWorkers()
+		liveNode := snapshot.Nodes["worker-2"]
+		liveNode.RKE2Role = "unknown"
+		snapshot.Nodes["worker-2"] = liveNode
+
+		plan := BuildExecutionPlan(snapshot, &ConfigDiff{
 			ExistingNodes: []string{"worker-2"},
 		}, nil, []string{"worker-2"})
 
 		if plan.Mode != PlanBlocked {
 			t.Fatalf("plan.Mode = %q, want %q", plan.Mode, PlanBlocked)
 		}
-		if len(plan.Blockers) == 0 {
-			t.Fatal("plan.Blockers = empty, want blocker when target remains in config")
+		if len(plan.Blockers) != 1 || !strings.Contains(plan.Blockers[0], `detected RKE2 role "unknown"`) {
+			t.Fatalf("plan.Blockers = %#v, want detected unknown role", plan.Blockers)
 		}
 	})
 
@@ -151,7 +170,7 @@ func TestBuildExecutionPlan(t *testing.T) {
 
 		if plan.Mode != PlanBlocked {
 			t.Fatalf("plan.Mode = %q, want %q", plan.Mode, PlanBlocked)
-			}
+		}
 		if len(plan.Blockers) == 0 {
 			t.Fatal("plan.Blockers = empty, want blocker for server prune")
 		}

@@ -479,6 +479,89 @@ func TestSelectPruneNodeRequiresHostCredentialsInConfig(t *testing.T) {
 	}
 }
 
+func TestSelectPruneNodeRejectsInternalNFSServer(t *testing.T) {
+	cluster := &v1alpha1.Cluster{
+		Hosts: []v1alpha1.HostConfig{
+			{Name: "worker1", Address: "10.0.0.11", InternalAddress: "10.0.0.11", User: "root", Password: "secret"},
+		},
+		RoleGroups: v1alpha1.RoleGroups{
+			Worker:    []string{"worker1"},
+			NFSServer: []string{"worker1"},
+		},
+	}
+
+	snapshot := &clusterstatus.ClusterSnapshot{
+		Exists: true,
+		Nodes: map[string]clusterstatus.LiveNode{
+			"worker1": {
+				Name:       "worker1",
+				InternalIP: "10.0.0.11",
+				Registered: true,
+				Ready:      true,
+				RKE2Role:   "agent",
+			},
+		},
+	}
+
+	_, err := selectPruneTargets(cluster, snapshot, []string{"worker1"})
+	if err == nil {
+		t.Fatal("selectPruneTargets() = nil, want internal NFS safety error")
+	}
+	if !strings.Contains(err.Error(), "internal NFS server") {
+		t.Fatalf("selectPruneTargets() error = %q, want internal NFS server", err)
+	}
+}
+
+func TestSelectPruneNodeRejectsConfiguredServerRole(t *testing.T) {
+	cluster := &v1alpha1.Cluster{
+		Hosts: []v1alpha1.HostConfig{
+			{Name: "server1", Address: "10.0.0.10", InternalAddress: "10.0.0.10", User: "root", Password: "secret"},
+		},
+		RoleGroups: v1alpha1.RoleGroups{
+			Etcd:   []string{"server1"},
+			Master: []string{"server1"},
+			Worker: []string{"server1"},
+		},
+	}
+	snapshot := &clusterstatus.ClusterSnapshot{
+		Exists: true,
+		Nodes: map[string]clusterstatus.LiveNode{
+			"server1": {Name: "server1", RKE2Role: "agent"},
+		},
+	}
+
+	_, err := selectPruneTargets(cluster, snapshot, []string{"server1"})
+	if err == nil {
+		t.Fatal("selectPruneTargets() = nil, want configured server safety error")
+	}
+	if !strings.Contains(err.Error(), "control-plane or etcd") {
+		t.Fatalf("selectPruneTargets() error = %q, want configured server role", err)
+	}
+}
+
+func TestSelectPruneNodeReportsUnknownLiveRole(t *testing.T) {
+	cluster := &v1alpha1.Cluster{
+		Hosts: []v1alpha1.HostConfig{
+			{Name: "worker1", Address: "10.0.0.11", InternalAddress: "10.0.0.11", User: "root", Password: "secret"},
+		},
+	}
+
+	snapshot := &clusterstatus.ClusterSnapshot{
+		Exists: true,
+		Nodes: map[string]clusterstatus.LiveNode{
+			"worker1": {Name: "worker1", RKE2Role: "unknown"},
+		},
+	}
+
+	_, err := selectPruneTargets(cluster, snapshot, []string{"worker1"})
+	if err == nil {
+		t.Fatal("selectPruneTargets() = nil, want unknown role error")
+	}
+	if !strings.Contains(err.Error(), `detected RKE2 role "unknown"`) {
+		t.Fatalf("selectPruneTargets() error = %q, want detected unknown role", err)
+	}
+}
+
 func TestAddNodesLogsCompactSectionsAndNodeContext(t *testing.T) {
 	logger.InitForTest()
 

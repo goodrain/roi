@@ -158,6 +158,13 @@ func parsePruneNodes(raw string) []string {
 	return parseNodeList(raw)
 }
 
+func explainPruneConfigLoadError(err error, pruneTargets []string) error {
+	if err == nil || len(pruneTargets) == 0 {
+		return err
+	}
+	return fmt.Errorf("%w\nfor --prune-nodes, keep %s in both hosts and roleGroups; ROI needs the host SSH credentials and automatically removes successfully pruned nodes from cluster.yaml", err, strings.Join(pruneTargets, ","))
+}
+
 func validateLifecycleFlags() error {
 	if upMultiArch && upSingleMode {
 		return fmt.Errorf("--multiarch cannot be combined with --single")
@@ -274,7 +281,7 @@ func renderLifecycleBlocker(plan *install.ExecutionPlan, diff *addnode.NodeDiff)
 	if len(parsePruneNodes(upPruneNodes)) == 0 && diff != nil && len(diff.RemovedNodeNames()) > 0 {
 		lines = append(lines,
 			fmt.Sprintf("detected removed worker nodes in cluster.yaml: %s", strings.Join(diff.RemovedNodeNames(), ",")),
-			"keep removed nodes in cluster.yaml hosts so roi can reuse their SSH credentials during prune",
+			"keep removed nodes in cluster.yaml hosts so roi can reuse their SSH credentials; successful prune automatically cleans hosts and roleGroups",
 			fmt.Sprintf("rerun with: roi up --prune-nodes %s", strings.Join(diff.RemovedNodeNames(), ",")),
 		)
 	}
@@ -282,7 +289,7 @@ func renderLifecycleBlocker(plan *install.ExecutionPlan, diff *addnode.NodeDiff)
 	return errors.New(strings.Join(lines, "\n"))
 }
 
-func executeNodeLifecyclePlan(clusterScope *scope.ClusterScope, plan *install.ExecutionPlan, clusterStatus *clusterstatus.ClusterStatus, diff *addnode.NodeDiff, packageMode install.PackageMode) error {
+func executeNodeLifecyclePlan(clusterScope *scope.ClusterScope, plan *install.ExecutionPlan, clusterStatus *clusterstatus.ClusterStatus, diff *addnode.NodeDiff, packageMode install.PackageMode, configPath string) error {
 	if clusterScope == nil || plan == nil || clusterStatus == nil {
 		return fmt.Errorf("node lifecycle context is incomplete")
 	}
@@ -301,7 +308,7 @@ func executeNodeLifecyclePlan(clusterScope *scope.ClusterScope, plan *install.Ex
 		if err != nil {
 			return err
 		}
-		return executePruneNodeTargets(clusterScope, targets)
+		return executePruneTargets(clusterScope, targets, configPath)
 	case install.PlanMixed:
 		addTargets, err := addnode.SelectTargetNodes(clusterScope.Cluster, diff, planActionNodes(plan, "expand"))
 		if err != nil {
@@ -315,7 +322,7 @@ func executeNodeLifecyclePlan(clusterScope *scope.ClusterScope, plan *install.Ex
 		if err != nil {
 			return err
 		}
-		return executePruneNodeTargets(clusterScope, pruneTargets)
+		return executePruneTargets(clusterScope, pruneTargets, configPath)
 	default:
 		return nil
 	}
@@ -375,7 +382,7 @@ func runUp(cmd *cobra.Command, args []string) error {
 		// Load existing configuration file
 		cluster, mode, err = loadClusterConfig()
 		if err != nil {
-			return err
+			return explainPruneConfigLoadError(err, parsePruneNodes(upPruneNodes))
 		}
 	}
 
@@ -421,7 +428,7 @@ func runUp(cmd *cobra.Command, args []string) error {
 			return renderLifecycleBlocker(plan, diff)
 		}
 		if plan.Mode == install.PlanExpand || plan.Mode == install.PlanPrune || plan.Mode == install.PlanMixed {
-			return executeNodeLifecyclePlan(clusterScope, plan, clusterStatus, diff, packageMode)
+			return executeNodeLifecyclePlan(clusterScope, plan, clusterStatus, diff, packageMode, upConfig)
 		}
 	}
 

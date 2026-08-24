@@ -2,6 +2,7 @@ package roi
 
 import (
 	"bytes"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -263,6 +264,29 @@ func TestParsePruneNodesFlag(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestExplainPruneConfigLoadErrorKeepsOriginalErrorAndRecoverySteps(t *testing.T) {
+	err := explainPruneConfigLoadError(errors.New("node 'worker-2' not found in hosts"), []string{"worker-2"})
+	if err == nil {
+		t.Fatal("explainPruneConfigLoadError() = nil, want error")
+	}
+	for _, want := range []string{
+		"node 'worker-2' not found in hosts",
+		"keep worker-2 in both hosts and roleGroups",
+		"automatically removes successfully pruned nodes",
+	} {
+		if !strings.Contains(err.Error(), want) {
+			t.Fatalf("explainPruneConfigLoadError() = %q, want %q", err, want)
+		}
+	}
+}
+
+func TestExplainPruneConfigLoadErrorWithoutTargetsReturnsOriginal(t *testing.T) {
+	original := errors.New("load failed")
+	if got := explainPruneConfigLoadError(original, nil); got != original {
+		t.Fatalf("explainPruneConfigLoadError() = %v, want original error", got)
 	}
 }
 
@@ -796,7 +820,7 @@ func TestExecuteNodeLifecyclePlanRoutesAddTargets(t *testing.T) {
 		return nil
 	}
 
-	if err := executeNodeLifecyclePlan(clusterScope, plan, clusterState, diff, install.PackageModeOffline); err != nil {
+	if err := executeNodeLifecyclePlan(clusterScope, plan, clusterState, diff, install.PackageModeOffline, ""); err != nil {
 		t.Fatalf("executeNodeLifecyclePlan() error = %v", err)
 	}
 	if !addCalled {
@@ -810,10 +834,10 @@ func TestExecuteNodeLifecyclePlanRoutesPruneTargets(t *testing.T) {
 
 	upPruneNodes = "worker2"
 
-	cluster := &v1alpha1.Cluster{
-		Hosts: []v1alpha1.HostConfig{
-			{Name: "worker2", Address: "10.0.0.12", InternalAddress: "10.0.0.12", User: "root", Password: "secret"},
-		},
+	configPath := writePruneExecutionConfig(t)
+	cluster, err := v1alpha1.LoadConfig(configPath)
+	if err != nil {
+		t.Fatalf("LoadConfig() error = %v", err)
 	}
 	clusterScope := &scope.ClusterScope{Cluster: cluster}
 	clusterState := &clusterstatus.ClusterStatus{
@@ -846,7 +870,7 @@ func TestExecuteNodeLifecyclePlanRoutesPruneTargets(t *testing.T) {
 		return nil
 	}
 
-	if err := executeNodeLifecyclePlan(clusterScope, plan, clusterState, &addnode.NodeDiff{}, install.PackageModeOffline); err != nil {
+	if err := executeNodeLifecyclePlan(clusterScope, plan, clusterState, &addnode.NodeDiff{}, install.PackageModeOffline, configPath); err != nil {
 		t.Fatalf("executeNodeLifecyclePlan() error = %v", err)
 	}
 	if !pruneCalled {
@@ -895,7 +919,7 @@ func TestExecuteNodeLifecyclePlanDeduplicatesAddTargetsFromPlan(t *testing.T) {
 		return nil
 	}
 
-	if err := executeNodeLifecyclePlan(clusterScope, plan, clusterState, diff, install.PackageModeOffline); err != nil {
+	if err := executeNodeLifecyclePlan(clusterScope, plan, clusterState, diff, install.PackageModeOffline, ""); err != nil {
 		t.Fatalf("executeNodeLifecyclePlan() error = %v", err)
 	}
 }
@@ -906,10 +930,10 @@ func TestExecuteNodeLifecyclePlanDeduplicatesPruneTargetsFromPlan(t *testing.T) 
 
 	upPruneNodes = "worker2,worker2"
 
-	cluster := &v1alpha1.Cluster{
-		Hosts: []v1alpha1.HostConfig{
-			{Name: "worker2", Address: "10.0.0.12", InternalAddress: "10.0.0.12", User: "root", Password: "secret"},
-		},
+	configPath := writePruneExecutionConfig(t)
+	cluster, err := v1alpha1.LoadConfig(configPath)
+	if err != nil {
+		t.Fatalf("LoadConfig() error = %v", err)
 	}
 	clusterScope := &scope.ClusterScope{Cluster: cluster}
 	clusterState := &clusterstatus.ClusterStatus{
@@ -937,7 +961,7 @@ func TestExecuteNodeLifecyclePlanDeduplicatesPruneTargetsFromPlan(t *testing.T) 
 		return nil
 	}
 
-	if err := executeNodeLifecyclePlan(clusterScope, plan, clusterState, &addnode.NodeDiff{}, install.PackageModeOffline); err != nil {
+	if err := executeNodeLifecyclePlan(clusterScope, plan, clusterState, &addnode.NodeDiff{}, install.PackageModeOffline, configPath); err != nil {
 		t.Fatalf("executeNodeLifecyclePlan() error = %v", err)
 	}
 }

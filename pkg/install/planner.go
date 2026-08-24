@@ -108,28 +108,24 @@ func validateAddTargets(diff *ConfigDiff, addTargets []string) []string {
 	return blockers
 }
 
-func validatePruneTargets(snapshot *status.ClusterSnapshot, diff *ConfigDiff, pruneTargets []string) []string {
+func validatePruneTargets(snapshot *status.ClusterSnapshot, _ *ConfigDiff, pruneTargets []string) []string {
 	blockers := make([]string, 0)
 
 	for _, nodeName := range pruneTargets {
-		if containsString(diff.NewNodes, nodeName) || containsString(diff.ExistingNodes, nodeName) {
-			blockers = append(blockers, fmt.Sprintf("prune target %q is still present in target cluster.yaml", nodeName))
-			continue
-		}
-
-		if !containsString(diff.RemovedNodes, nodeName) {
-			blockers = append(blockers, fmt.Sprintf("prune target %q must be absent from target cluster.yaml", nodeName))
-			continue
-		}
-
 		liveNode, ok := snapshot.Nodes[nodeName]
 		if !ok {
 			blockers = append(blockers, fmt.Sprintf("prune target %q was not found in the live cluster", nodeName))
 			continue
 		}
 
-		if liveNode.RKE2Role != "agent" {
-			blockers = append(blockers, fmt.Sprintf("prune target %q is not a worker node", nodeName))
+		switch liveNode.RKE2Role {
+		case "agent":
+			// Explicit --prune-nodes intent is sufficient even while the node
+			// remains in cluster.yaml. Its host credentials are needed for cleanup.
+		case "server":
+			blockers = append(blockers, fmt.Sprintf("prune target %q is an RKE2 server node; only worker agent nodes can be pruned", nodeName))
+		default:
+			blockers = append(blockers, fmt.Sprintf("prune target %q could not be verified as a worker agent (detected RKE2 role %q); check the target SSH address and rke2-agent service", nodeName, liveNode.RKE2Role))
 		}
 	}
 
