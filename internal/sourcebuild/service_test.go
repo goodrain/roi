@@ -217,6 +217,95 @@ func TestLoadCNBImagesRendersImportByteProgress(t *testing.T) {
 	}
 }
 
+func TestDistributeCNBImagesUploadsOnlyToNodesMissingExpectedImages(t *testing.T) {
+	logger.InitForTest()
+	service, _, manager := newMultiArchTestService(t, true)
+	service.cnbImagePackageMultiArch = true
+	service.cnbImagePackagePath = filepath.Join(t.TempDir(), "cnb-images-multiarch.tar.zst")
+	if err := os.WriteFile(service.cnbImagePackagePath, []byte("fixture"), 0644); err != nil {
+		t.Fatalf("write image package fixture: %v", err)
+	}
+
+	markCNBImagesPresent(manager.connections["chaos-amd"], packages.GetCNBImages("all"))
+
+	if err := service.distributeCNBImages(service.config.Cluster.GetChaosHosts()); err != nil {
+		t.Fatalf("distributeCNBImages() error = %v", err)
+	}
+	if got := manager.connections["chaos-amd"].uploads; len(got) != 0 {
+		t.Fatalf("ready node uploads = %v, want none", got)
+	}
+	if got := manager.connections["chaos-arm"].uploads; len(got) != 1 {
+		t.Fatalf("missing node uploads = %v, want one", got)
+	}
+}
+
+func TestDistributeCNBImagesSingleArchSkipsLoadedNode(t *testing.T) {
+	t.Parallel()
+	logger.InitForTest()
+	service, chaosNodes, manager := newTestService(t)
+	service.cnbImagePackagePath = filepath.Join(t.TempDir(), "cnb-images-amd64.tar.zst")
+	if err := os.WriteFile(service.cnbImagePackagePath, []byte("fixture"), 0644); err != nil {
+		t.Fatalf("write image package fixture: %v", err)
+	}
+	markCNBImagesPresent(manager.connections["chaos-1"], packages.GetCNBImages("amd64"))
+
+	if err := service.distributeCNBImages(chaosNodes); err != nil {
+		t.Fatalf("distributeCNBImages() error = %v", err)
+	}
+	if got := manager.connections["chaos-1"].uploads; len(got) != 0 {
+		t.Fatalf("ready node uploads = %v, want none", got)
+	}
+}
+
+func TestDistributeCNBImagesReusesCompleteRemoteArchive(t *testing.T) {
+	t.Parallel()
+	logger.InitForTest()
+	service, chaosNodes, manager := newTestService(t)
+	service.cnbImagePackagePath = filepath.Join(t.TempDir(), "cnb-images-amd64.tar.zst")
+	payload := []byte("fixture")
+	if err := os.WriteFile(service.cnbImagePackagePath, payload, 0644); err != nil {
+		t.Fatalf("write image package fixture: %v", err)
+	}
+	manager.connections["chaos-1"].results["stat -c %s /tmp/cnb-images.tar.zst 2>/dev/null || echo 0"] = commandResult{
+		stdout: fmt.Sprintf("%d\n", len(payload)),
+	}
+
+	if err := service.distributeCNBImages(chaosNodes); err != nil {
+		t.Fatalf("distributeCNBImages() error = %v", err)
+	}
+	if got := manager.connections["chaos-1"].uploads; len(got) != 0 {
+		t.Fatalf("uploads = %v, complete remote archive must be reused", got)
+	}
+}
+
+func TestLoadCNBImagesMultiArchSkipsCompletedReconciliation(t *testing.T) {
+	logger.InitForTest()
+	service, chaosNodes, manager := newMultiArchTestService(t, true)
+	service.cnbImagePackageMultiArch = true
+	for _, node := range []string{"chaos-amd", "chaos-arm"} {
+		markCNBImagesPresent(manager.connections[node], packages.GetCNBImages("all"))
+	}
+
+	publisher := manager.connections["chaos-amd"]
+	for _, image := range []string{"ubuntu-noble-run:0.0.73", "run-jammy-full:0.1.141"} {
+		check := "curl -s -o /dev/null -w '%{http_code}' --user admin:admin1234 http://goodrain.me/v2/" +
+			strings.ReplaceAll(image, ":", "/manifests/") + " 2>/dev/null"
+		publisher.results[check] = commandResult{stdout: "200\n"}
+	}
+
+	if err := service.loadCNBImages(chaosNodes); err != nil {
+		t.Fatalf("loadCNBImages() error = %v", err)
+	}
+	for _, node := range []string{"chaos-amd", "chaos-arm"} {
+		if containsCommandSubstring(manager.connections[node].commands, "images import") {
+			t.Fatalf("%s commands = %v, completed node must not import again", node, manager.connections[node].commands)
+		}
+	}
+	if containsCommandSubstring(publisher.commands, "images push") {
+		t.Fatalf("publisher commands = %v, completed multiarch setup must not push again", publisher.commands)
+	}
+}
+
 func TestLoadCNBImagesTagsBuilderLocallyAndPushesRunToExternalRegistry(t *testing.T) {
 	t.Parallel()
 	logger.InitForTest()
@@ -529,6 +618,13 @@ func containsCommandSubstring(commands []string, target string) bool {
 		}
 	}
 	return false
+}
+
+func markCNBImagesPresent(conn *fakeSSHConnection, images []string) {
+	for _, image := range images {
+		check := "/var/lib/rancher/rke2/bin/ctr -a /run/k3s/containerd/containerd.sock -n k8s.io images ls -q name==" + image + " 2>/dev/null | head -1"
+		conn.results[check] = commandResult{stdout: image + "\n"}
+	}
 }
 
 type fakeSSHManager struct {

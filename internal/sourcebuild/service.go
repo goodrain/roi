@@ -444,11 +444,16 @@ func (s *Service) distributeCNBImages(chaosNodes []*v1alpha1.HostConfig) error {
 	}
 	localFileSize := fileInfo.Size()
 	cnbImagesRemotePath := s.cnbImagesRemotePath()
+	expectedImages := packages.GetCNBImages(s.cnbImageArch())
 
 	for _, node := range chaosNodes {
 		conn, err := s.sshManager.Connect(node)
 		if err != nil {
 			return fmt.Errorf("failed to connect to %s: %w", node.Name, err)
+		}
+		if cnbImagesExist(conn, expectedImages) {
+			logger.Log.Infof("  ✓ %s: CNB images already loaded (package transfer skipped)", node.Name)
+			continue
 		}
 
 		// Check if file already exists on remote with same size
@@ -522,6 +527,29 @@ func (s *Service) cnbImagesRemotePath() string {
 	return "/tmp/cnb-images.tar.zst"
 }
 
+func (s *Service) cnbImageArch() string {
+	if s.config.MultiArch {
+		return "all"
+	}
+	return s.config.Arch
+}
+
+func cnbImagesExist(conn scope.SSHConnection, images []string) bool {
+	const (
+		ctrBin         = "/var/lib/rancher/rke2/bin/ctr"
+		containerdSock = "/run/k3s/containerd/containerd.sock"
+	)
+	for _, image := range images {
+		checkCmd := fmt.Sprintf("%s -a %s -n k8s.io images ls -q name==%s 2>/dev/null | head -1",
+			ctrBin, containerdSock, image)
+		result, _, _ := conn.RunCommand(checkCmd)
+		if strings.TrimSpace(result) == "" {
+			return false
+		}
+	}
+	return true
+}
+
 // loadCNBImages loads CNB images into containerd on chaos nodes and pushes them to Rainbond's image hub.
 func (s *Service) loadCNBImages(chaosNodes []*v1alpha1.HostConfig) error {
 	const (
@@ -529,10 +557,7 @@ func (s *Service) loadCNBImages(chaosNodes []*v1alpha1.HostConfig) error {
 		containerdSock = "/run/k3s/containerd/containerd.sock"
 	)
 
-	imageArch := s.config.Arch
-	if s.config.MultiArch {
-		imageArch = "all"
-	}
+	imageArch := s.cnbImageArch()
 	expectedImages := packages.GetCNBImages(imageArch)
 	cnbImagesRemotePath := s.cnbImagesRemotePath()
 	registryTarget := s.cnbRegistryTarget()
@@ -555,29 +580,19 @@ func (s *Service) loadCNBImages(chaosNodes []*v1alpha1.HostConfig) error {
 	}
 
 	// Load images on all chaos nodes
+	allNodesReady := true
 	for _, node := range chaosNodes {
 		conn, err := s.sshManager.Connect(node)
 		if err != nil {
 			return fmt.Errorf("failed to connect to %s: %w", node.Name, err)
 		}
 
-		allExist := false
-		if !s.cnbImagePackageMultiArch {
-			allExist = true
-			for _, img := range expectedImages {
-				checkCmd := fmt.Sprintf("%s -a %s -n k8s.io images ls -q name==%s 2>/dev/null | head -1",
-					ctrBin, containerdSock, img)
-				digest, _, _ := conn.RunCommand(checkCmd)
-				if strings.TrimSpace(digest) == "" {
-					allExist = false
-					break
-				}
-			}
-		}
+		allExist := cnbImagesExist(conn, expectedImages)
 
 		if allExist {
 			logger.Log.Infof("  ✓ %s: CNB images already exist (skipped)", node.Name)
 		} else {
+			allNodesReady = false
 			// Import image content into containerd without eagerly unpacking layers.
 			// The sourcebuild flow only needs tag/push here, and unpacking is the
 			// most CPU/IO intensive part on single-node installs.
@@ -657,7 +672,7 @@ func (s *Service) loadCNBImages(chaosNodes []*v1alpha1.HostConfig) error {
 		httpCode, _, _ := firstConn.RunCommand(registryCheckCmd)
 		httpCode = strings.TrimSpace(httpCode)
 
-		if httpCode == "200" && !s.config.MultiArch {
+		if httpCode == "200" && (!s.config.MultiArch || allNodesReady) {
 			logger.Log.Infof("  %s ✓ %s already in registry", progress, mapping.TargetImage)
 			continue
 		}
