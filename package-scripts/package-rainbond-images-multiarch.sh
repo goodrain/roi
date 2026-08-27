@@ -2,68 +2,53 @@
 
 set -euo pipefail
 
+usage() {
+  echo "Usage: $0 <amd64|arm64|all>" >&2
+}
+
+if [ "$#" -ne 1 ]; then
+  usage
+  exit 1
+fi
+
 VERSION=${VERSION:-v6.9.8-release}
 OUTPUT_DIR=${OUTPUT_DIR:-.}
 IMAGE_DOMAIN=${IMAGE_DOMAIN:-registry.cn-hangzhou.aliyuncs.com}
 IMAGE_NAMESPACE=${IMAGE_NAMESPACE:-goodrain}
 CTR_BIN=${CTR_BIN:-ctr}
 ZSTD_BIN=${ZSTD_BIN:-zstd}
-MULTIARCH_NAMESPACE=${MULTIARCH_NAMESPACE:-roi-rainbond-multiarch-$$}
-MULTIARCH_NAMESPACE_READY=false
-image_list=()
+TOSUTIL_BIN=${TOSUTIL_BIN:-./tosutil}
+NAMESPACE=${NAMESPACE:-roi-package}
+CONTAINERD_ADDRESS=${CONTAINERD_ADDRESS:-/run/containerd/containerd.sock}
 SHORT_VERSION=${VERSION#v}
 SHORT_VERSION=${SHORT_VERSION%-release}
-CONTAINERD_ADDRESS=${CONTAINERD_ADDRESS:-/run/k3s/containerd/containerd.sock}
 
-ctr_root() {
-  if [ -n "${CONTAINERD_ADDRESS:-}" ]; then
-    "$CTR_BIN" --address "$CONTAINERD_ADDRESS" "$@"
-    return
+arch=$1
+case "$arch" in
+  amd64|arm64)
+    pull_args=(--platform "linux/$arch")
+    export_args=(--platform "linux/$arch")
+    output_name="rainbond-images-${SHORT_VERSION}-${arch}.tar.zst"
+    ;;
+  all)
+    pull_args=(--all-platforms)
+    export_args=(--all-platforms --skip-manifest-json)
+    output_name="rainbond-images-${SHORT_VERSION}-multiarch.tar.zst"
+    ;;
+  *)
+    usage
+    exit 1
+    ;;
+esac
+
+for command in "$CTR_BIN" "$ZSTD_BIN"; do
+  if ! command -v "$command" >/dev/null 2>&1; then
+    echo "Required command not found: $command" >&2
+    exit 1
   fi
-  "$CTR_BIN" "$@"
-}
+done
 
-ctr_namespace() {
-  ctr_root -n "$MULTIARCH_NAMESPACE" "$@"
-}
-
-remove_images() {
-  if [ "${#image_list[@]}" -eq 0 ]; then
-    return 0
-  fi
-  ctr_namespace images remove --sync "${image_list[@]}"
-  image_list=()
-}
-
-cleanup() {
-  if [ "$MULTIARCH_NAMESPACE_READY" = true ]; then
-    remove_images >/dev/null 2>&1 || true
-    ctr_root namespaces remove "$MULTIARCH_NAMESPACE" >/dev/null 2>&1 || true
-  fi
-}
-trap cleanup EXIT
-
-upload_if_enabled() {
-  local source=$1
-  local destination=$2
-  local UPLOAD_MULTIARCH=true
-  if [ "${UPLOAD_MULTIARCH:-false}" != true ]; then
-    return 0
-  fi
-
-  : "${TOS_ACCESS_KEY:?TOS_ACCESS_KEY is required when UPLOAD_MULTIARCH=true}"
-  : "${TOS_SECRET_KEY:?TOS_SECRET_KEY is required when UPLOAD_MULTIARCH=true}"
-  local tosutil_bin=${TOSUTIL_BIN:-./tosutil}
-  if [ ! -x "$tosutil_bin" ]; then
-    echo "tosutil is not executable: $tosutil_bin" >&2
-    return 1
-  fi
-
-  "$tosutil_bin" config -i "$TOS_ACCESS_KEY" -k "$TOS_SECRET_KEY" -e tos-cn-beijing.volces.com -re cn-beijing
-  "$tosutil_bin" cp "$source" "$destination"
-}
-
-image_list=(
+images=(
   "$IMAGE_DOMAIN/$IMAGE_NAMESPACE/rainbond:$VERSION"
   "$IMAGE_DOMAIN/$IMAGE_NAMESPACE/rbd-chaos:$VERSION"
   "$IMAGE_DOMAIN/$IMAGE_NAMESPACE/rbd-mq:$VERSION"
@@ -84,15 +69,62 @@ image_list=(
   "$IMAGE_DOMAIN/$IMAGE_NAMESPACE/toolbox:v1.0"
 )
 
-output="$OUTPUT_DIR/rainbond-images-${SHORT_VERSION}-multiarch.tar.zst"
-ctr_root namespaces create "$MULTIARCH_NAMESPACE" >/dev/null 2>&1 || true
-MULTIARCH_NAMESPACE_READY=true
-for image in "${image_list[@]}"; do
-  ctr_namespace images pull --all-platforms "$image"
-  ctr_namespace images check "name==$image"
+ctr_root() {
+  sudo "$CTR_BIN" --address "$CONTAINERD_ADDRESS" "$@"
+}
+
+ctr_images() {
+  ctr_root -n "$NAMESPACE" images "$@"
+}
+
+remove_images() {
+  if [ "${#images[@]}" -eq 0 ]; then
+    return 0
+  fi
+  ctr_images remove --sync "${images[@]}"
+  images=()
+}
+
+cleanup() {
+  remove_images >/dev/null 2>&1 || true
+  ctr_root namespaces remove "$NAMESPACE" >/dev/null 2>&1 || true
+}
+trap cleanup EXIT
+
+upload_tos() {
+  local source=$1
+  local destination=$2
+
+  : "${TOS_ACCESS_KEY:?TOS_ACCESS_KEY is required to upload Rainbond images}"
+  : "${TOS_SECRET_KEY:?TOS_SECRET_KEY is required to upload Rainbond images}"
+  if [ ! -x "$TOSUTIL_BIN" ]; then
+    echo "tosutil is not executable: $TOSUTIL_BIN" >&2
+    return 1
+  fi
+
+  "$TOSUTIL_BIN" config -i "$TOS_ACCESS_KEY" -k "$TOS_SECRET_KEY" -e tos-cn-beijing.volces.com -re cn-beijing
+  "$TOSUTIL_BIN" cp "$source" "$destination"
+}
+
+if ! ctr_root namespaces ls | grep -q "$NAMESPACE"; then
+  ctr_root namespaces create "$NAMESPACE" >/dev/null
+fi
+
+for image in "${images[@]}"; do
+  echo "Pulling $image"
+  ctr_images pull "${pull_args[@]}" "$image"
+  ctr_images check "name==$image"
 done
 
+output=$output_name
+if [ "$OUTPUT_DIR" != "." ]; then
+  output="${OUTPUT_DIR%/}/$output_name"
+fi
 mkdir -p "$(dirname "$output")"
-ctr_namespace images export --all-platforms - "${image_list[@]}" | "$ZSTD_BIN" -T0 -19 -o "$output"
+
+echo "Exporting $output"
+ctr_images export "${export_args[@]}" - "${images[@]}" | "$ZSTD_BIN" -T0 -19 -f -o "$output"
 remove_images
-upload_if_enabled "$output" "tos://rainbond-pkg/roi/rainbond-images-${SHORT_VERSION}-multiarch.tar.zst"
+echo "Created $output"
+
+upload_tos "$output" "tos://rainbond-pkg/roi/$output_name"
