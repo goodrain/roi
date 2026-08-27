@@ -208,6 +208,51 @@ func TestExecutePruneTargetsUpdatesConfigAfterEachSuccess(t *testing.T) {
 	}
 }
 
+func TestExecutePruneTargetsKeepsConfigWhenPruneFails(t *testing.T) {
+	logger.InitForTest()
+	configPath := writePruneExecutionConfig(t)
+	originalConfig, err := os.ReadFile(configPath)
+	if err != nil {
+		t.Fatalf("ReadFile() error = %v", err)
+	}
+	cluster, err := v1alpha1.LoadConfig(configPath)
+	if err != nil {
+		t.Fatalf("LoadConfig() error = %v", err)
+	}
+	clusterScope := &scope.ClusterScope{Cluster: cluster}
+	target := cluster.FindHost("worker1")
+
+	originalPrune := executePruneNodeTargets
+	defer func() { executePruneNodeTargets = originalPrune }()
+	executePruneNodeTargets = func(_ *scope.ClusterScope, _ []*v1alpha1.HostConfig) error {
+		return errors.New("remote RKE2 uninstall failed")
+	}
+
+	err = executePruneTargets(clusterScope, []*v1alpha1.HostConfig{target}, configPath)
+	if err == nil || !strings.Contains(err.Error(), "remote RKE2 uninstall failed") {
+		t.Fatalf("executePruneTargets() error = %v, want remote cleanup failure", err)
+	}
+
+	activeConfig, err := os.ReadFile(configPath)
+	if err != nil {
+		t.Fatalf("ReadFile(active config) error = %v", err)
+	}
+	if string(activeConfig) != string(originalConfig) {
+		t.Fatalf("active config changed after failed prune:\ngot:\n%s\nwant:\n%s", activeConfig, originalConfig)
+	}
+	if cluster.FindHost("worker1") == nil || !cluster.HasRole("worker1", "worker") {
+		t.Fatalf("worker1 was removed from in-memory config after failed prune: %#v", cluster)
+	}
+
+	backup, err := os.ReadFile(configPath + ".before-prune-nodes")
+	if err != nil {
+		t.Fatalf("ReadFile(backup) error = %v", err)
+	}
+	if string(backup) != string(originalConfig) {
+		t.Fatalf("backup does not match original config:\ngot:\n%s\nwant:\n%s", backup, originalConfig)
+	}
+}
+
 func TestExecutePruneTargetsUsesStableTargetSnapshots(t *testing.T) {
 	logger.InitForTest()
 	configPath := writePruneExecutionConfig(t)

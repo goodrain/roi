@@ -28,8 +28,9 @@ func (m *fakeSSHManager) Connect(host *v1alpha1.HostConfig) (scope.SSHConnection
 func (m *fakeSSHManager) Close() error { return nil }
 
 type fakeSSHConnection struct {
-	results  map[string]commandResult
-	commands []string
+	results    map[string]commandResult
+	commands   []string
+	runCommand func(string) (string, string, error)
 }
 
 type commandResult struct {
@@ -40,6 +41,9 @@ type commandResult struct {
 
 func (c *fakeSSHConnection) RunCommand(cmd string) (stdout, stderr string, err error) {
 	c.commands = append(c.commands, cmd)
+	if c.runCommand != nil {
+		return c.runCommand(cmd)
+	}
 	result, ok := c.results[cmd]
 	if !ok {
 		return "", "", fmt.Errorf("unexpected command: %s", cmd)

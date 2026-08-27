@@ -91,7 +91,7 @@ func TestDeleteNodeShowsDetailedStepsInDebugMode(t *testing.T) {
 	output := buf.String()
 	for _, want := range []string{
 		"DEBUG: [worker1][1/7] Validating Node",
-		"DEBUG: [worker1][6/7] Stopping RKE2 Service",
+		"DEBUG: [worker1][4/7] Stopping RKE2 Service",
 		"DEBUG: Deleting node password secret...",
 		"DEBUG: [worker1] stopping RKE2 service",
 		"DEBUG: [worker1] uninstalling RKE2 (node type: agent)",
@@ -181,12 +181,7 @@ func TestDeleteNodeUsesBootstrapServerForClusterCommands(t *testing.T) {
 			deleteNodeKubectlCommand("delete node worker1 --ignore-not-found --timeout=30s"):                       {stdout: "node \"worker1\" deleted\n"},
 		},
 	}
-	workerConn := &fakeSSHConnection{
-		results: map[string]commandResult{
-			"systemctl stop rke2-server 2>/dev/null || systemctl stop rke2-agent 2>/dev/null || true": {stdout: ""},
-			"/usr/local/bin/rke2-uninstall.sh": {stdout: "cleanup\n"},
-		},
-	}
+	workerConn := successfulDeleteNodeWorkerConnection()
 	manager := &fakeSSHManager{
 		connections: map[string]*fakeSSHConnection{
 			"master1": bootstrapConn,
@@ -209,7 +204,7 @@ func TestDeleteNodeUsesBootstrapServerForClusterCommands(t *testing.T) {
 	}
 }
 
-func TestDeleteNodeStopsBeforeUninstallWhenClusterDeleteFails(t *testing.T) {
+func TestDeleteNodeCleansRemoteBeforeClusterDeleteFailure(t *testing.T) {
 	logger.InitForTest()
 
 	clusterScope := newDeleteNodeClusterScope()
@@ -235,8 +230,216 @@ func TestDeleteNodeStopsBeforeUninstallWhenClusterDeleteFails(t *testing.T) {
 	if !strings.Contains(err.Error(), "failed to delete node from cluster") {
 		t.Fatalf("DeleteNode() error = %v, want cluster delete failure", err)
 	}
-	if containsString(workerConn.commands, "systemctl stop rke2-server 2>/dev/null || systemctl stop rke2-agent 2>/dev/null || true") {
-		t.Fatalf("worker commands=%v, want to stop before uninstalling target node", workerConn.commands)
+	if !containsCommandPart(workerConn.commands, "systemctl") || !containsCommandPart(workerConn.commands, "rke2-uninstall.sh") {
+		t.Fatalf("worker commands=%v, want remote cleanup before deleting the Kubernetes node", workerConn.commands)
+	}
+}
+
+func TestStopRKE2ServiceReturnsCommandFailure(t *testing.T) {
+	logger.InitForTest()
+
+	conn := &fakeSSHConnection{
+		runCommand: func(string) (string, string, error) {
+			return "", "permission denied", fmt.Errorf("exit status 1")
+		},
+	}
+
+	err := StopRKE2Service(conn, "worker1")
+	if err == nil {
+		t.Fatal("StopRKE2Service() error = nil, want stop failure")
+	}
+	if !strings.Contains(err.Error(), "permission denied") {
+		t.Fatalf("StopRKE2Service() error = %v, want command stderr", err)
+	}
+}
+
+func TestStopRKE2ServiceReturnsVerificationFailure(t *testing.T) {
+	logger.InitForTest()
+
+	commandCount := 0
+	conn := &fakeSSHConnection{
+		runCommand: func(string) (string, string, error) {
+			commandCount++
+			if commandCount == 1 {
+				return "", "", nil
+			}
+			return "", "rke2-agent is still active", fmt.Errorf("exit status 1")
+		},
+	}
+
+	err := StopRKE2Service(conn, "worker1")
+	if err == nil {
+		t.Fatal("StopRKE2Service() error = nil, want verification failure")
+	}
+	if !strings.Contains(err.Error(), "rke2-agent is still active") {
+		t.Fatalf("StopRKE2Service() error = %v, want active service details", err)
+	}
+}
+
+func TestUninstallRKE2ReturnsScriptFailure(t *testing.T) {
+	logger.InitForTest()
+
+	conn := &fakeSSHConnection{
+		runCommand: func(cmd string) (string, string, error) {
+			if strings.Contains(cmd, "rke2-uninstall.sh") {
+				return "partial cleanup", "filesystem busy", fmt.Errorf("exit status 1")
+			}
+			return "", "", nil
+		},
+	}
+
+	err := UninstallRKE2(conn, "worker1", "agent")
+	if err == nil {
+		t.Fatal("UninstallRKE2() error = nil, want uninstall failure")
+	}
+	if !strings.Contains(err.Error(), "filesystem busy") {
+		t.Fatalf("UninstallRKE2() error = %v, want command stderr", err)
+	}
+}
+
+func TestUninstallRKE2AllowsAlreadyUninstalledNodeAndVerifiesService(t *testing.T) {
+	logger.InitForTest()
+
+	conn := &fakeSSHConnection{
+		runCommand: func(string) (string, string, error) {
+			return "", "", nil
+		},
+	}
+
+	if err := UninstallRKE2(conn, "worker1", "agent"); err != nil {
+		t.Fatalf("UninstallRKE2() error = %v, want already-uninstalled node to succeed", err)
+	}
+	if !containsCommandPart(conn.commands, "if [ -x /usr/local/bin/rke2-uninstall.sh ]") {
+		t.Fatalf("commands=%v, want missing uninstall script to be treated as already uninstalled", conn.commands)
+	}
+	if got := countCommandPart(conn.commands, "systemctl is-active"); got == 0 {
+		t.Fatalf("commands=%v, want post-uninstall service verification", conn.commands)
+	}
+}
+
+func TestUninstallRKE2FailsWhenServiceRemainsActive(t *testing.T) {
+	logger.InitForTest()
+
+	conn := &fakeSSHConnection{
+		runCommand: func(cmd string) (string, string, error) {
+			if strings.Contains(cmd, "rke2-uninstall.sh") {
+				return "cleanup complete", "", nil
+			}
+			return "", "rke2-agent is still active", fmt.Errorf("exit status 1")
+		},
+	}
+
+	err := UninstallRKE2(conn, "worker1", "agent")
+	if err == nil {
+		t.Fatal("UninstallRKE2() error = nil, want active service verification failure")
+	}
+	for _, want := range []string{"failed to verify RKE2 uninstall", "rke2-agent is still active"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Fatalf("UninstallRKE2() error = %v, want substring %q", err, want)
+		}
+	}
+}
+
+func TestDeleteNodeDoesNotDeleteClusterResourcesWhenStopFails(t *testing.T) {
+	logger.InitForTest()
+
+	clusterScope := newDeleteNodeClusterScope()
+	manager := clusterScope.SSHManager.(*fakeSSHManager)
+	masterConn := manager.connections["master1"]
+	workerConn := manager.connections["worker1"]
+	workerConn.runCommand = func(cmd string) (string, string, error) {
+		if strings.Contains(cmd, "systemctl") {
+			return "", "stop denied", fmt.Errorf("exit status 1")
+		}
+		return "", "", nil
+	}
+
+	stdinFile := writeDeleteNodeInput(t, "y\n")
+	oldStdin := os.Stdin
+	os.Stdin = stdinFile
+	defer func() {
+		os.Stdin = oldStdin
+		_ = stdinFile.Close()
+	}()
+
+	err := DeleteNode(clusterScope, "worker1")
+	if err == nil || !strings.Contains(err.Error(), "failed to stop RKE2 service") {
+		t.Fatalf("DeleteNode() error = %v, want stop failure", err)
+	}
+	assertRetryGuidance(t, err)
+	assertClusterDeleteCommandsAbsent(t, masterConn.commands)
+}
+
+func TestDeleteNodeDoesNotDeleteClusterResourcesWhenUninstallFails(t *testing.T) {
+	logger.InitForTest()
+
+	clusterScope := newDeleteNodeClusterScope()
+	manager := clusterScope.SSHManager.(*fakeSSHManager)
+	masterConn := manager.connections["master1"]
+	workerConn := manager.connections["worker1"]
+	workerConn.runCommand = func(cmd string) (string, string, error) {
+		if strings.Contains(cmd, "rke2-uninstall.sh") {
+			return "", "uninstall failed", fmt.Errorf("exit status 1")
+		}
+		return "", "", nil
+	}
+
+	stdinFile := writeDeleteNodeInput(t, "y\n")
+	oldStdin := os.Stdin
+	os.Stdin = stdinFile
+	defer func() {
+		os.Stdin = oldStdin
+		_ = stdinFile.Close()
+	}()
+
+	err := DeleteNode(clusterScope, "worker1")
+	if err == nil || !strings.Contains(err.Error(), "failed to uninstall RKE2") {
+		t.Fatalf("DeleteNode() error = %v, want uninstall failure", err)
+	}
+	assertRetryGuidance(t, err)
+	assertClusterDeleteCommandsAbsent(t, masterConn.commands)
+}
+
+func TestDeleteNodeCompletesRemoteCleanupBeforeDeletingClusterResources(t *testing.T) {
+	logger.InitForTest()
+
+	clusterScope := newDeleteNodeClusterScope()
+	manager := clusterScope.SSHManager.(*fakeSSHManager)
+	masterConn := manager.connections["master1"]
+	workerConn := manager.connections["worker1"]
+	remoteCleanupComplete := false
+	uninstallStarted := false
+	workerConn.runCommand = func(cmd string) (string, string, error) {
+		if strings.Contains(cmd, "rke2-uninstall.sh") {
+			uninstallStarted = true
+			return "cleanup\n", "", nil
+		}
+		if uninstallStarted && strings.Contains(cmd, "systemctl is-active") {
+			remoteCleanupComplete = true
+		}
+		return "", "", nil
+	}
+	masterConn.runCommand = func(cmd string) (string, string, error) {
+		if strings.Contains(cmd, "delete secret") && !remoteCleanupComplete {
+			return "", "remote cleanup is incomplete", fmt.Errorf("cluster cleanup started too early")
+		}
+		result, ok := masterConn.results[cmd]
+		if !ok {
+			return "", "", fmt.Errorf("unexpected command: %s", cmd)
+		}
+		return result.stdout, result.stderr, result.err
+	}
+
+	stdinFile := writeDeleteNodeInput(t, "y\n")
+	oldStdin := os.Stdin
+	os.Stdin = stdinFile
+	defer func() {
+		os.Stdin = oldStdin
+		_ = stdinFile.Close()
+	}()
+
+	if err := DeleteNode(clusterScope, "worker1"); err != nil {
+		t.Fatalf("DeleteNode() error = %v, want strict remote-first cleanup", err)
 	}
 }
 
@@ -267,12 +470,7 @@ func newDeleteNodeClusterScope() *scope.ClusterScope {
 					deleteNodeKubectlCommand("delete node worker1 --ignore-not-found --timeout=30s"): {stdout: "node \"worker1\" deleted\n"},
 				},
 			},
-			"worker1": {
-				results: map[string]commandResult{
-					"systemctl stop rke2-server 2>/dev/null || systemctl stop rke2-agent 2>/dev/null || true": {stdout: ""},
-					"/usr/local/bin/rke2-uninstall.sh": {stdout: "cleanup\n"},
-				},
-			},
+			"worker1": successfulDeleteNodeWorkerConnection(),
 		},
 	}
 
@@ -323,4 +521,47 @@ func containsString(items []string, target string) bool {
 		}
 	}
 	return false
+}
+
+func successfulDeleteNodeWorkerConnection() *fakeSSHConnection {
+	return &fakeSSHConnection{
+		runCommand: func(cmd string) (string, string, error) {
+			if strings.Contains(cmd, "rke2-uninstall.sh") {
+				return "cleanup\n", "", nil
+			}
+			return "", "", nil
+		},
+	}
+}
+
+func containsCommandPart(commands []string, part string) bool {
+	return countCommandPart(commands, part) > 0
+}
+
+func countCommandPart(commands []string, part string) int {
+	count := 0
+	for _, command := range commands {
+		if strings.Contains(command, part) {
+			count++
+		}
+	}
+	return count
+}
+
+func assertClusterDeleteCommandsAbsent(t *testing.T, commands []string) {
+	t.Helper()
+	for _, part := range []string{"delete secret", "delete node worker1"} {
+		if containsCommandPart(commands, part) {
+			t.Fatalf("cluster commands=%v, did not want %q after remote cleanup failure", commands, part)
+		}
+	}
+}
+
+func assertRetryGuidance(t *testing.T, err error) {
+	t.Helper()
+	for _, want := range []string{"remains cordoned", "configuration is unchanged", "retry prune", "systemctl start rke2-agent", "kubectl uncordon"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Fatalf("error = %v, want retry guidance substring %q", err, want)
+		}
+	}
 }

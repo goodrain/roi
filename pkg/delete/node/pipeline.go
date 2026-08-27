@@ -39,7 +39,7 @@ func DeleteNode(clusterScope *scope.ClusterScope, nodeName string) error {
 	}
 	logDeleteNodeDebugPhaseComplete()
 
-	// Step 4: Get node connection
+	// Get node connection for host cleanup.
 	nodeHost := cluster.FindHost(nodeName)
 	if nodeHost == nil {
 		return fmt.Errorf("node %s not found", nodeName)
@@ -50,38 +50,40 @@ func DeleteNode(clusterScope *scope.ClusterScope, nodeName string) error {
 		return fmt.Errorf("failed to connect to node: %w", err)
 	}
 
-	// Step 6: Drain node (with confirmation if pods exist)
+	// Step 3: Drain node (with confirmation if pods exist)
 	logDeleteNodeDebugPhase(nodeName, 3, 7, "Draining Node")
 	if err := DrainNodeWithConfirmation(masterConn, nodeName); err != nil {
 		return fmt.Errorf("failed to drain node: %w", err)
 	}
 	logDeleteNodeDebugPhaseComplete()
 
+	// Step 4: Stop RKE2 before deleting cluster resources. Keeping the node
+	// object and inventory entry intact on failure makes the operation retryable.
+	nodeType := GetNodeType(cluster, nodeName)
+	logDeleteNodeDebugPhase(nodeName, 4, 7, "Stopping RKE2 Service")
+	if err := StopRKE2Service(nodeConn, nodeName); err != nil {
+		return remoteCleanupFailure(nodeName, nodeType, "failed to stop RKE2 service", err)
+	}
+	logDeleteNodeDebugPhaseComplete()
+
+	// Step 5: Uninstall RKE2. A missing uninstall script is accepted only when
+	// the services are already inactive, allowing retries after partial success.
+	logDeleteNodeDebugPhase(nodeName, 5, 7, "Uninstalling RKE2")
+	if err := UninstallRKE2(nodeConn, nodeName, nodeType); err != nil {
+		return remoteCleanupFailure(nodeName, nodeType, "failed to uninstall RKE2", err)
+	}
+	logDeleteNodeDebugPhaseComplete()
+
 	logger.Log.Infof("[%s] cleaning cluster resources", nodeName)
-	logDeleteNodeDebugPhase(nodeName, 4, 7, "Deleting Node Secret")
+	logDeleteNodeDebugPhase(nodeName, 6, 7, "Deleting Node Secret")
 	if err := DeleteNodeSecret(masterConn, nodeName); err != nil {
 		return err
 	}
 	logDeleteNodeDebugPhaseComplete()
 
-	logDeleteNodeDebugPhase(nodeName, 5, 7, "Deleting Node from Cluster")
+	logDeleteNodeDebugPhase(nodeName, 7, 7, "Deleting Node from Cluster")
 	if err := DeleteNodeFromCluster(masterConn, nodeName); err != nil {
 		return fmt.Errorf("failed to delete node from cluster: %w", err)
-	}
-	logDeleteNodeDebugPhaseComplete()
-
-	// Step 8: Stop RKE2 service
-	logDeleteNodeDebugPhase(nodeName, 6, 7, "Stopping RKE2 Service")
-	if err := StopRKE2Service(nodeConn, nodeName); err != nil {
-		logger.Log.Warnf("Failed to stop service: %v (continuing anyway)", err)
-	}
-	logDeleteNodeDebugPhaseComplete()
-
-	// Step 9: Uninstall RKE2
-	logDeleteNodeDebugPhase(nodeName, 7, 7, "Uninstalling RKE2")
-	nodeType := GetNodeType(cluster, nodeName)
-	if err := UninstallRKE2(nodeConn, nodeName, nodeType); err != nil {
-		logger.Log.Warnf("Failed to uninstall RKE2: %v (continuing anyway)", err)
 	}
 	logDeleteNodeDebugPhaseComplete()
 	logger.Log.Success("[%s] prune completed", nodeName)
@@ -96,4 +98,15 @@ func logDeleteNodeDebugPhase(nodeName string, current, total int, title string) 
 
 func logDeleteNodeDebugPhaseComplete() {
 	logger.Log.Debug("Phase completed")
+}
+
+func remoteCleanupFailure(nodeName, nodeType, action string, err error) error {
+	return fmt.Errorf(
+		"%s on %s; node remains cordoned and cluster configuration is unchanged; fix the target host and retry prune; to cancel, restore RKE2 if needed, run systemctl start rke2-%s on the target host, then run kubectl uncordon %s: %w",
+		action,
+		nodeName,
+		nodeType,
+		nodeName,
+		err,
+	)
 }
