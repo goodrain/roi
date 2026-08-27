@@ -9,8 +9,6 @@ import (
 	"time"
 )
 
-const commandProgressPrefix = "__ROI_BYTE_PROGRESS__"
-
 type stepDescriptor struct {
 	Module string
 	Title  string
@@ -222,12 +220,8 @@ func (w *commandProgressWriter) consumeLine(line string) {
 	if line == "" {
 		return
 	}
-	if !strings.HasPrefix(line, commandProgressPrefix) {
-		fmt.Fprintln(&w.errors, line)
-		return
-	}
 
-	payload := strings.TrimSpace(strings.TrimPrefix(line, commandProgressPrefix))
+	payload := line
 	fields := strings.Fields(payload)
 	if len(fields) >= 2 && fields[1] == "bytes" {
 		if value, err := strconv.ParseInt(fields[0], 10, 64); err == nil {

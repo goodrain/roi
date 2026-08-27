@@ -411,10 +411,7 @@ func (s *Service) remoteUploadWithProgress(conn *scope.SSHConnectionImpl, localF
 }
 
 func buildProgressUploadCommand(remotePath string) string {
-	command := fmt.Sprintf(
-		`LC_ALL=C dd of=%s bs=1M status=progress 2> >(tr "\r" "\n" | sed -u "s/^/%s /" >&2)`,
-		remotePath, commandProgressPrefix,
-	)
+	command := fmt.Sprintf(`LC_ALL=C dd of=%s bs=1M status=progress`, remotePath)
 	return fmt.Sprintf("bash -o pipefail -c %q", command)
 }
 
@@ -699,8 +696,8 @@ func (s *Service) loadCNBImages(chaosNodes []*v1alpha1.HostConfig) error {
 
 func buildCNBImportCommand(remotePath, ctrBin, containerdSock, importFlags string) string {
 	pipeline := fmt.Sprintf(
-		`LC_ALL=C dd if=%s bs=1M status=progress 2> >(tr "\r" "\n" | sed -u "s/^/%s /" >&2) | zstd -d -c | %s -a %s -n k8s.io images import %s -`,
-		remotePath, commandProgressPrefix, ctrBin, containerdSock, importFlags,
+		`LC_ALL=C dd if=%s bs=1M status=progress | zstd -d -c | %s -a %s -n k8s.io images import %s -`,
+		remotePath, ctrBin, containerdSock, importFlags,
 	)
 	return fmt.Sprintf("bash -o pipefail -c %q", pipeline)
 }

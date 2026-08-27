@@ -132,10 +132,33 @@ func TestProgressUploadCommandReportsRemoteBytes(t *testing.T) {
 	for _, want := range []string{
 		"bash -o pipefail -c",
 		"dd of=/tmp/cnb-images-multiarch.tar.zst bs=1M status=progress",
-		commandProgressPrefix,
 	} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("buildProgressUploadCommand() = %q, want %q", got, want)
+		}
+	}
+	for _, unwanted := range []string{">(tr ", "sed -u", "__ROI_BYTE_PROGRESS__"} {
+		if strings.Contains(got, unwanted) {
+			t.Fatalf("buildProgressUploadCommand() = %q, must not contain buffered progress filter %q", got, unwanted)
+		}
+	}
+}
+
+func TestCNBImportCommandStreamsRawDDProgress(t *testing.T) {
+	t.Parallel()
+
+	got := buildCNBImportCommand(
+		"/tmp/cnb-images.tar.zst",
+		"/var/lib/rancher/rke2/bin/ctr",
+		"/run/k3s/containerd/containerd.sock",
+		"--no-unpack",
+	)
+	if !strings.Contains(got, "dd if=/tmp/cnb-images.tar.zst bs=1M status=progress") {
+		t.Fatalf("buildCNBImportCommand() = %q, want dd byte progress", got)
+	}
+	for _, unwanted := range []string{">(tr ", "sed -u", "__ROI_BYTE_PROGRESS__"} {
+		if strings.Contains(got, unwanted) {
+			t.Fatalf("buildCNBImportCommand() = %q, must not contain buffered progress filter %q", got, unwanted)
 		}
 	}
 }
@@ -179,7 +202,7 @@ func TestLoadCNBImagesRendersImportByteProgress(t *testing.T) {
 		"--no-unpack",
 	)
 	conn.results[importCmd] = commandResult{
-		stderr: commandProgressPrefix + " 1048576 bytes copied, 1 s\n",
+		stderr: "1048576 bytes copied, 1 s\r",
 	}
 
 	if err := service.loadCNBImages(chaosNodes); err != nil {

@@ -108,11 +108,11 @@ func TestCommandProgressWriterParsesChunkedDDOutputAndPreservesErrors(t *testing
 
 	progress := newByteProgress("Importing images", 2048, nil)
 	writer := newCommandProgressWriter(progress)
-	_, _ = writer.Write([]byte(commandProgressPrefix + " 10"))
-	_, _ = writer.Write([]byte("24 bytes copied, 1 s\n"))
-	_, _ = writer.Write([]byte(commandProgressPrefix + " 1+0 records in\n"))
+	_, _ = writer.Write([]byte("10"))
+	_, _ = writer.Write([]byte("24 bytes copied, 1 s\r"))
+	_, _ = writer.Write([]byte("1+0 records in\n"))
 	_, _ = writer.Write([]byte("ctr: content digest mismatch\n"))
-	_, _ = writer.Write([]byte(commandProgressPrefix + " dd: short read"))
+	_, _ = writer.Write([]byte("dd: short read"))
 	writer.Flush()
 
 	if got := progress.written.Load(); got != 1024 {
@@ -121,5 +121,20 @@ func TestCommandProgressWriterParsesChunkedDDOutputAndPreservesErrors(t *testing
 	wantError := "ctr: content digest mismatch\ndd: short read"
 	if got := writer.ErrorOutput(); got != wantError {
 		t.Fatalf("ErrorOutput() = %q, want %q", got, wantError)
+	}
+}
+
+func TestCommandProgressWriterParsesRawDDCarriageReturnImmediately(t *testing.T) {
+	t.Parallel()
+
+	progress := newByteProgress("Uploading package", 4096, nil)
+	writer := newCommandProgressWriter(progress)
+	_, _ = writer.Write([]byte("2048 bytes copied, 1 s, 2.0 kB/s\r"))
+
+	if got := progress.written.Load(); got != 2048 {
+		t.Fatalf("parsed progress = %d, want 2048 before Flush", got)
+	}
+	if got := writer.ErrorOutput(); got != "" {
+		t.Fatalf("ErrorOutput() = %q, raw dd progress must not be treated as an error", got)
 	}
 }
