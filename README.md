@@ -15,7 +15,7 @@ ROI v2.0 是一个强大的命令行工具，用于在离线环境中自动化�
 
 [![Go Version](https://img.shields.io/badge/Go-1.24+-00ADD8?style=flat&logo=go)](https://golang.org/)
 [![License](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](LICENSE)
-[![Release](https://img.shields.io/badge/Release-v2.0.0-green.svg)](https://github.com/rainbond/rainbond-offline-installer/releases)
+[![Release](https://img.shields.io/badge/Release-v2.1.0-green.svg)](https://github.com/rainbond/rainbond-offline-installer/releases)
 
 ## ✨ 特性
 
