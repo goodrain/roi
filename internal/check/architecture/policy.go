@@ -9,14 +9,12 @@ import (
 const (
 	CodeUnsupported           = "host.arch.unsupported"
 	CodeMixedWithoutMultiArch = "cluster.arch.mixed_without_multiarch"
-	CodeServerMismatch        = "cluster.arch.server_mismatch"
 )
 
-// NodeFact is the architecture and effective RKE2 role observed for one node.
+// NodeFact is the architecture observed for one node.
 type NodeFact struct {
-	Name   string
-	Arch   string
-	Server bool
+	Name string
+	Arch string
 }
 
 // PolicyError identifies a stable architecture policy failure.
@@ -44,11 +42,10 @@ func Normalize(value string) (string, error) {
 	}
 }
 
-// Validate enforces homogeneous clusters by default and worker-only heterogeneity
-// when multiarch installation is explicitly enabled.
+// Validate enforces homogeneous clusters by default and allows heterogeneous
+// architectures across all node roles when multiarch installation is enabled.
 func Validate(facts []NodeFact, multiArch bool) error {
 	all := make(map[string][]string)
-	servers := make(map[string][]string)
 
 	for _, fact := range facts {
 		arch, err := Normalize(fact.Arch)
@@ -56,21 +53,12 @@ func Validate(facts []NodeFact, multiArch bool) error {
 			return err
 		}
 		all[arch] = append(all[arch], fact.Name)
-		if fact.Server {
-			servers[arch] = append(servers[arch], fact.Name)
-		}
 	}
 
 	if !multiArch && len(all) > 1 {
 		return &PolicyError{
 			Code:    CodeMixedWithoutMultiArch,
 			Message: "multiple node architectures detected without --multiarch:\n" + formatGroups(all),
-		}
-	}
-	if multiArch && len(servers) > 1 {
-		return &PolicyError{
-			Code:    CodeServerMismatch,
-			Message: "server node architectures must be identical in multiarch mode:\n" + formatGroups(servers) + "\nonly worker-only nodes may use a different architecture",
 		}
 	}
 	return nil

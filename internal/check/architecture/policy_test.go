@@ -45,14 +45,14 @@ func TestValidate(t *testing.T) {
 		{
 			name: "single architecture without flag",
 			facts: []NodeFact{
-				{Name: "server-1", Arch: "amd64", Server: true},
+				{Name: "server-1", Arch: "amd64"},
 				{Name: "worker-1", Arch: "amd64"},
 			},
 		},
 		{
 			name: "mixed workers without flag",
 			facts: []NodeFact{
-				{Name: "server-1", Arch: "amd64", Server: true},
+				{Name: "server-1", Arch: "amd64"},
 				{Name: "worker-arm", Arch: "arm64"},
 			},
 			wantCode: CodeMixedWithoutMultiArch,
@@ -60,7 +60,7 @@ func TestValidate(t *testing.T) {
 		{
 			name: "mixed workers with flag",
 			facts: []NodeFact{
-				{Name: "server-1", Arch: "amd64", Server: true},
+				{Name: "server-1", Arch: "amd64"},
 				{Name: "worker-amd", Arch: "amd64"},
 				{Name: "worker-arm", Arch: "arm64"},
 			},
@@ -69,7 +69,7 @@ func TestValidate(t *testing.T) {
 		{
 			name: "arm server with mixed workers",
 			facts: []NodeFact{
-				{Name: "server-1", Arch: "arm64", Server: true},
+				{Name: "server-1", Arch: "arm64"},
 				{Name: "worker-amd", Arch: "amd64"},
 			},
 			multiArch: true,
@@ -77,21 +77,19 @@ func TestValidate(t *testing.T) {
 		{
 			name: "mixed servers with flag",
 			facts: []NodeFact{
-				{Name: "master-amd", Arch: "amd64", Server: true},
-				{Name: "etcd-arm", Arch: "arm64", Server: true},
+				{Name: "master-amd", Arch: "amd64"},
+				{Name: "etcd-arm", Arch: "arm64"},
 				{Name: "worker-arm", Arch: "arm64"},
 			},
 			multiArch: true,
-			wantCode:  CodeServerMismatch,
 		},
 		{
-			name: "worker role does not override server membership",
+			name: "mixed architectures on nodes with combined roles",
 			facts: []NodeFact{
-				{Name: "master-worker", Arch: "arm64", Server: true},
-				{Name: "etcd-amd", Arch: "amd64", Server: true},
+				{Name: "master-worker", Arch: "arm64"},
+				{Name: "etcd-amd", Arch: "amd64"},
 			},
 			multiArch: true,
-			wantCode:  CodeServerMismatch,
 		},
 	}
 

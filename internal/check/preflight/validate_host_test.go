@@ -182,10 +182,8 @@ func TestHostValidatorAllowsMixedWorkersWithMultiArch(t *testing.T) {
 	if err := NewHostValidator(cluster, manager, true).Validate(report); err != nil {
 		t.Fatalf("Validate() error = %v", err)
 	}
-	if hasFindingCode(report.Blockers, "cluster.arch.mixed_without_multiarch") ||
-		hasFindingCode(report.Blockers, "cluster.arch.server_mismatch") ||
-		hasFindingCode(report.Blockers, "cluster.arch.bootstrap_requires_arm64") {
-		t.Fatalf("blockers = %#v, want worker-only heterogeneity to pass", report.Blockers)
+	if hasFindingCodePrefix(report.Blockers, "cluster.arch.") {
+		t.Fatalf("blockers = %#v, want heterogeneous node architectures to pass", report.Blockers)
 	}
 }
 
@@ -206,7 +204,7 @@ func TestHostValidatorAllowsAMD64BootstrapWithMultiArch(t *testing.T) {
 	}
 }
 
-func TestHostValidatorBlocksMixedServersWithMultiArch(t *testing.T) {
+func TestHostValidatorAllowsMixedServersWithMultiArch(t *testing.T) {
 	cluster, manager := mixedArchitecturePreflightFixture()
 	cluster.RoleGroups.Etcd = []string{"server-1", "worker-arm"}
 	report := NewReport()
@@ -214,8 +212,8 @@ func TestHostValidatorBlocksMixedServersWithMultiArch(t *testing.T) {
 	if err := NewHostValidator(cluster, manager, true).Validate(report); err != nil {
 		t.Fatalf("Validate() error = %v", err)
 	}
-	if !hasFindingCode(report.Blockers, "cluster.arch.server_mismatch") {
-		t.Fatalf("blockers = %#v, want server mismatch finding", report.Blockers)
+	if hasFindingCodePrefix(report.Blockers, "cluster.arch.") {
+		t.Fatalf("blockers = %#v, want mixed server architectures to pass", report.Blockers)
 	}
 }
 

@@ -95,7 +95,7 @@ func (i *Installer) SetRainbondVersion(ver string) {
 	i.rainbondVersion = ver
 }
 
-// SetMultiArch enables heterogeneous amd64 and arm64 worker installation.
+// SetMultiArch enables heterogeneous amd64 and arm64 node installation.
 func (i *Installer) SetMultiArch(enabled bool) {
 	i.multiArch = enabled
 }

@@ -171,9 +171,8 @@ func (p *ProductionCheckerImpl) checkArchitectureConsistency(report *ProductionC
 		}
 		archMap[arch] = append(archMap[arch], nodeName)
 		facts = append(facts, architecture.NodeFact{
-			Name:   nodeName,
-			Arch:   arch,
-			Server: p.cluster.HasRole(nodeName, "master") || p.cluster.HasRole(nodeName, "etcd"),
+			Name: nodeName,
+			Arch: arch,
 		})
 
 		if clusterArch == "" {

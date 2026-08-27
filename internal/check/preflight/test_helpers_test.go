@@ -212,6 +212,15 @@ func hasFindingCode(findings []Finding, code string) bool {
 	return false
 }
 
+func hasFindingCodePrefix(findings []Finding, prefix string) bool {
+	for _, finding := range findings {
+		if strings.HasPrefix(finding.Code, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
 func hasFindingMessage(findings []Finding, substring string) bool {
 	for _, finding := range findings {
 		if strings.Contains(finding.Message, substring) {

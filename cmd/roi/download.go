@@ -49,7 +49,7 @@ Examples:
   # Download for a specific architecture (default: auto-detect current machine)
   roi download --arch amd64
 
-  # Download artifacts for heterogeneous amd64 and arm64 workers
+  # Download artifacts for heterogeneous amd64 and arm64 nodes
   roi download --arch all
 
   # Show download URLs

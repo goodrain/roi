@@ -90,9 +90,8 @@ func (v *HostValidator) Validate(report *Report) error {
 		}
 		if arch != "" {
 			architectureFacts = append(architectureFacts, architecture.NodeFact{
-				Name:   host.Name,
-				Arch:   arch,
-				Server: v.cluster.HasRole(host.Name, "master") || v.cluster.HasRole(host.Name, "etcd"),
+				Name: host.Name,
+				Arch: arch,
 			})
 		}
 		if err := v.checkInternalAddressBinding(conn, host.Name, host.InternalAddress, report); err != nil {

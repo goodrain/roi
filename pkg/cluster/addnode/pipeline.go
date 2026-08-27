@@ -218,10 +218,7 @@ func validateAddNodeArchitecture(clusterScope *scope.ClusterScope, nodes []*v1al
 		if strings.TrimSpace(node.Architecture) == "" {
 			return fmt.Errorf("registered node %s has unknown architecture", node.Name)
 		}
-		if !node.ServerRoleKnown {
-			return fmt.Errorf("registered node %s has unknown server role", node.Name)
-		}
-		facts = append(facts, architecture.NodeFact{Name: node.Name, Arch: node.Architecture, Server: node.Server})
+		facts = append(facts, architecture.NodeFact{Name: node.Name, Arch: node.Architecture})
 	}
 
 	for _, host := range nodes {
@@ -240,8 +237,7 @@ func validateAddNodeArchitecture(clusterScope *scope.ClusterScope, nodes []*v1al
 		if err != nil {
 			return fmt.Errorf("new node %s: %w", host.Name, err)
 		}
-		server := clusterScope.Cluster.HasRole(host.Name, "master") || clusterScope.Cluster.HasRole(host.Name, "etcd")
-		facts = append(facts, architecture.NodeFact{Name: host.Name, Arch: arch, Server: server})
+		facts = append(facts, architecture.NodeFact{Name: host.Name, Arch: arch})
 	}
 
 	enabled := clusterScopeMultiArch(clusterScope)

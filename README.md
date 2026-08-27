@@ -296,6 +296,9 @@ roi up
 # 显式离线安装
 roi up --mode offline
 
+# 允许 amd64/arm64 节点混合部署（包括 master、etcd 和 worker）
+roi up --multiarch
+
 # 指定配置文件
 roi up -f production.yaml
 
@@ -314,6 +317,7 @@ roi up --stage rke2,nfs,rainbond
 - `--single`: 单机安装模式(无需密码,无需配置)
 - `-f, --file`: 配置文件路径(默认 cluster.yaml)
 - `--mode`: 安装包模式，`online`(默认) 或 `offline`
+- `--multiarch`: 允许 master、etcd 和 worker 节点混合使用 amd64/arm64；离线安装需先执行 `roi download --arch all`
 - `--add-nodes`: 显式指定要加入 live cluster 的节点列表
 - `--prune-nodes`: 显式指定要从 live cluster 中移除的工作节点列表
 - `--k8s-version`: Kubernetes 版本(仅单机模式)

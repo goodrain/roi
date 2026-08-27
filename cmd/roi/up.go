@@ -129,7 +129,7 @@ Requirements:
 
 	// Single-node mode
 	cmd.Flags().BoolVar(&upSingleMode, "single", false, "Single-node installation mode (auto-generate configuration)")
-	cmd.Flags().BoolVar(&upMultiArch, "multiarch", false, "Enable heterogeneous amd64 and arm64 worker installation")
+	cmd.Flags().BoolVar(&upMultiArch, "multiarch", false, "Enable heterogeneous amd64 and arm64 node installation")
 	cmd.Flags().StringVar(&upPackageMode, "mode", "online", "Package mode for roi up (online or offline)")
 	cmd.Flags().StringVar(&upAddNodes, "add-nodes", "", "Comma-separated nodes to add to the live cluster")
 	cmd.Flags().StringVar(&upPruneNodes, "prune-nodes", "", "Comma-separated worker nodes to prune from the live cluster")

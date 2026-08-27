@@ -22,7 +22,7 @@ func TestArchitectureConsistencyAllowsMixedWorkerInMultiArchMode(t *testing.T) {
 	}
 }
 
-func TestArchitectureConsistencyRejectsMixedServersInMultiArchMode(t *testing.T) {
+func TestArchitectureConsistencyAllowsMixedServersInMultiArchMode(t *testing.T) {
 	cluster := architectureTestCluster()
 	cluster.RoleGroups.Etcd = []string{"server-1", "worker-1"}
 	checker := NewProductionChecker(cluster, nil, noopLogger{}, nil, nil, true).(*ProductionCheckerImpl)
@@ -31,11 +31,11 @@ func TestArchitectureConsistencyRejectsMixedServersInMultiArchMode(t *testing.T)
 		"worker-1": {Architecture: "arm64"},
 	}}
 
-	if err := checker.checkArchitectureConsistency(report); err == nil {
-		t.Fatal("checkArchitectureConsistency() error = nil, want server mismatch")
+	if err := checker.checkArchitectureConsistency(report); err != nil {
+		t.Fatalf("checkArchitectureConsistency() error = %v", err)
 	}
-	if report.ArchConsistent {
-		t.Fatal("report.ArchConsistent = true, want false")
+	if !report.ArchConsistent || report.ClusterArchitecture != "mixed" {
+		t.Fatalf("report = %#v, want consistent mixed server architecture", report)
 	}
 }
 

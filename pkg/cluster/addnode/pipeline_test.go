@@ -141,9 +141,7 @@ func TestValidateAddNodeArchitectureAllowsMixedWorkersWithMultiArch(t *testing.T
 	}
 }
 
-func TestAddNodesArchitectureFailurePrecedesArtifactPreparation(t *testing.T) {
-	logger.InitForTest()
-
+func TestValidateAddNodeArchitectureAllowsMixedServersWithMultiArch(t *testing.T) {
 	cluster := &v1alpha1.Cluster{
 		Hosts: []v1alpha1.HostConfig{
 			{Name: "master-1", Address: "10.0.0.10", InternalAddress: "10.0.0.10"},
@@ -164,20 +162,33 @@ func TestAddNodesArchitectureFailurePrecedesArtifactPreparation(t *testing.T) {
 		},
 	}}
 
-	originalPrepare := prepareRKE2ArtifactsStep
-	defer func() { prepareRKE2ArtifactsStep = originalPrepare }()
-	prepared := false
-	prepareRKE2ArtifactsStep = func(cluster *v1alpha1.Cluster, packageMode string, multiArch bool) error {
-		prepared = true
-		return nil
+	if err := validateAddNodeArchitecture(clusterScope, []*v1alpha1.HostConfig{&cluster.Hosts[1]}, clusterStatus); err != nil {
+		t.Fatalf("validateAddNodeArchitecture() error = %v", err)
 	}
+}
 
-	err := AddNodes(clusterScope, []*v1alpha1.HostConfig{&cluster.Hosts[1]}, clusterStatus, ExecutionOptions{SkipConfirm: true})
-	if err == nil || !strings.Contains(err.Error(), "server") {
-		t.Fatalf("AddNodes() error = %v, want server architecture mismatch", err)
+func TestValidateAddNodeArchitectureDoesNotRequireExistingNodeRoles(t *testing.T) {
+	cluster := &v1alpha1.Cluster{
+		Hosts: []v1alpha1.HostConfig{
+			{Name: "existing-node", Address: "10.0.0.10", InternalAddress: "10.0.0.10"},
+			{Name: "new-node", Address: "10.0.0.11", InternalAddress: "10.0.0.11"},
+		},
 	}
-	if prepared {
-		t.Fatal("RKE2 artifacts were prepared before architecture validation")
+	clusterScope := &scope.ClusterScope{
+		Cluster: cluster,
+		Options: &options.InstallOptions{MultiArch: true},
+		SSHManager: &fakeSSHManager{connections: map[string]*fakeSSHConnection{
+			"new-node": {results: map[string]commandResult{"uname -m": {stdout: "aarch64\n"}}},
+		}},
+	}
+	clusterStatus := &clusterstatus.ClusterStatus{Nodes: map[string]*clusterstatus.NodeInfo{
+		"existing-node": {
+			Name: "existing-node", Architecture: "amd64", Registered: true,
+		},
+	}}
+
+	if err := validateAddNodeArchitecture(clusterScope, []*v1alpha1.HostConfig{&cluster.Hosts[1]}, clusterStatus); err != nil {
+		t.Fatalf("validateAddNodeArchitecture() error = %v", err)
 	}
 }
 

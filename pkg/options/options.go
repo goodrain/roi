@@ -22,7 +22,7 @@ type InstallOptions struct {
 	// Package mode for installation assets (online/offline)
 	PackageMode string
 
-	// Enable heterogeneous worker architecture installation.
+	// Enable heterogeneous node architecture installation.
 	MultiArch bool
 
 	// Path to the configuration file
