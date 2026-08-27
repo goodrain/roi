@@ -317,6 +317,51 @@ func TestUninstallRKE2AllowsAlreadyUninstalledNodeAndVerifiesService(t *testing.
 	}
 }
 
+func TestUninstallRKE2UnmasksServerServiceForAgent(t *testing.T) {
+	logger.InitForTest()
+
+	conn := &fakeSSHConnection{
+		runCommand: func(string) (string, string, error) {
+			return "", "", nil
+		},
+	}
+
+	if err := UninstallRKE2(conn, "worker1", "agent"); err != nil {
+		t.Fatalf("UninstallRKE2() error = %v, want nil", err)
+	}
+	for _, want := range []string{
+		"systemctl unmask rke2-server",
+		"systemctl daemon-reload",
+	} {
+		if !containsCommandPart(conn.commands, want) {
+			t.Fatalf("commands=%v, want %q after agent uninstall", conn.commands, want)
+		}
+	}
+}
+
+func TestUninstallRKE2ReportsServerServiceUnmaskFailure(t *testing.T) {
+	logger.InitForTest()
+
+	conn := &fakeSSHConnection{
+		runCommand: func(cmd string) (string, string, error) {
+			if strings.Contains(cmd, "systemctl unmask rke2-server") {
+				return "", "permission denied", fmt.Errorf("exit status 1")
+			}
+			return "", "", nil
+		},
+	}
+
+	err := UninstallRKE2(conn, "worker1", "agent")
+	if err == nil {
+		t.Fatal("UninstallRKE2() error = nil, want unmask failure")
+	}
+	for _, want := range []string{"failed to restore RKE2 service state", "permission denied"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Fatalf("UninstallRKE2() error = %v, want substring %q", err, want)
+		}
+	}
+}
+
 func TestUninstallRKE2FailsWhenServiceRemainsActive(t *testing.T) {
 	logger.InitForTest()
 

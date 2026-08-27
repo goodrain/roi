@@ -19,7 +19,8 @@ done`
     exit 1
   fi
 done`
-	uninstallRKE2Command = `if [ -x /usr/local/bin/rke2-uninstall.sh ]; then
+	restoreAgentServiceStateCommand = `systemctl unmask rke2-server && systemctl daemon-reload`
+	uninstallRKE2Command            = `if [ -x /usr/local/bin/rke2-uninstall.sh ]; then
   /usr/local/bin/rke2-uninstall.sh
 elif [ -e /usr/local/bin/rke2-uninstall.sh ]; then
   echo "/usr/local/bin/rke2-uninstall.sh is not executable" >&2
@@ -55,6 +56,12 @@ func UninstallRKE2(conn scope.SSHConnection, nodeName, nodeType string) error {
 	}
 	if err := verifyRKE2ServicesStopped(conn); err != nil {
 		return fmt.Errorf("failed to verify RKE2 uninstall: %w", err)
+	}
+	if nodeType == "agent" {
+		_, stderr, err := conn.RunCommand(restoreAgentServiceStateCommand)
+		if err != nil {
+			return commandError("failed to restore RKE2 service state", stderr, err)
+		}
 	}
 
 	// Note: We don't delete NFS data directory (/nfs-data/k8s) to preserve data

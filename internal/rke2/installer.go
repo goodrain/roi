@@ -819,7 +819,7 @@ func (i *Installer) installRKE2UsingScript(conn Connection, installType string, 
 	}
 
 	logger.Log.Infof("[%s] Starting %s service...", conn.GetHost(), serviceName)
-	startCmd := fmt.Sprintf("systemctl enable %s && systemctl start --no-block %s", serviceName, serviceName)
+	startCmd := fmt.Sprintf("systemctl unmask %s && systemctl enable %s && systemctl start --no-block %s", serviceName, serviceName, serviceName)
 	startStdout, startStderr, err := conn.RunCommand(startCmd)
 	if err != nil {
 		ctx := diagnostics.Context{
@@ -912,7 +912,7 @@ func (i *Installer) installRKE2OnlineUsingScript(conn Connection, installType st
 	}
 
 	logger.Log.Infof("[%s] Starting %s service...", conn.GetHost(), serviceName)
-	startCmd := fmt.Sprintf("systemctl enable %s && systemctl start --no-block %s", serviceName, serviceName)
+	startCmd := fmt.Sprintf("systemctl unmask %s && systemctl enable %s && systemctl start --no-block %s", serviceName, serviceName, serviceName)
 	startStdout, startStderr, err := conn.RunCommand(startCmd)
 	if err != nil {
 		ctx := diagnostics.Context{

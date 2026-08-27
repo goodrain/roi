@@ -736,6 +736,26 @@ func TestInstallServerSkipsCalicoNodeAddressConfigForOtherCNIs(t *testing.T) {
 	}
 }
 
+func TestInstallServerUnmasksServerServiceBeforeEnable(t *testing.T) {
+	logger.InitForTest()
+
+	conn := &scriptedConnection{
+		host: "master1",
+		responses: map[string][]scriptedResponse{
+			"which rke2 2>/dev/null": {{err: errors.New("not found")}},
+		},
+	}
+	installer := NewInstallerWithMirror("v1.30.4+rke2r1", "token", RKE2BinaryURLCN)
+	installer.SetPackageMode("online")
+
+	if err := installer.InstallServer(conn, false, "master1", "192.168.1.10", "192.168.1.10"); err != nil {
+		t.Fatalf("InstallServer() error = %v, want nil", err)
+	}
+	if !containsCommandSubstring(conn.commands, "systemctl unmask rke2-server && systemctl enable rke2-server") {
+		t.Fatalf("commands=%v, want rke2-server unmasked before enable", conn.commands)
+	}
+}
+
 func TestUploadBootstrapCalicoNodeAddressConfigSkipsNonBootstrapServer(t *testing.T) {
 	conn := &scriptedConnection{host: "master2"}
 	installer := NewInstallerWithMirror("v1.30.4+rke2r1", "token", RKE2BinaryURLCN)
