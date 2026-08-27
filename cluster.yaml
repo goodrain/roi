@@ -1,0 +1,184 @@
+# Rainbond ROI cluster configuration
+#
+# Production example: 3 control-plane nodes + 2 worker nodes.
+# Replace every example address and $PLACEHOLDER before running
+# `roi up -f cluster.yaml`.
+# ROI does not expand shell environment variables in this file; placeholders
+# such as $MASTER1_SSH_PASSWORD must be replaced with their actual values locally.
+
+# SSH host inventory.
+# - name must be lowercase and unique.
+# - address is used by ROI for SSH connections.
+# - internalAddress is used for RKE2 node registration and internal traffic.
+# - only one full server (both etcd and master) may set bootstrap: true.
+hosts:
+  - name: master1
+    address: 192.0.2.10
+    internalAddress: 10.0.0.10
+    port: 22
+    user: root
+    password: "$MASTER1_SSH_PASSWORD"
+    arch: amd64
+    bootstrap: true
+
+  - name: master2
+    address: 192.0.2.11
+    internalAddress: 10.0.0.11
+    port: 22
+    user: root
+    password: "$MASTER2_SSH_PASSWORD"
+    arch: amd64
+    bootstrap: false
+
+  - name: master3
+    address: 192.0.2.12
+    internalAddress: 10.0.0.12
+    port: 22
+    user: root
+    password: "$MASTER3_SSH_PASSWORD"
+    arch: amd64
+    bootstrap: false
+
+  - name: worker1
+    address: 192.0.2.20
+    internalAddress: 10.0.0.20
+    port: 22
+    user: root
+    password: "$WORKER1_SSH_PASSWORD"
+    arch: amd64
+    bootstrap: false
+
+  - name: worker2
+    address: 192.0.2.21
+    internalAddress: 10.0.0.21
+    port: 22
+    user: root
+    password: "$WORKER2_SSH_PASSWORD"
+    arch: amd64
+    bootstrap: false
+
+# A node may belong to more than one role group.
+# etcd must contain an odd number of nodes. At least one node must be both etcd
+# and master. Internal NFS supports exactly one nfs-server node.
+roleGroups:
+  etcd:
+    - master1
+    - master2
+    - master3
+  master:
+    - master1
+    - master2
+    - master3
+  worker:
+    - worker1
+    - worker2
+  nfs-server:
+    - worker1
+  rbd-gateway:
+    - worker1
+    - worker2
+  rbd-chaos:
+    - worker1
+
+# Package source configuration.
+# ROI automatically uses offline mode when all required files exist here;
+# otherwise it uses online mode unless the CLI explicitly selects a mode.
+installMode:
+  offlinePkgDir: ./offline-packages
+  mirrors:
+    rke2: https://github.com/rancher/rke2
+    helm: https://get.helm.sh
+    rainbond: registry.cn-hangzhou.aliyuncs.com/goodrain
+
+# ROI runtime metadata. Leave enterpriseID empty on a new cluster so ROI can
+# generate and persist it. Leave requestServerURL empty to disable reporting.
+roi:
+  enterpriseID: ""
+  requestServerURL: ""
+
+kubernetes:
+  version: v1.30.4+rke2r1
+  mirror: cn
+  cni: canal
+  # Optional stable IP or DNS name reachable from every node. Do not include a
+  # URL scheme, port, or path. When empty, ROI uses the first server's address.
+  registrationAddress: ""
+
+storage:
+  # Optional offline OS dependency repository. Choose isoPath or isoPaths.
+  # ISO paths are absolute paths on the remote hosts, not on the ROI machine.
+  offline:
+    # One ISO shared by all supported operating systems:
+    # isoPath: /root/offline-packages/os-packages.iso
+
+    # Or one ISO per operating-system family:
+    # isoPaths:
+    #   ubuntu: /root/offline-packages/ubuntu-amd64-debs.iso
+    #   debian: /root/offline-packages/debian-amd64-debs.iso
+    #   centos: /root/offline-packages/centos-amd64-rpms.iso
+    mountDir: /tmp/roi-repository
+
+  # Active storage option: install NFS on roleGroups.nfs-server.
+  nfs:
+    enabled: true
+    # To use an external NFS/NAS server, set server and remove
+    # roleGroups.nfs-server from this file.
+    # server: 10.0.0.100
+    sharePath: /nfs-data/k8s
+    storageClass:
+      enabled: true
+
+  # Alternative storage option: reuse an existing shared StorageClass.
+  # Set enabled: true only after setting storage.nfs.enabled: false.
+  existingStorageClass:
+    enabled: false
+    name: shared-storage
+
+registry:
+  # Optional external registry used by both RKE2/containerd and Rainbond.
+  # Domain must be host or host:port without a scheme or path.
+  external:
+    enabled: false
+    domain: registry.example.com
+    namespace: rainbond
+    username: "$REGISTRY_USERNAME"
+    password: "$REGISTRY_PASSWORD"
+    scheme: https
+    # Only valid for HTTPS registries with self-signed or untrusted certificates.
+    insecureSkipVerify: false
+
+database:
+  # Active database option: deploy ROI-managed MySQL.
+  mysql:
+    enabled: true
+    masterPassword: "$MYSQL_ROOT_PASSWORD"
+    replicationPassword: "$MYSQL_REPLICATION_PASSWORD"
+    replicaCount: 1
+    persistence:
+      enabled: true
+      size: 50Gi
+      # Do not set persistence.storageClass. ROI derives it from storage.nfs or
+      # storage.existingStorageClass and rejects a non-empty component value.
+
+  # Alternative database option: use two logical databases on external MySQL.
+  # Set custom.enabled: true only after setting mysql.enabled: false.
+  custom:
+    enabled: false
+    console:
+      host: mysql.example.com
+      port: 3306
+      database: console
+      username: "$CONSOLE_DB_USERNAME"
+      password: "$CONSOLE_DB_PASSWORD"
+    region:
+      host: mysql.example.com
+      port: 3306
+      database: region
+      username: "$REGION_DB_USERNAME"
+      password: "$REGION_DB_PASSWORD"
+
+rainbond:
+  version: v6.9.8-release
+  # Any additional Rainbond Helm values go here. ROI supplies topology,
+  # database, registry, storage, and enterprise metadata automatically.
+  values: {}
