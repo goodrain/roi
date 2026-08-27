@@ -1,6 +1,7 @@
 package sourcebuild
 
 import (
+	"bytes"
 	"fmt"
 	"io"
 	"os"
@@ -86,9 +87,110 @@ func TestLoadCNBImagesImportsWithoutUnpack(t *testing.T) {
 		t.Fatalf("loadCNBImages() error = %v", err)
 	}
 
-	wantCmd := "/var/lib/rancher/rke2/bin/ctr -a /run/k3s/containerd/containerd.sock -n k8s.io images import --no-unpack - 2>&1"
-	if !containsCommandSubstring(conn.commands, wantCmd) {
-		t.Fatalf("loadCNBImages() commands = %v, want substring %q", conn.commands, wantCmd)
+	for _, want := range []string{
+		"dd if=/tmp/cnb-images.tar.zst bs=1M status=progress",
+		"/var/lib/rancher/rke2/bin/ctr -a /run/k3s/containerd/containerd.sock -n k8s.io images import --no-unpack -",
+	} {
+		if !containsCommandSubstring(conn.commands, want) {
+			t.Fatalf("loadCNBImages() commands = %v, want substring %q", conn.commands, want)
+		}
+	}
+}
+
+func TestUploadWithProgressRendersCompletionForPackageTransfer(t *testing.T) {
+	t.Parallel()
+	logger.InitForTest()
+
+	service, chaosNodes, manager := newTestService(t)
+	var output bytes.Buffer
+	service.progressOutput = &output
+	localPath := filepath.Join(t.TempDir(), "cnb-packages-amd64.tar.zst")
+	payload := bytes.Repeat([]byte("x"), 1024)
+	if err := os.WriteFile(localPath, payload, 0644); err != nil {
+		t.Fatalf("write fixture: %v", err)
+	}
+
+	if err := service.uploadWithProgress(chaosNodes[0], localPath, "/tmp/cnb-packages.tar.zst", int64(len(payload))); err != nil {
+		t.Fatalf("uploadWithProgress() error = %v", err)
+	}
+
+	got := output.String()
+	for _, want := range []string{"Uploading cnb-packages-amd64.tar.zst to chaos-1", "100.0%"} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("progress output = %q, want %q", got, want)
+		}
+	}
+	if len(manager.connections["chaos-1"].uploads) != 1 {
+		t.Fatalf("uploads = %v, want one package transfer", manager.connections["chaos-1"].uploads)
+	}
+}
+
+func TestProgressUploadCommandReportsRemoteBytes(t *testing.T) {
+	t.Parallel()
+
+	got := buildProgressUploadCommand("/tmp/cnb-images-multiarch.tar.zst")
+	for _, want := range []string{
+		"bash -o pipefail -c",
+		"dd of=/tmp/cnb-images-multiarch.tar.zst bs=1M status=progress",
+		commandProgressPrefix,
+	} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("buildProgressUploadCommand() = %q, want %q", got, want)
+		}
+	}
+}
+
+func TestUploadWithProgressStopsWithoutCompletionOnFailure(t *testing.T) {
+	t.Parallel()
+	logger.InitForTest()
+
+	service, chaosNodes, manager := newTestService(t)
+	var output bytes.Buffer
+	service.progressOutput = &output
+	localPath := filepath.Join(t.TempDir(), "cnb-images-amd64.tar.zst")
+	if err := os.WriteFile(localPath, []byte("fixture"), 0644); err != nil {
+		t.Fatalf("write fixture: %v", err)
+	}
+	manager.connections["chaos-1"].uploadErr = fmt.Errorf("network interrupted")
+
+	err := service.uploadWithProgress(chaosNodes[0], localPath, "/tmp/cnb-images.tar.zst", 7)
+	if err == nil || !strings.Contains(err.Error(), "network interrupted") {
+		t.Fatalf("uploadWithProgress() error = %v, want network failure", err)
+	}
+	if got := output.String(); strings.Contains(got, "100.0%") {
+		t.Fatalf("progress output = %q, failed upload must not show completion", got)
+	}
+}
+
+func TestLoadCNBImagesRendersImportByteProgress(t *testing.T) {
+	t.Parallel()
+	logger.InitForTest()
+
+	service, chaosNodes, manager := newTestService(t)
+	var output bytes.Buffer
+	service.progressOutput = &output
+	conn := manager.connections["chaos-1"]
+	sizeCmd := "stat -c %s /tmp/cnb-images.tar.zst 2>/dev/null || echo 0"
+	conn.results[sizeCmd] = commandResult{stdout: "1048576\n"}
+	importCmd := buildCNBImportCommand(
+		"/tmp/cnb-images.tar.zst",
+		"/var/lib/rancher/rke2/bin/ctr",
+		"/run/k3s/containerd/containerd.sock",
+		"--no-unpack",
+	)
+	conn.results[importCmd] = commandResult{
+		stderr: commandProgressPrefix + " 1048576 bytes copied, 1 s\n",
+	}
+
+	if err := service.loadCNBImages(chaosNodes); err != nil {
+		t.Fatalf("loadCNBImages() error = %v", err)
+	}
+
+	got := output.String()
+	for _, want := range []string{"Importing CNB images on chaos-1", "100.0%", "1.0 MB/1.0 MB"} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("progress output = %q, want %q", got, want)
+		}
 	}
 }
 
@@ -313,6 +415,9 @@ func TestLoadCNBImagesMultiArchTagsBuildersLocallyAndAlwaysPushesRuns(t *testing
 	}
 	for _, node := range []string{"chaos-amd", "chaos-arm"} {
 		commands := manager.connections[node].commands
+		if !containsCommandSubstring(commands, "dd if=/tmp/cnb-images-multiarch.tar.zst bs=1M status=progress") {
+			t.Fatalf("%s commands = %v, want byte progress for image import", node, commands)
+		}
 		if !containsCommandSubstring(commands, "images import --all-platforms --no-unpack -") {
 			t.Fatalf("%s commands = %v, want full-platform import", node, commands)
 		}
@@ -420,9 +525,10 @@ func (m *fakeSSHManager) Close() error {
 }
 
 type fakeSSHConnection struct {
-	commands []string
-	uploads  [][2]string
-	results  map[string]commandResult
+	commands  []string
+	uploads   [][2]string
+	results   map[string]commandResult
+	uploadErr error
 }
 
 type commandResult struct {
@@ -466,7 +572,7 @@ func (c *fakeSSHConnection) RunScript(script string) (stdout, stderr string, err
 
 func (c *fakeSSHConnection) Upload(localPath, remotePath string) error {
 	c.uploads = append(c.uploads, [2]string{localPath, remotePath})
-	return nil
+	return c.uploadErr
 }
 
 func (c *fakeSSHConnection) Download(remotePath, localPath string) error {

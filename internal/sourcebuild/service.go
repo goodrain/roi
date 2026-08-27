@@ -6,8 +6,8 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
-	"time"
 
 	"github.com/rainbond/rainbond-offline-installer/internal/check/architecture"
 	"github.com/rainbond/rainbond-offline-installer/pkg/config/v1alpha1"
@@ -42,6 +42,7 @@ type Service struct {
 	cnbPackagePaths          map[string]string
 	cnbImagePackagePath      string
 	cnbImagePackageMultiArch bool
+	progressOutput           io.Writer
 }
 
 type cnbRegistryTarget struct {
@@ -67,6 +68,7 @@ func NewService(config *Config) *Service {
 		chaosNodesByArch: make(map[string][]*v1alpha1.HostConfig),
 		chaosNodeArch:    make(map[string]string),
 		cnbPackagePaths:  make(map[string]string),
+		progressOutput:   os.Stdout,
 	}
 }
 
@@ -296,26 +298,50 @@ func (s *Service) uploadWithProgress(host *v1alpha1.HostConfig, localPath, remot
 	if err != nil {
 		return fmt.Errorf("failed to connect: %w", err)
 	}
+	progress := newByteProgress(
+		fmt.Sprintf("Uploading %s to %s", filepath.Base(localPath), host.Name),
+		fileSize,
+		s.progressOutput,
+	)
+	progress.Start()
 
 	// For local connections, just copy the file
 	sshConn, ok := conn.(*scope.SSHConnectionImpl)
 	if !ok {
 		// Fallback to simple upload
-		return conn.Upload(localPath, remotePath)
+		err := conn.Upload(localPath, remotePath)
+		if err != nil {
+			progress.Abort()
+			return err
+		}
+		progress.Complete()
+		return nil
 	}
 
 	// Check if this is a local connection
 	if sshConn.IsLocal() {
 		// Local copy with progress
-		return s.localCopyWithProgress(localPath, remotePath, fileSize)
+		err := s.localCopyWithProgress(localPath, remotePath, progress)
+		if err != nil {
+			progress.Abort()
+			return err
+		}
+		progress.Complete()
+		return nil
 	}
 
 	// Remote upload using sftp-like streaming
-	return s.remoteUploadWithProgress(sshConn, localFile, remotePath, fileSize)
+	err = s.remoteUploadWithProgress(sshConn, localFile, remotePath, progress)
+	if err != nil {
+		progress.Abort()
+		return err
+	}
+	progress.Complete()
+	return nil
 }
 
 // localCopyWithProgress copies a file locally with progress display
-func (s *Service) localCopyWithProgress(src, dst string, totalSize int64) error {
+func (s *Service) localCopyWithProgress(src, dst string, progress *byteProgress) error {
 	srcFile, err := os.Open(src)
 	if err != nil {
 		return err
@@ -333,20 +359,13 @@ func (s *Service) localCopyWithProgress(src, dst string, totalSize int64) error 
 	}
 	defer dstFile.Close()
 
-	// Create progress writer
-	progress := &progressWriter{
-		total:     totalSize,
-		startTime: time.Now(),
-	}
-
 	// Copy with progress
-	_, err = io.Copy(io.MultiWriter(dstFile, progress), srcFile)
-	fmt.Print("\r" + strings.Repeat(" ", 80) + "\r") // Clear progress line
+	_, err = io.Copy(io.MultiWriter(dstFile, progressCountingWriter{progress: progress}), srcFile)
 	return err
 }
 
 // remoteUploadWithProgress uploads to remote host with progress display
-func (s *Service) remoteUploadWithProgress(conn *scope.SSHConnectionImpl, localFile *os.File, remotePath string, totalSize int64) error {
+func (s *Service) remoteUploadWithProgress(conn *scope.SSHConnectionImpl, localFile *os.File, remotePath string, progress *byteProgress) error {
 	// Get SSH client
 	client := conn.GetClient()
 	if client == nil {
@@ -360,102 +379,43 @@ func (s *Service) remoteUploadWithProgress(conn *scope.SSHConnectionImpl, localF
 	}
 	defer session.Close()
 
-	// Use cat to write file on remote
-	cmd := fmt.Sprintf("cat > %s", remotePath)
 	stdin, err := session.StdinPipe()
 	if err != nil {
 		return fmt.Errorf("failed to get stdin pipe: %w", err)
 	}
+	progressStderr := newCommandProgressWriter(progress)
+	session.Stderr = progressStderr
+	cmd := buildProgressUploadCommand(remotePath)
 
 	if err := session.Start(cmd); err != nil {
 		return fmt.Errorf("failed to start command: %w", err)
 	}
 
-	// Create progress writer
-	progress := &progressWriter{
-		total:     totalSize,
-		startTime: time.Now(),
-	}
-
-	// Copy with progress
-	_, err = io.Copy(io.MultiWriter(stdin, progress), localFile)
+	_, err = io.Copy(stdin, localFile)
 	stdin.Close()
-	fmt.Print("\r" + strings.Repeat(" ", 80) + "\r") // Clear progress line
 
 	if err != nil {
 		return fmt.Errorf("failed to upload: %w", err)
 	}
 
 	if err := session.Wait(); err != nil {
+		progressStderr.Flush()
+		if detail := progressStderr.ErrorOutput(); detail != "" {
+			return fmt.Errorf("upload command failed: %s: %w", detail, err)
+		}
 		return fmt.Errorf("upload command failed: %w", err)
 	}
+	progressStderr.Flush()
 
 	return nil
 }
 
-// progressWriter implements io.Writer with progress display
-type progressWriter struct {
-	total     int64
-	written   int64
-	startTime time.Time
-	lastPrint time.Time
-}
-
-func (pw *progressWriter) Write(p []byte) (int, error) {
-	n := len(p)
-	pw.written += int64(n)
-
-	// Update progress every 100ms
-	now := time.Now()
-	if now.Sub(pw.lastPrint) < 100*time.Millisecond && pw.written < pw.total {
-		return n, nil
-	}
-	pw.lastPrint = now
-
-	// Calculate progress
-	percent := float64(pw.written) / float64(pw.total) * 100
-	if percent > 100 {
-		percent = 100
-	}
-
-	// Calculate speed
-	elapsed := now.Sub(pw.startTime).Seconds()
-	var speed float64
-	if elapsed > 0 {
-		speed = float64(pw.written) / elapsed
-	}
-
-	// Calculate ETA
-	var eta string
-	if speed > 0 {
-		remaining := float64(pw.total-pw.written) / speed
-		if remaining < 60 {
-			eta = fmt.Sprintf("%.0fs", remaining)
-		} else {
-			eta = fmt.Sprintf("%.1fm", remaining/60)
-		}
-	} else {
-		eta = "..."
-	}
-
-	// Build progress bar
-	barWidth := 30
-	filled := int(percent / 100 * float64(barWidth))
-	if filled > barWidth {
-		filled = barWidth
-	}
-	bar := strings.Repeat("=", filled) + strings.Repeat(" ", barWidth-filled)
-
-	// Print progress
-	fmt.Printf("\r    [%s] %.1f%% %s/%s %s/s ETA: %s",
-		bar,
-		percent,
-		humanizeBytes(pw.written),
-		humanizeBytes(pw.total),
-		humanizeBytes(int64(speed)),
-		eta)
-
-	return n, nil
+func buildProgressUploadCommand(remotePath string) string {
+	command := fmt.Sprintf(
+		`LC_ALL=C dd of=%s bs=1M status=progress 2> >(tr "\r" "\n" | sed -u "s/^/%s /" >&2)`,
+		remotePath, commandProgressPrefix,
+	)
+	return fmt.Sprintf("bash -o pipefail -c %q", command)
 }
 
 // humanizeBytes converts bytes to human-readable format
@@ -621,10 +581,6 @@ func (s *Service) loadCNBImages(chaosNodes []*v1alpha1.HostConfig) error {
 		if allExist {
 			logger.Log.Infof("  ✓ %s: CNB images already exist (skipped)", node.Name)
 		} else {
-			spinnerMsg := fmt.Sprintf("  Importing CNB images on %s...", node.Name)
-			spinner := logger.NewSpinner(spinnerMsg)
-			spinner.Start()
-
 			// Import image content into containerd without eagerly unpacking layers.
 			// The sourcebuild flow only needs tag/push here, and unpacking is the
 			// most CPU/IO intensive part on single-node installs.
@@ -632,21 +588,34 @@ func (s *Service) loadCNBImages(chaosNodes []*v1alpha1.HostConfig) error {
 			if s.cnbImagePackageMultiArch {
 				importFlags = "--all-platforms --no-unpack"
 			}
-			importCmd := fmt.Sprintf("zstd -d -c %s | %s -a %s -n k8s.io images import %s - 2>&1",
-				cnbImagesRemotePath, ctrBin, containerdSock, importFlags)
-			stdout, stderr, err := conn.RunCommand(importCmd)
-			spinner.Stop()
+			sizeCmd := fmt.Sprintf("stat -c %%s %s 2>/dev/null || echo 0", cnbImagesRemotePath)
+			sizeOut, _, _ := conn.RunCommand(sizeCmd)
+			archiveSize, _ := strconv.ParseInt(strings.TrimSpace(sizeOut), 10, 64)
+
+			progress := newByteProgress(
+				fmt.Sprintf("Importing CNB images on %s", node.Name),
+				archiveSize,
+				s.progressOutput,
+			)
+			progressStderr := newCommandProgressWriter(progress)
+			var stdout strings.Builder
+			importCmd := buildCNBImportCommand(cnbImagesRemotePath, ctrBin, containerdSock, importFlags)
+			progress.Start()
+			err := conn.RunCommandStream(importCmd, &stdout, progressStderr)
+			progressStderr.Flush()
 
 			if err != nil {
+				progress.Abort()
 				logger.Log.Errorf("  ✗ %s: failed to import CNB images", node.Name)
-				if stderr != "" {
+				if stderr := progressStderr.ErrorOutput(); stderr != "" {
 					logger.Log.Errorf("    Error: %s", stderr)
 				}
-				if stdout != "" {
-					logger.Log.Errorf("    Output: %s", stdout)
+				if output := stdout.String(); output != "" {
+					logger.Log.Errorf("    Output: %s", output)
 				}
 				return fmt.Errorf("failed to import CNB images on %s: %w", node.Name, err)
 			}
+			progress.Complete()
 			logger.Log.Infof("  ✓ %s: CNB images imported", node.Name)
 		}
 
@@ -726,6 +695,14 @@ func (s *Service) loadCNBImages(chaosNodes []*v1alpha1.HostConfig) error {
 	}
 
 	return nil
+}
+
+func buildCNBImportCommand(remotePath, ctrBin, containerdSock, importFlags string) string {
+	pipeline := fmt.Sprintf(
+		`LC_ALL=C dd if=%s bs=1M status=progress 2> >(tr "\r" "\n" | sed -u "s/^/%s /" >&2) | zstd -d -c | %s -a %s -n k8s.io images import %s -`,
+		remotePath, commandProgressPrefix, ctrBin, containerdSock, importFlags,
+	)
+	return fmt.Sprintf("bash -o pipefail -c %q", pipeline)
 }
 
 func (s *Service) cnbRegistryTarget() cnbRegistryTarget {
