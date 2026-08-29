@@ -113,7 +113,6 @@ fi
 for image in "${images[@]}"; do
   echo "Pulling $image"
   ctr_images pull "${pull_args[@]}" "$image"
-  ctr_images check "name==$image"
 done
 
 output=$output_name

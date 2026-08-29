@@ -132,6 +132,13 @@ func TestRainbondPackagingScriptRejectsInvalidArchitecture(t *testing.T) {
 	}
 }
 
+func TestRainbondPackagingScriptDoesNotCheckHostPlatformAfterPlatformPull(t *testing.T) {
+	logs := runPackagingScript(t, "package-rainbond-images-multiarch.sh", "arm64", "rainbond-images-6.9.9-arm64.tar.zst")
+	if strings.Contains(logs.ctr, "images check ") {
+		t.Fatalf("Rainbond packaging checks the host platform after an arm64 pull:\n%s", logs.ctr)
+	}
+}
+
 func TestCalicoPackagingScriptSupportsArchitectureArgument(t *testing.T) {
 	tests := []struct {
 		arch       string
