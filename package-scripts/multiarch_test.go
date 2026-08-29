@@ -76,19 +76,19 @@ func TestRainbondPackagingScriptSupportsArchitectureArgumentAndUploadsTOS(t *tes
 	}{
 		{
 			arch:       "amd64",
-			outputName: "rainbond-images-6.9.8-amd64.tar.zst",
+			outputName: "rainbond-images-6.9.9-amd64.tar.zst",
 			wantPull:   "images pull --platform linux/amd64",
 			wantExport: "images export --platform linux/amd64",
 		},
 		{
 			arch:       "arm64",
-			outputName: "rainbond-images-6.9.8-arm64.tar.zst",
+			outputName: "rainbond-images-6.9.9-arm64.tar.zst",
 			wantPull:   "images pull --platform linux/arm64",
 			wantExport: "images export --platform linux/arm64",
 		},
 		{
 			arch:       "all",
-			outputName: "rainbond-images-6.9.8-multiarch.tar.zst",
+			outputName: "rainbond-images-6.9.9-multiarch.tar.zst",
 			wantPull:   "images pull --all-platforms",
 			wantExport: "images export --all-platforms --skip-manifest-json",
 		},
@@ -258,7 +258,7 @@ fi
 		"TOSUTIL_BIN=" + filepath.Join(binDir, "tosutil"),
 		"TOS_ACCESS_KEY=test-access-key",
 		"TOS_SECRET_KEY=test-secret-key",
-		"VERSION=v6.9.8-release",
+		"VERSION=v6.9.9-release",
 	}
 	if output, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("script failed: %v\n%s", err, output)
@@ -350,8 +350,8 @@ exit 0
 		{
 			name: "package-rainbond-images-multiarch.sh",
 			args: []string{"all"},
-			env:  []string{"VERSION=v6.9.8-release"},
-			want: "rainbond-images-6.9.8-multiarch.tar.zst",
+			env:  []string{"VERSION=v6.9.9-release"},
+			want: "rainbond-images-6.9.9-multiarch.tar.zst",
 		},
 		{
 			name: "package-cnb-images-multiarch.sh",

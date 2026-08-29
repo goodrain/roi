@@ -11,7 +11,7 @@ if [ "$#" -ne 1 ]; then
   exit 1
 fi
 
-VERSION=${VERSION:-v6.9.8-release}
+VERSION=${VERSION:-v6.9.9-release}
 OUTPUT_DIR=${OUTPUT_DIR:-.}
 IMAGE_DOMAIN=${IMAGE_DOMAIN:-registry.cn-hangzhou.aliyuncs.com}
 IMAGE_NAMESPACE=${IMAGE_NAMESPACE:-goodrain}
@@ -19,7 +19,7 @@ CTR_BIN=${CTR_BIN:-ctr}
 ZSTD_BIN=${ZSTD_BIN:-zstd}
 TOSUTIL_BIN=${TOSUTIL_BIN:-./tosutil}
 NAMESPACE=${NAMESPACE:-roi-package}
-CONTAINERD_ADDRESS=${CONTAINERD_ADDRESS:-/run/containerd/containerd.sock}
+CONTAINERD_ADDRESS=${CONTAINERD_ADDRESS:-/run/k3s/containerd/containerd.sock}
 SHORT_VERSION=${VERSION#v}
 SHORT_VERSION=${SHORT_VERSION%-release}
 
