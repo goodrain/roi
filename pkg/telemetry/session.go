@@ -87,6 +87,10 @@ type noopSender struct{}
 func (noopSender) UpsertInstallation(InstallationUpsert) error { return nil }
 func (noopSender) SendEvents(EventBatch) error                 { return nil }
 
+type telemetryPayloadProvider interface {
+	TelemetryPayload() map[string]interface{}
+}
+
 type Session struct {
 	mu             sync.Mutex
 	sender         Sender
@@ -194,10 +198,21 @@ func (s *Session) FailPhase(step string, err error) {
 	s.install.ErrorStep = step
 	s.install.ErrorMessage = msg
 	upsert := s.snapshotLocked(now)
-	event := s.newEventLocked(EventTypeStepFailed, step, "error", msg, true, nil)
+	event := s.newEventLocked(EventTypeStepFailed, step, "error", msg, true, telemetryPayloadFromError(err))
 	s.mu.Unlock()
 
 	s.dispatch(upsert, event)
+}
+
+func telemetryPayloadFromError(err error) map[string]interface{} {
+	if err == nil {
+		return nil
+	}
+	var provider telemetryPayloadProvider
+	if !errors.As(err, &provider) || provider == nil {
+		return nil
+	}
+	return provider.TelemetryPayload()
 }
 
 func (s *Session) CompleteInstall() {

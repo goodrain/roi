@@ -20,12 +20,13 @@ import (
 
 // Service Rainbond安装服务
 type Service struct {
-	cluster        *v1alpha1.Cluster
-	sshManager     scope.SSHManager
-	config         *InstallConfig
-	kubeClient     kubernetes.Interface
-	kubeconfigPath string
-	packageMode    string
+	cluster          *v1alpha1.Cluster
+	sshManager       scope.SSHManager
+	config           *InstallConfig
+	kubeClient       kubernetes.Interface
+	diagnosticReader deploymentDiagnosticReader
+	kubeconfigPath   string
+	packageMode      string
 }
 
 // NewService 创建Rainbond安装服务
@@ -42,12 +43,13 @@ func NewService(cluster *v1alpha1.Cluster, sshManager scope.SSHManager, packageM
 	}
 
 	return &Service{
-		cluster:        cluster,
-		sshManager:     sshManager,
-		config:         config,
-		kubeClient:     kubeClient,
-		kubeconfigPath: kubeconfigPath,
-		packageMode:    packageMode,
+		cluster:          cluster,
+		sshManager:       sshManager,
+		config:           config,
+		kubeClient:       kubeClient,
+		diagnosticReader: kubernetesDeploymentDiagnosticReader{client: kubeClient},
+		kubeconfigPath:   kubeconfigPath,
+		packageMode:      packageMode,
 	}, nil
 }
 
@@ -305,7 +307,7 @@ func (s *Service) waitForDeployment() error {
 	}
 
 	reporter.Failure(fmt.Sprintf("failed: [%s] Install Rainbond platform timed out", s.config.Namespace))
-	return fmt.Errorf("timeout waiting for deployment to be ready")
+	return s.withDeploymentDiagnostics(fmt.Errorf("timeout waiting for deployment to be ready"), "deployment_readiness_timeout")
 }
 
 // waitForOperator 等待 operator 就绪
@@ -342,7 +344,7 @@ func (s *Service) waitForOperator(reporter *logger.EventReporter) error {
 		time.Sleep(5 * time.Second)
 	}
 
-	return fmt.Errorf("timeout waiting for operator to be ready")
+	return s.withDeploymentDiagnostics(fmt.Errorf("timeout waiting for operator to be ready"), "operator_readiness_timeout")
 }
 
 // verifyDeployment 验证部署
@@ -357,11 +359,21 @@ func (s *Service) verifyDeployment() error {
 	PrintDeploymentStatus(status)
 
 	if !status.Ready {
-		return fmt.Errorf("deployment not ready: %s", status.Message)
+		return s.withDeploymentDiagnostics(fmt.Errorf("deployment not ready: %s", status.Message), "deployment_verification_failed")
 	}
 
 	logger.Log.Info("✓ Rainbond deployment verified successfully")
 	return nil
+}
+
+func (s *Service) withDeploymentDiagnostics(err error, diagnosisType string) error {
+	if err == nil {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), deploymentDiagnosticTimeout)
+	defer cancel()
+	bundle := collectDeploymentDiagnostics(ctx, s.diagnosticReader, s.config.Namespace, diagnosisType)
+	return &DeploymentDiagnosticError{Err: err, Bundle: bundle}
 }
 
 // getDeploymentStatus 获取部署状态

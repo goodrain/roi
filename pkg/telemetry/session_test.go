@@ -2,6 +2,7 @@ package telemetry
 
 import (
 	"errors"
+	"fmt"
 	"sync"
 	"testing"
 	"time"
@@ -87,6 +88,57 @@ func TestSessionTracksFailureLifecycle(t *testing.T) {
 	}
 	if !stepStarted {
 		t.Fatalf("expected step_started event for prepare in %v", sender.eventBatches())
+	}
+}
+
+type testTelemetryPayloadError struct {
+	err     error
+	payload map[string]interface{}
+}
+
+func (e *testTelemetryPayloadError) Error() string { return e.err.Error() }
+func (e *testTelemetryPayloadError) Unwrap() error { return e.err }
+func (e *testTelemetryPayloadError) TelemetryPayload() map[string]interface{} {
+	return e.payload
+}
+
+func TestSessionFailPhaseExtractsDiagnosticPayloadFromWrappedError(t *testing.T) {
+	sender := &fakeSender{}
+	session := NewSession(sender, Options{EID: "1234567890abcdef1234567890abcdef"})
+	session.StartInstall()
+	session.StartPhase("rainbond", 1, 1)
+
+	diagnosticErr := &testTelemetryPayloadError{
+		err: errors.New("timeout waiting for deployment to be ready"),
+		payload: map[string]interface{}{
+			"schema_version": "rainbond-deployment-diagnostic/v1",
+			"summary": map[string]interface{}{
+				"primary_reason": "pvc_unbound",
+			},
+		},
+	}
+	wrapped := fmt.Errorf("Rainbond installation failed: %w", diagnosticErr)
+	session.FailPhase("rainbond", wrapped)
+	session.FailInstall(fmt.Errorf("phase rainbond failed: %w", wrapped))
+
+	var stepPayload map[string]interface{}
+	var installPayload map[string]interface{}
+	for _, batch := range sender.eventBatches() {
+		for _, event := range batch.Events {
+			switch event.EventType {
+			case EventTypeStepFailed:
+				stepPayload = event.Payload
+			case EventTypeInstallFailed:
+				installPayload = event.Payload
+			}
+		}
+	}
+
+	if stepPayload["schema_version"] != "rainbond-deployment-diagnostic/v1" {
+		t.Fatalf("step_failed payload = %#v, want diagnostic payload", stepPayload)
+	}
+	if installPayload != nil {
+		t.Fatalf("install_failed payload = %#v, want nil to avoid duplicate bundle", installPayload)
 	}
 }
 
