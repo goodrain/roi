@@ -127,8 +127,7 @@ func TestGenerateCalicoNodeAddressConfigUsesKubernetesInternalIP(t *testing.T) {
 		"kind: HelmChartConfig",
 		"name: rke2-calico",
 		"namespace: kube-system",
-		"nodeAddressAutodetectionV4:",
-		"kubernetes: NodeInternalIP",
+		"nodeAddressAutodetectionV4:\n          firstFound: false\n          kubernetes: NodeInternalIP",
 	} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("GenerateCalicoNodeAddressConfig() = %q, want substring %q", out, want)
