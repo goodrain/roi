@@ -49,3 +49,34 @@ func findSubcommand(cmd *cobra.Command, name string) *cobra.Command {
 	}
 	return nil
 }
+
+func TestLocalExecutionPrivilegePolicy(t *testing.T) {
+	for _, tc := range []struct {
+		path         []string
+		requiresRoot bool
+	}{
+		{[]string{"up"}, true},
+		{[]string{"delete", "cluster"}, true},
+		{[]string{"delete", "rainbond"}, true},
+		{[]string{"addon", "sourcebuild"}, true},
+		{[]string{"download"}, false},
+		{[]string{"version"}, false},
+		{[]string{"recover-config"}, false},
+	} {
+		t.Run(tc.path[len(tc.path)-1], func(t *testing.T) {
+			command := NewRootCommand()
+			for _, name := range tc.path {
+				command = findSubcommand(command, name)
+				if command == nil {
+					t.Fatalf("missing command %s", name)
+				}
+			}
+			if err := validateLocalExecution(command, 1000); (err != nil) != tc.requiresRoot {
+				t.Fatalf("unexpected privilege check: %v", err)
+			}
+			if err := validateLocalExecution(command, 0); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}

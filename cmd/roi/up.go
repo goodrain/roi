@@ -113,7 +113,8 @@ Phase Execution:
     prepare first, then executes the selected stages in the fixed order above.
 
 Requirements:
-  - Must run as root user
+  - Run ROI locally as root, or start it with sudo
+  - Remote hosts may use sudo users; hosts.password authenticates both SSH and sudo
   - Any Linux distribution, minimum 4C8G`,
 		RunE: runUp,
 	}

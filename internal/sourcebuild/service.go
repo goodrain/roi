@@ -364,55 +364,30 @@ func (s *Service) localCopyWithProgress(src, dst string, progress *byteProgress)
 	return err
 }
 
-// remoteUploadWithProgress uploads to remote host with progress display
-func (s *Service) remoteUploadWithProgress(conn *scope.SSHConnectionImpl, localFile *os.File, remotePath string, progress *byteProgress) error {
-	// Get SSH client
-	client := conn.GetClient()
-	if client == nil {
-		return fmt.Errorf("no SSH client available")
-	}
+// inputCommandRunner keeps uploads on the connection's authenticated execution
+// path, so SSH/sudo negotiation completes before archive bytes are sent.
+type inputCommandRunner interface {
+	RunCommandWithInput(string, io.Reader, io.Writer, io.Writer) error
+}
 
-	// Create SFTP-like upload using SSH session with cat
-	session, err := client.NewSession()
-	if err != nil {
-		return fmt.Errorf("failed to create session: %w", err)
-	}
-	defer session.Close()
-
-	stdin, err := session.StdinPipe()
-	if err != nil {
-		return fmt.Errorf("failed to get stdin pipe: %w", err)
-	}
+// remoteUploadWithProgress uploads to a host with authenticated streaming input.
+func (s *Service) remoteUploadWithProgress(conn inputCommandRunner, localFile *os.File, remotePath string, progress *byteProgress) error {
 	progressStderr := newCommandProgressWriter(progress)
-	session.Stderr = progressStderr
-	cmd := buildProgressUploadCommand(remotePath)
-
-	if err := session.Start(cmd); err != nil {
-		return fmt.Errorf("failed to start command: %w", err)
-	}
-
-	_, err = io.Copy(stdin, localFile)
-	stdin.Close()
-
+	err := conn.RunCommandWithInput(buildProgressUploadCommand(remotePath), localFile, io.Discard, progressStderr)
+	progressStderr.Flush()
 	if err != nil {
-		return fmt.Errorf("failed to upload: %w", err)
-	}
-
-	if err := session.Wait(); err != nil {
-		progressStderr.Flush()
 		if detail := progressStderr.ErrorOutput(); detail != "" {
 			return fmt.Errorf("upload command failed: %s: %w", detail, err)
 		}
 		return fmt.Errorf("upload command failed: %w", err)
 	}
-	progressStderr.Flush()
-
 	return nil
 }
 
 func buildProgressUploadCommand(remotePath string) string {
-	command := fmt.Sprintf(`LC_ALL=C dd of=%s bs=1M status=progress`, remotePath)
-	return fmt.Sprintf("bash -o pipefail -c %q", command)
+	quote := func(value string) string { return "'" + strings.ReplaceAll(value, "'", "'\"'\"'") + "'" }
+	command := fmt.Sprintf("LC_ALL=C dd of=%s bs=1M status=progress", quote(remotePath))
+	return "bash -o pipefail -c " + quote(command)
 }
 
 // humanizeBytes converts bytes to human-readable format

@@ -30,7 +30,7 @@ func (f *FileManagerImpl) ReadFile(conn SSHConnection, path string) (string, err
 
 // FileExists checks if a file exists on the remote host
 func (f *FileManagerImpl) FileExists(conn SSHConnection, path string) (bool, error) {
-	cmd := fmt.Sprintf("test -f %s && echo yes || echo no", path)
+	cmd := fmt.Sprintf("test -f %s && echo yes || echo no", shellQuote(path))
 	stdout, _, err := conn.RunCommand(cmd)
 	if err != nil {
 		return false, err
@@ -40,7 +40,7 @@ func (f *FileManagerImpl) FileExists(conn SSHConnection, path string) (bool, err
 
 // CreateDirectory creates a directory on the remote host
 func (f *FileManagerImpl) CreateDirectory(conn SSHConnection, path string, mode int) error {
-	cmd := fmt.Sprintf("mkdir -p %s && chmod %o %s", path, mode, path)
+	cmd := fmt.Sprintf("mkdir -p -- %s && chmod -- %o %s", shellQuote(path), mode, shellQuote(path))
 	_, stderr, err := conn.RunCommand(cmd)
 	if err != nil {
 		return fmt.Errorf("failed to create directory (stderr: %s): %w", stderr, err)
@@ -50,7 +50,7 @@ func (f *FileManagerImpl) CreateDirectory(conn SSHConnection, path string, mode 
 
 // RemoveFile removes a file from the remote host
 func (f *FileManagerImpl) RemoveFile(conn SSHConnection, path string) error {
-	cmd := fmt.Sprintf("rm -f %s", path)
+	cmd := fmt.Sprintf("rm -f -- %s", shellQuote(path))
 	_, stderr, err := conn.RunCommand(cmd)
 	if err != nil {
 		return fmt.Errorf("failed to remove file (stderr: %s): %w", stderr, err)
@@ -60,7 +60,7 @@ func (f *FileManagerImpl) RemoveFile(conn SSHConnection, path string) error {
 
 // CopyFile copies a file on the remote host
 func (f *FileManagerImpl) CopyFile(conn SSHConnection, src, dst string) error {
-	cmd := fmt.Sprintf("cp -f %s %s", src, dst)
+	cmd := fmt.Sprintf("cp -f -- %s %s", shellQuote(src), shellQuote(dst))
 	_, stderr, err := conn.RunCommand(cmd)
 	if err != nil {
 		return fmt.Errorf("failed to copy file (stderr: %s): %w", stderr, err)

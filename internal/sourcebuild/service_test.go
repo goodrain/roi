@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -131,7 +132,9 @@ func TestProgressUploadCommandReportsRemoteBytes(t *testing.T) {
 	got := buildProgressUploadCommand("/tmp/cnb-images-multiarch.tar.zst")
 	for _, want := range []string{
 		"bash -o pipefail -c",
-		"dd of=/tmp/cnb-images-multiarch.tar.zst bs=1M status=progress",
+		"dd of=",
+		"cnb-images-multiarch.tar.zst",
+		"bs=1M status=progress",
 	} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("buildProgressUploadCommand() = %q, want %q", got, want)
@@ -704,4 +707,68 @@ func (c *fakeSSHConnection) Close() error {
 
 func (c *fakeSSHConnection) IsAlive() bool {
 	return true
+}
+
+// Uploads must use the connection's authenticated stdin path, including sudo.
+type authenticatedUploadConnection struct {
+	command  string
+	received []byte
+	err      error
+}
+
+func (c *authenticatedUploadConnection) RunCommandWithInput(cmd string, input io.Reader, stdout, stderr io.Writer) error {
+	c.command = cmd
+	c.received, _ = io.ReadAll(input)
+	io.WriteString(stderr, "1048576 bytes copied, 1 s, 1 MB/s\n")
+	return c.err
+}
+
+func TestRemoteUploadUsesAuthenticatedInput(t *testing.T) {
+	for _, failure := range []bool{false, true} {
+		t.Run(fmt.Sprint(failure), func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "archive")
+			payload := bytes.Repeat([]byte{0, 255, 13, 10, 39}, 2000)
+			if err := os.WriteFile(path, payload, 0600); err != nil {
+				t.Fatal(err)
+			}
+			file, err := os.Open(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer file.Close()
+			var output bytes.Buffer
+			progress := newByteProgress("upload", int64(len(payload)), &output)
+			progress.Start()
+			defer progress.Abort()
+			connection := &authenticatedUploadConnection{}
+			if failure {
+				connection.err = fmt.Errorf("sudo elevation failed")
+			}
+			err = (&Service{}).remoteUploadWithProgress(connection, file, "/tmp/archive ' $HOME", progress)
+			if (err != nil) != failure {
+				t.Fatalf("unexpected upload error: %v", err)
+			}
+			if !bytes.Equal(connection.received, payload) {
+				t.Fatal("upload data changed")
+			}
+			if !strings.Contains(connection.command, "dd of=") {
+				t.Fatal("missing streaming upload")
+			}
+		})
+	}
+}
+
+func TestProgressUploadCommandPreservesLiteralDestination(t *testing.T) {
+	directory := t.TempDir()
+	dd := filepath.Join(directory, "dd")
+	if err := os.WriteFile(dd, []byte("#!/bin/bash\nprintf '%s' \"$1\"\ncat >/dev/null\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	destination := filepath.Join(directory, "archive ' $HOME `id` $(id)")
+	command := exec.Command("bash", "-c", buildProgressUploadCommand(destination))
+	command.Env = append(os.Environ(), "PATH="+directory+":"+os.Getenv("PATH"))
+	data, err := command.Output()
+	if err != nil || string(data) != "of="+destination {
+		t.Fatalf("destination expanded by shell: %q, %v", data, err)
+	}
 }

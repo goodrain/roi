@@ -112,6 +112,19 @@ cp examples/cluster.yaml ./cluster.yaml
 
 #### 3.2 编辑配置文件
 
+节点的 `user` 可以填写 root，也可以填写具有 sudo 权限的普通用户。
+`password` 是该用户的登录密码；ROI 对非 root 远程用户使用同一个密码执行 sudo，
+无需免密 sudo，也无需增加配置字段。一个集群可以混合使用 root 和 sudo 用户。
+
+普通用户需要能够通过 sudo 执行 root 的 `/bin/bash`，且不能要求交互终端（TTY）或额外的多因素认证。
+ROI 在连接时验证提权权限，并在每条命令执行时独立认证；密码错误或权限不足会直接报错。
+密码只通过 SSH 认证和 sudo 的标准输入发送，不拼入执行命令或输出到日志。
+
+ROI 本身仍需要在 bootstrap 节点以 root 权限启动，例如 `sudo ./roi up -f cluster.yaml`。
+本机地址会走本地执行，使用 ROI 进程身份；YAML 的用户名和密码只用于远程 SSH 登录与提权。
+安装、扩缩容、删除和源码构建插件操作遵循此规则，`roi download` 和版本查询不需要 root。
+配置文件包含登录凭据，请限制文件读取权限（例如 `chmod 600 cluster.yaml`）。
+
 ```yaml
 # 节点配置
 hosts:

@@ -19,8 +19,8 @@ type HostConfig struct {
 	Address         string `yaml:"address"`                   // External IP for SSH
 	InternalAddress string `yaml:"internalAddress,omitempty"` // Internal IP for pod networking
 	Port            int    `yaml:"port,omitempty"`            // SSH port (default: 22)
-	User            string `yaml:"user"`                      // SSH user
-	Password        string `yaml:"password"`                  // SSH password (required)
+	User            string `yaml:"user"`                      // SSH user; non-root accounts must be allowed to sudo to root
+	Password        string `yaml:"password"`                  // SSH password, also used for sudo on non-root remote accounts
 	Arch            string `yaml:"arch,omitempty"`            // amd64, arm64 (default: amd64)
 	Bootstrap       bool   `yaml:"bootstrap,omitempty"`       // Marks the bootstrap node for ROI execution
 }

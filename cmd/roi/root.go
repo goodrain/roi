@@ -2,6 +2,7 @@ package roi
 
 import (
 	"fmt"
+	"os"
 
 	"github.com/rainbond/rainbond-offline-installer/cmd/addon"
 	"github.com/rainbond/rainbond-offline-installer/cmd/delete"
@@ -34,6 +35,9 @@ For more information:
   https://www.rainbond.com/docs/installation/offline/roi/quickstart`,
 		Version: version.GetShortVersion(),
 		PersistentPreRunE: func(cmd *cobra.Command, args []string) error {
+			if err := validateLocalExecution(cmd, os.Geteuid()); err != nil {
+				return err
+			}
 			// Initialize logger before any command runs
 			return initLogger()
 		},
@@ -109,4 +113,19 @@ func printVersionBanner() {
 	fmt.Println()
 	fmt.Println("📚 Documentation: https://www.rainbond.com/docs")
 	fmt.Println()
+}
+
+// validateLocalExecution covers operations that use local SDKs and files as well
+// as SSH commands. Read-only utilities with user-provided files remain usable.
+func validateLocalExecution(cmd *cobra.Command, euid int) error {
+	if euid == 0 {
+		return nil
+	}
+	for current := cmd; current != nil; current = current.Parent() {
+		switch current.Name() {
+		case "up", "delete", "addon":
+			return fmt.Errorf("%s requires root on this machine; start ROI with sudo (for example, sudo ./roi up -f cluster.yaml). Remote hosts may use non-root sudo users in hosts.user/password", cmd.CommandPath())
+		}
+	}
+	return nil
 }
