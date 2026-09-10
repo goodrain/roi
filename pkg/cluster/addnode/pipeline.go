@@ -26,6 +26,7 @@ var (
 	}
 	validateAddNodeArchitectureStep = validateAddNodeArchitecture
 	validateAddNodeClockSkewStep    = validateAddNodeClockSkew
+	validateAddNodeDiskIOStep       = validateAddNodeDiskIO
 	prepareSystemDependenciesStep   = PrepareSystemDependencies
 	prepareNodesConcurrentlyStep    = PrepareNodesConcurrently
 	prepareNodeSystemStep           = PrepareNodeSystem
@@ -98,6 +99,10 @@ func AddNodes(clusterScope *scope.ClusterScope, nodes []*v1alpha1.HostConfig, cl
 	logAddNodeSection("Validating Node Clocks")
 	if err := validateAddNodeClockSkewStep(clusterScope, nodes); err != nil {
 		return fmt.Errorf("failed to validate node clocks: %w", err)
+	}
+	logAddNodeSection("Validating Etcd Disk IO")
+	if err := validateAddNodeDiskIOStep(clusterScope, nodes); err != nil {
+		return fmt.Errorf("failed to validate node disk IO: %w", err)
 	}
 
 	// Step 2.5: Confirmation prompt

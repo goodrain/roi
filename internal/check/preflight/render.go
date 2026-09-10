@@ -47,6 +47,9 @@ func renderReportLines(report *Report) []logLine {
 	for _, finding := range report.VerificationFailures {
 		lines = append(lines, logLine{level: "error", text: formatFinding("error", finding)})
 	}
+	for _, finding := range report.Infos {
+		lines = append(lines, logLine{level: "message", text: formatFinding("message", finding)})
+	}
 
 	return lines
 }

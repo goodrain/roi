@@ -55,6 +55,10 @@ func AddSingleNode(clusterScope *scope.ClusterScope, nodeName string, skipConfir
 	if err := validateAddNodeArchitectureStep(clusterScope, []*v1alpha1.HostConfig{nodeHost}, clusterStatus, clusterScopeMultiArch(clusterScope)); err != nil {
 		return fmt.Errorf("failed to validate node architectures: %w", err)
 	}
+	logAddNodeSection("Validating Etcd Disk IO")
+	if err := validateAddNodeDiskIOStep(clusterScope, []*v1alpha1.HostConfig{nodeHost}); err != nil {
+		return fmt.Errorf("failed to validate node disk IO: %w", err)
+	}
 
 	// Step 4: Confirmation prompt
 	if !skipConfirm {

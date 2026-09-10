@@ -156,7 +156,7 @@ func TestWaitForNodesReadyUsesWorkerOnlyPathWhenAllTargetsArePureWorkers(t *test
 }
 
 func TestWaitForWorkerNodesReadyClusterFirstWithReporterShowsClusterProgress(t *testing.T) {
-	t.Parallel()
+	// InitForTest replaces the package-global logger; do not run concurrently.
 	logger.InitForTest()
 
 	clusterConn := &scriptedClusterConnection{
@@ -209,7 +209,7 @@ func TestWaitForWorkerNodesReadyClusterFirstWithReporterShowsClusterProgress(t *
 }
 
 func TestWaitForWorkerNodesReadyClusterFirstWithReporterDefersDiagnosticsUntilTimeout(t *testing.T) {
-	t.Parallel()
+	// InitForTest replaces the package-global logger; do not run concurrently.
 	logger.InitForTest()
 
 	clusterConn := &scriptedClusterConnection{

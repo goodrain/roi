@@ -37,7 +37,7 @@ func TestRunnerConfiguresNetworkManagerForRKE2CanalDuringPrepare(t *testing.T) {
 		},
 	}
 
-	report, err := NewRunner(&scope.ClusterScope{Cluster: cluster, SSHManager: manager}).Run()
+	report, err := withHealthyDiskIO(t, NewRunner(&scope.ClusterScope{Cluster: cluster, SSHManager: manager})).Run()
 	if err != nil {
 		t.Fatalf("Run() error = %v, report = %#v", err, report)
 	}
@@ -73,7 +73,7 @@ func TestRunnerRemediatesSystemOptimizationWithoutValidationFindings(t *testing.
 		},
 	}
 
-	report, err := NewRunner(&scope.ClusterScope{Cluster: cluster, SSHManager: manager}).Run()
+	report, err := withHealthyDiskIO(t, NewRunner(&scope.ClusterScope{Cluster: cluster, SSHManager: manager})).Run()
 	if err != nil {
 		t.Fatalf("Run() error = %v, report = %#v", err, report)
 	}

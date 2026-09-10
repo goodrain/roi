@@ -14,9 +14,10 @@ import (
 
 // Executor orchestrates the installation process
 type Executor struct {
-	clusterScope *scope.ClusterScope
-	mode         InstallMode
-	packageMode  PackageMode // online, offline, auto
+	clusterScope  *scope.ClusterScope
+	mode          InstallMode
+	packageMode   PackageMode // online, offline, auto
+	diskIOChecked bool        // successful check in this execution only, never persisted
 }
 
 // NewExecutor creates a new installation executor
@@ -120,6 +121,7 @@ func (e *Executor) executePhase(phase string) error {
 }
 
 func (e *Executor) phasePrepare() error {
+	e.diskIOChecked = false
 	logger.Log.Info("Preparing environment...")
 
 	runner := preflight.NewRunner(e.clusterScope)
@@ -153,6 +155,28 @@ func (e *Executor) phasePrepare() error {
 	}
 
 	logger.Log.Success("Prepare completed")
+	e.diskIOChecked = true
+	return nil
+}
+
+// ensureDiskIO also protects callers that invoke the RKE2 phase directly.
+func (e *Executor) ensureDiskIO() error {
+	if e.diskIOChecked {
+		return nil
+	}
+	if e.clusterScope == nil {
+		return fmt.Errorf("disk IO validation requires cluster scope")
+	}
+	report := preflight.NewReport()
+	err := preflight.NewDiskIOValidator(e.clusterScope.Cluster, e.clusterScope.SSHManager).Validate(report)
+	e.logPrepareReport(report)
+	if err != nil {
+		return fmt.Errorf("disk IO validation failed: %w", err)
+	}
+	if report.HasHardBlockers() {
+		return fmt.Errorf("disk IO validation blocked installation: %s", preflight.SummarizeBlockingIssues(report))
+	}
+	e.diskIOChecked = true
 	return nil
 }
 
@@ -171,6 +195,9 @@ func (e *Executor) logPrepareReport(report *preflight.Report) {
 
 // phaseRKE2 installs RKE2 Kubernetes
 func (e *Executor) phaseRKE2() error {
+	if err := e.ensureDiskIO(); err != nil {
+		return err
+	}
 	// RKE2 installation is cluster-wide, not per-machine
 	// So we use a different approach - call RKE2 installer directly with cluster config
 

@@ -9,6 +9,7 @@ func TestRenderReportLinesIncludesSummaryAndFindings(t *testing.T) {
 	t.Parallel()
 
 	report := NewReport()
+	report.AddInfo("storage.io.passed", "node1", "etcd sync P99 2.00 ms, required <= 10 ms")
 	report.AddRemediableBlocker("host.swap.enabled", "node1", "swap is enabled and must be disabled before installation")
 	report.AddWarning("host.firewall.active", "node1", "firewall is active")
 	report.AddAutoRemediated("host.swap.enabled", "node1", "swap is enabled and must be disabled before installation")
@@ -23,6 +24,7 @@ func TestRenderReportLinesIncludesSummaryAndFindings(t *testing.T) {
 	joined := strings.Join(flat, "\n")
 
 	for _, want := range []string{
+		"message: [node1] etcd sync P99 2.00 ms, required <= 10 ms",
 		"message: [prepare] Summary: 0 blockers, 1 remediable blockers, 1 warnings, 1 auto-remediated, 1 verification failures",
 		"warning: [node1] firewall is active",
 		"message: [node1] auto-remediated: swap was enabled and has been disabled",

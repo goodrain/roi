@@ -1,0 +1,86 @@
+package diskio
+
+import (
+	"encoding/json"
+	"fmt"
+	"math"
+)
+
+const (
+	EtcdWALPath    = "/var/lib/rancher/rke2/server/db/etcd/member/wal"
+	MaxP99Millis   = 10.0
+	initialSeconds = 5
+	retestSeconds  = 15
+	minimumSamples = 100
+)
+
+// Measurement describes completed synchronous writes, not buffered write latency.
+type Measurement struct {
+	P99Millis     float64
+	Samples       uint64
+	RuntimeMillis int64
+}
+
+type Result struct {
+	Measurement
+	Path          string
+	TestDirectory string
+	Pass          bool
+	Retested      bool
+}
+
+func parseFio(output string) (Measurement, error) {
+	var report struct {
+		Jobs []struct {
+			Error *int `json:"error"`
+			Write struct {
+				Bytes   uint64 `json:"io_bytes"`
+				Runtime int64  `json:"runtime"`
+			} `json:"write"`
+			Sync struct {
+				Latency struct {
+					Samples     uint64             `json:"N"`
+					Percentiles map[string]float64 `json:"percentile"`
+				} `json:"lat_ns"`
+			} `json:"sync"`
+		} `json:"jobs"`
+	}
+	if err := json.Unmarshal([]byte(output), &report); err != nil {
+		return Measurement{}, fmt.Errorf("invalid fio JSON: %w", err)
+	}
+	if len(report.Jobs) != 1 {
+		return Measurement{}, fmt.Errorf("expected exactly one fio job")
+	}
+	job := report.Jobs[0]
+	if job.Error == nil || *job.Error != 0 {
+		return Measurement{}, fmt.Errorf("fio job failed or omitted its error status")
+	}
+	// fio 3.42 sync.total_ios excludes fdatasync; lat_ns.N counts its samples.
+	p99, ok := job.Sync.Latency.Percentiles["99.000000"]
+	if !ok || p99 <= 0 || math.IsNaN(p99) || math.IsInf(p99, 0) || job.Sync.Latency.Samples == 0 || job.Write.Bytes == 0 || job.Write.Runtime <= 0 {
+		return Measurement{}, fmt.Errorf("fio returned incomplete synchronous-write statistics")
+	}
+	return Measurement{P99Millis: p99 / 1e6, Samples: job.Sync.Latency.Samples, RuntimeMillis: job.Write.Runtime}, nil
+}
+
+func evaluateProbe(measure func(seconds int) (Measurement, error)) (Result, error) {
+	m, err := measure(initialSeconds)
+	result := Result{Measurement: m}
+	if err != nil {
+		return result, err
+	}
+	// Retest the 8–12 ms band around the 10 ms gate, or an undersampled run.
+	if (m.P99Millis >= 8 && m.P99Millis <= 12) || m.Samples < minimumSamples {
+		result.Retested = true
+		m, err = measure(retestSeconds)
+		result.Measurement = m
+		if err != nil {
+			return result, fmt.Errorf("disk IO retest failed: %w", err)
+		}
+	}
+	if m.Samples < minimumSamples {
+		return result, fmt.Errorf("insufficient sync latency samples: %d (minimum %d)", m.Samples, minimumSamples)
+	}
+	result.Pass = m.P99Millis <= MaxP99Millis
+	return result, nil
+}

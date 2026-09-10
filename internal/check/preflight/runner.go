@@ -6,7 +6,8 @@ import (
 	"github.com/rainbond/rainbond-offline-installer/pkg/scope"
 )
 
-// Validator adds findings to the report without mutating hosts.
+// Validator adds findings without changing persistent host configuration.
+// Performance probes may create and remove private temporary files.
 type Validator interface {
 	Name() string
 	Validate(report *Report) error
@@ -47,6 +48,7 @@ func NewRunner(clusterScope *scope.ClusterScope) *Runner {
 		runner.validators = append(runner.validators, NewHostValidator(clusterScope.Cluster, clusterScope.SSHManager, multiArch))
 		runner.validators = append(runner.validators, NewStorageValidator(clusterScope.Cluster, clusterScope.SSHManager))
 		runner.validators = append(runner.validators, NewSystemSettingsValidator(clusterScope.Cluster, clusterScope.SSHManager))
+		runner.validators = append(runner.validators, NewDiskIOValidator(clusterScope.Cluster, clusterScope.SSHManager))
 		runner.remediators = append(runner.remediators, NewSafeOptimizeRemediator(clusterScope.Cluster, clusterScope.SSHManager))
 		runner.verifiers = append(runner.verifiers, NewPrepareVerifier(clusterScope.Cluster, clusterScope.SSHManager))
 	}
