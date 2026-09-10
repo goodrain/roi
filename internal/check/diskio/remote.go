@@ -21,6 +21,7 @@ func Check(conn scope.SSHConnection, target string) (result Result, err error) {
 	defer func() {
 		if err != nil {
 			result.Pass = false
+			result.Warning = false
 		}
 	}()
 	if conn == nil {

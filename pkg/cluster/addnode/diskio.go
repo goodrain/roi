@@ -32,6 +32,9 @@ func validateAddNodeDiskIO(cs *scope.ClusterScope, nodes []*v1alpha1.HostConfig)
 	for _, finding := range report.Blockers {
 		logger.Log.Errorf("error: [disk-io] %s: %s", finding.Host, finding.Message)
 	}
+	for _, finding := range report.Warnings {
+		logger.Log.Warnf("warning: [disk-io] %s: %s", finding.Host, finding.Message)
+	}
 	if report.HasHardBlockers() {
 		return fmt.Errorf("disk IO validation blocked node addition: %s", preflight.SummarizeBlockingIssues(report))
 	}

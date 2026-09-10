@@ -7,11 +7,12 @@ import (
 )
 
 const (
-	EtcdWALPath    = "/var/lib/rancher/rke2/server/db/etcd/member/wal"
-	MaxP99Millis   = 10.0
-	initialSeconds = 5
-	retestSeconds  = 15
-	minimumSamples = 100
+	EtcdWALPath         = "/var/lib/rancher/rke2/server/db/etcd/member/wal"
+	MaxP99Millis        = 20.0
+	MaxWarningP99Millis = 50.0
+	initialSeconds      = 5
+	retestSeconds       = 15
+	minimumSamples      = 100
 )
 
 // Measurement describes completed synchronous writes, not buffered write latency.
@@ -26,6 +27,7 @@ type Result struct {
 	Path          string
 	TestDirectory string
 	Pass          bool
+	Warning       bool // valid measurement that requires explicit user acceptance
 	Retested      bool
 }
 
@@ -69,8 +71,8 @@ func evaluateProbe(measure func(seconds int) (Measurement, error)) (Result, erro
 	if err != nil {
 		return result, err
 	}
-	// Retest the 8–12 ms band around the 10 ms gate, or an undersampled run.
-	if (m.P99Millis >= 8 && m.P99Millis <= 12) || m.Samples < minimumSamples {
+	// Retest near the automatic-pass boundary, or an undersampled run.
+	if (m.P99Millis >= MaxP99Millis*0.8 && m.P99Millis <= MaxP99Millis*1.2) || m.Samples < minimumSamples {
 		result.Retested = true
 		m, err = measure(retestSeconds)
 		result.Measurement = m
@@ -82,5 +84,6 @@ func evaluateProbe(measure func(seconds int) (Measurement, error)) (Result, erro
 		return result, fmt.Errorf("insufficient sync latency samples: %d (minimum %d)", m.Samples, minimumSamples)
 	}
 	result.Pass = m.P99Millis <= MaxP99Millis
+	result.Warning = m.P99Millis > MaxP99Millis && m.P99Millis <= MaxWarningP99Millis
 	return result, nil
 }

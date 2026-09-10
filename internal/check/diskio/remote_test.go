@@ -134,7 +134,7 @@ func TestCheckBlocksErrorsAndAlwaysCleansStaging(t *testing.T) {
 }
 
 func TestCheckRetestsWithoutReuploading(t *testing.T) {
-	conn := &fakeConnection{arch: "aarch64", outputs: []string{fioJSON(9, 1000, 5001), fioJSON(11, 3000, 15001)}}
+	conn := &fakeConnection{arch: "aarch64", outputs: []string{fioJSON(19, 1000, 5001), fioJSON(51, 3000, 15001)}}
 	result, err := Check(conn, EtcdWALPath)
 	if err != nil || result.Pass || !result.Retested || conn.measureCalls != 2 {
 		t.Fatalf("result=%+v, err=%v", result, err)

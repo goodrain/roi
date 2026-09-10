@@ -42,17 +42,21 @@ func TestParseFioRejectsIncompleteOrFailedMeasurements(t *testing.T) {
 
 func TestEvaluateProbeFastPassBorderlineRetestAndHardFailure(t *testing.T) {
 	for _, tc := range []struct {
-		name                  string
-		values                []Measurement
-		pass, retest, wantErr bool
+		name                           string
+		values                         []Measurement
+		pass, warning, retest, wantErr bool
 	}{
-		{"fast", []Measurement{{P99Millis: 2, Samples: 1000}}, true, false, false},
-		{"slow", []Measurement{{P99Millis: 25, Samples: 500}}, false, false, false},
-		{"lower boundary retest", []Measurement{{P99Millis: 8, Samples: 500}, {P99Millis: 7, Samples: 1500}}, true, true, false},
-		{"upper boundary retest", []Measurement{{P99Millis: 12, Samples: 500}, {P99Millis: 10, Samples: 1500}}, true, true, false},
-		{"retest fails", []Measurement{{P99Millis: 9, Samples: 500}, {P99Millis: 10.01, Samples: 1500}}, false, true, false},
-		{"few samples retest", []Measurement{{P99Millis: 2, Samples: 50}, {P99Millis: 2, Samples: 100}}, true, true, false},
-		{"few samples still fails", []Measurement{{P99Millis: 2, Samples: 50}, {P99Millis: 2, Samples: 99}}, false, true, true},
+		{"fast", []Measurement{{P99Millis: 2, Samples: 1000}}, true, false, false, false},
+		{"warning", []Measurement{{P99Millis: 30, Samples: 500}}, false, true, false, false},
+		{"50 ms needs confirmation", []Measurement{{P99Millis: 50, Samples: 500}}, false, true, false, false},
+		{"above 50 ms rejects", []Measurement{{P99Millis: 50.01, Samples: 500}}, false, false, false, false},
+		{"lower boundary retest", []Measurement{{P99Millis: 16, Samples: 500}, {P99Millis: 15, Samples: 1500}}, true, false, true, false},
+		{"20 ms passes", []Measurement{{P99Millis: 20, Samples: 500}, {P99Millis: 20, Samples: 1500}}, true, false, true, false},
+		{"upper boundary retest", []Measurement{{P99Millis: 24, Samples: 500}, {P99Millis: 20, Samples: 1500}}, true, false, true, false},
+		{"retest warns", []Measurement{{P99Millis: 19, Samples: 500}, {P99Millis: 20.01, Samples: 1500}}, false, true, true, false},
+		{"retest rejects", []Measurement{{P99Millis: 21, Samples: 500}, {P99Millis: 51, Samples: 1500}}, false, false, true, false},
+		{"few samples retest", []Measurement{{P99Millis: 2, Samples: 50}, {P99Millis: 2, Samples: 100}}, true, false, true, false},
+		{"few samples still fails", []Measurement{{P99Millis: 2, Samples: 50}, {P99Millis: 2, Samples: 99}}, false, false, true, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			calls := 0
@@ -74,7 +78,7 @@ func TestEvaluateProbeFastPassBorderlineRetestAndHardFailure(t *testing.T) {
 			if (err != nil) != tc.wantErr {
 				t.Fatalf("err = %v", err)
 			}
-			if result.Pass != tc.pass || result.Retested != tc.retest || calls != len(tc.values) {
+			if result.Pass != tc.pass || result.Warning != tc.warning || result.Retested != tc.retest || calls != len(tc.values) {
 				t.Fatalf("result = %+v, calls = %d", result, calls)
 			}
 		})
@@ -86,7 +90,7 @@ func TestEvaluateProbeNeverFallsBackToInitialPassAfterRetestError(t *testing.T) 
 	result, err := evaluateProbe(func(int) (Measurement, error) {
 		calls++
 		if calls == 1 {
-			return Measurement{P99Millis: 9, Samples: 1000}, nil
+			return Measurement{P99Millis: 19, Samples: 1000}, nil
 		}
 		return Measurement{}, errors.New("fio timed out")
 	})

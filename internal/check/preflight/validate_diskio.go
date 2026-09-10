@@ -10,15 +10,16 @@ import (
 	"github.com/rainbond/rainbond-offline-installer/pkg/scope"
 )
 
-// DiskIOValidator adds non-remediable blockers for etcd WAL disk performance.
+// DiskIOValidator blocks unusable disks and requires acceptance of slower disks.
 type DiskIOValidator struct {
 	cluster    *v1alpha1.Cluster
 	sshManager scope.SSHManager
 	check      func(scope.SSHConnection, string) (diskio.Result, error)
+	confirm    func([]Finding) error
 }
 
 func NewDiskIOValidator(cluster *v1alpha1.Cluster, manager scope.SSHManager) *DiskIOValidator {
-	return &DiskIOValidator{cluster: cluster, sshManager: manager, check: diskio.Check}
+	return &DiskIOValidator{cluster: cluster, sshManager: manager, check: diskio.Check, confirm: confirmDiskIOWarnings}
 }
 
 func (*DiskIOValidator) Name() string { return "disk-io" }
@@ -47,7 +48,7 @@ func (v *DiskIOValidator) Validate(report *Report) error {
 	if v.sshManager == nil {
 		return fmt.Errorf("disk IO SSH manager is required")
 	}
-	logger.Log.Infof("message: [disk-io] Checking %d etcd node(s): sync P99 <= %.0f ms; 5-second probe, 15-second retest near threshold", len(hosts), diskio.MaxP99Millis)
+	logger.Log.Infof("message: [disk-io] Checking %d etcd node(s): P99 <= %g ms passes, >%g to %g ms requires confirmation, >%g ms is rejected; 5-second probe, 15-second retest near pass threshold", len(hosts), diskio.MaxP99Millis, diskio.MaxP99Millis, diskio.MaxWarningP99Millis, diskio.MaxWarningP99Millis)
 	type outcome struct {
 		result diskio.Result
 		err    error
@@ -70,6 +71,7 @@ func (v *DiskIOValidator) Validate(report *Report) error {
 		}(i, host)
 	}
 	wg.Wait()
+	var warnings []Finding
 	// Merge after joining: reports stay race-free and in configuration order.
 	for i, host := range hosts {
 		out := results[i]
@@ -78,14 +80,28 @@ func (v *DiskIOValidator) Validate(report *Report) error {
 			continue
 		}
 		r := out.result
-		detail := fmt.Sprintf("etcd WAL %s (tested filesystem at %s): sync P99 %.2f ms, required <= %.0f ms, %d samples", r.Path, r.TestDirectory, r.P99Millis, diskio.MaxP99Millis, r.Samples)
+		detail := fmt.Sprintf("etcd WAL %s (tested filesystem at %s): sync P99 %.2f ms, automatic pass <= %g ms, reject > %g ms, %d samples", r.Path, r.TestDirectory, r.P99Millis, diskio.MaxP99Millis, diskio.MaxWarningP99Millis, r.Samples)
 		if r.Retested {
 			detail += " (15-second retest)"
 		}
-		if !r.Pass {
-			report.AddBlocker("storage.io.latency", host.Name, detail+"; improve disk performance and rerun prepare")
-		} else {
+		switch {
+		case r.Pass:
 			report.AddInfo("storage.io.passed", host.Name, detail)
+		case r.Warning:
+			report.AddWarning("storage.io.latency_warning", host.Name, detail)
+			warnings = append(warnings, Finding{Code: "storage.io.latency_warning", Host: host.Name, Message: detail})
+		default:
+			report.AddBlocker("storage.io.latency", host.Name, detail+"; improve disk performance and rerun prepare")
+		}
+	}
+	// All measurements must finish first: a hard failure never offers an override.
+	// Keeping consent in this shared gate covers prepare and every add-node path,
+	// independently of generic skip-confirm / skip-production-check options.
+	if len(warnings) > 0 && !report.HasHardBlockers() {
+		if err := v.confirm(warnings); err != nil {
+			report.AddBlocker("storage.io.unconfirmed", "prepare", err.Error())
+		} else {
+			report.AddInfo("storage.io.accepted", "prepare", "disk IO performance warnings explicitly accepted by the user")
 		}
 	}
 	return nil

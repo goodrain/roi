@@ -29,7 +29,11 @@ func TestDiskIOValidatorReportsAllEtcdNodesInOrderConcurrently(t *testing.T) {
 		if conn == broken {
 			return diskio.Result{}, errors.New("timeout")
 		}
-		return diskio.Result{Pass: conn == fast, Path: target, TestDirectory: "/data", Measurement: diskio.Measurement{P99Millis: 25, Samples: 1000}}, nil
+		p99 := 60.0
+		if conn == fast {
+			p99 = 2
+		}
+		return diskio.Result{Pass: conn == fast, Path: target, TestDirectory: "/data", Measurement: diskio.Measurement{P99Millis: p99, Samples: 1000}}, nil
 	}
 	report := NewReport()
 	done := make(chan error, 1)
