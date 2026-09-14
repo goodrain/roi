@@ -209,7 +209,7 @@ func analyzeArtifactContractManifest(t *testing.T, arch string) *PackageManifest
 
 	cluster := &v1alpha1.Cluster{}
 	cluster.Kubernetes.Version = "v1.30.4+rke2r1"
-	cluster.Rainbond.Version = "v6.9.9-release"
+	cluster.Rainbond.Version = "v6.9.10-release"
 	analyzer := NewAnalyzer(cluster)
 	analyzer.SetArch(arch)
 

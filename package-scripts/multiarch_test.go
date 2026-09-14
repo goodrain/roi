@@ -265,7 +265,7 @@ fi
 		"TOSUTIL_BIN=" + filepath.Join(binDir, "tosutil"),
 		"TOS_ACCESS_KEY=test-access-key",
 		"TOS_SECRET_KEY=test-secret-key",
-		"VERSION=v6.9.9-release",
+		"VERSION=v6.9.10-release",
 	}
 	if output, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("script failed: %v\n%s", err, output)
@@ -357,7 +357,7 @@ exit 0
 		{
 			name: "package-rainbond-images-multiarch.sh",
 			args: []string{"all"},
-			env:  []string{"VERSION=v6.9.9-release"},
+			env:  []string{"VERSION=v6.9.10-release"},
 			want: "rainbond-images-6.9.9-multiarch.tar.zst",
 		},
 		{

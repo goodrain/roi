@@ -3,7 +3,7 @@ package packages
 import "testing"
 
 func TestGetRainbondPackagesNormalizesChartVersionInURL(t *testing.T) {
-	pkgs := GetRainbondPackages("v6.9.9-release", "amd64")
+	pkgs := GetRainbondPackages("v6.9.10-release", "amd64")
 
 	var chartPkg *Package
 	for i := range pkgs {
@@ -24,7 +24,7 @@ func TestGetRainbondPackagesNormalizesChartVersionInURL(t *testing.T) {
 }
 
 func TestGetRainbondPackagesArchAllUsesVersionedMultiArchRemoteName(t *testing.T) {
-	pkgs := GetRainbondPackages("v6.9.9-release", "all")
+	pkgs := GetRainbondPackages("v6.9.10-release", "all")
 
 	pkg := findPackageByName(pkgs, "rainbond-images-multiarch.tar.zst")
 	if pkg == nil {

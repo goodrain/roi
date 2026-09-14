@@ -33,7 +33,7 @@ func TestSessionTracksFailureLifecycle(t *testing.T) {
 	session := NewSession(sender, Options{
 		EID:             "1234567890abcdef1234567890abcdef",
 		ROIVersion:      "v1.0.0",
-		RainbondVersion: "v6.9.9",
+		RainbondVersion: "v6.9.10",
 		InstallMode:     "single",
 		PackageMode:     "offline",
 		BootstrapHost:   "node1",
