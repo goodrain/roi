@@ -72,6 +72,7 @@ func TestEvaluateProbeFastPassBorderlineRetestAndHardFailure(t *testing.T) {
 					t.Fatal("unexpected extra probe")
 				}
 				value := tc.values[calls]
+				value.RuntimeMillis = int64(seconds) * 1000
 				calls++
 				return value, nil
 			})
@@ -90,7 +91,7 @@ func TestEvaluateProbeNeverFallsBackToInitialPassAfterRetestError(t *testing.T) 
 	result, err := evaluateProbe(func(int) (Measurement, error) {
 		calls++
 		if calls == 1 {
-			return Measurement{P99Millis: 19, Samples: 1000}, nil
+			return Measurement{P99Millis: 19, Samples: 1000, RuntimeMillis: 5000}, nil
 		}
 		return Measurement{}, errors.New("fio timed out")
 	})

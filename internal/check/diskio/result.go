@@ -7,12 +7,13 @@ import (
 )
 
 const (
-	EtcdWALPath         = "/var/lib/rancher/rke2/server/db/etcd/member/wal"
-	MaxP99Millis        = 20.0
-	MaxWarningP99Millis = 50.0
-	initialSeconds      = 5
-	retestSeconds       = 15
-	minimumSamples      = 100
+	EtcdWALPath            = "/var/lib/rancher/rke2/server/db/etcd/member/wal"
+	MaxP99Millis           = 20.0
+	MaxWarningP99Millis    = 50.0
+	initialSeconds         = 5
+	retestSeconds          = 15
+	minimumSamples         = 100
+	runtimeToleranceMillis = 50
 )
 
 // Measurement describes completed synchronous writes, not buffered write latency.
@@ -71,12 +72,19 @@ func evaluateProbe(measure func(seconds int) (Measurement, error)) (Result, erro
 	if err != nil {
 		return result, err
 	}
-	// Retest near the automatic-pass boundary, or an undersampled run.
-	if (m.P99Millis >= MaxP99Millis*0.8 && m.P99Millis <= MaxP99Millis*1.2) || m.Samples < minimumSamples {
+	if err := validateRuntime(m, initialSeconds); err != nil {
+		return result, err
+	}
+	// Confirm slight runtime shortfalls with one longer probe. fio's write
+	// statistics can finish a few milliseconds short of the configured runtime.
+	if m.RuntimeMillis < initialSeconds*1000 || (m.P99Millis >= MaxP99Millis*0.8 && m.P99Millis <= MaxP99Millis*1.2) || m.Samples < minimumSamples {
 		result.Retested = true
 		m, err = measure(retestSeconds)
 		result.Measurement = m
 		if err != nil {
+			return result, fmt.Errorf("disk IO retest failed: %w", err)
+		}
+		if err := validateRuntime(m, retestSeconds); err != nil {
 			return result, fmt.Errorf("disk IO retest failed: %w", err)
 		}
 	}
@@ -86,4 +94,12 @@ func evaluateProbe(measure func(seconds int) (Measurement, error)) (Result, erro
 	result.Pass = m.P99Millis <= MaxP99Millis
 	result.Warning = m.P99Millis > MaxP99Millis && m.P99Millis <= MaxWarningP99Millis
 	return result, nil
+}
+
+func validateRuntime(m Measurement, seconds int) error {
+	expected := int64(seconds) * 1000
+	if m.RuntimeMillis < expected-runtimeToleranceMillis {
+		return fmt.Errorf("fio stopped early: %d ms (expected %d ms, tolerance %d ms)", m.RuntimeMillis, expected, runtimeToleranceMillis)
+	}
+	return nil
 }

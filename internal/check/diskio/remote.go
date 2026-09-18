@@ -92,11 +92,7 @@ func Check(conn scope.SSHConnection, target string) (result Result, err error) {
 		if err != nil {
 			return Measurement{}, commandError("run fio synchronous-write test", stderr, err)
 		}
-		m, err := parseFio(stdout)
-		if err == nil && m.RuntimeMillis < int64(seconds)*1000 {
-			err = fmt.Errorf("fio stopped early: %d ms (expected at least %d ms)", m.RuntimeMillis, seconds*1000)
-		}
-		return m, err
+		return parseFio(stdout)
 	})
 	result.Path, result.TestDirectory = target, base
 	return result, err

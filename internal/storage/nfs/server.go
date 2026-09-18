@@ -186,8 +186,7 @@ fi
 
 	stdout, stderr, err = conn.RunScript(script)
 	if err != nil {
-		logger.Log.Errorf("Failed to configure NFS exports - stdout: %s, stderr: %s", stdout, stderr)
-		return fmt.Errorf("failed to configure NFS exports: %w", err)
+		return s.diagnoseExportFailure(conn, stdout, stderr, err)
 	}
 	logger.Log.Debug("NFS exports configured")
 

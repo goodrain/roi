@@ -9,11 +9,7 @@ import (
 	"github.com/rainbond/rainbond-offline-installer/pkg/scope"
 )
 
-const (
-	minAvailableRKE2GB   = 40
-	minAvailableRainbond = 40
-	minAvailableNFSGB    = 50
-)
+const minimumAvailableBytes int64 = 20 * 1024 * 1024 * 1024
 
 // StorageValidator validates install target paths.
 type StorageValidator struct {
@@ -49,16 +45,16 @@ func (v *StorageValidator) Validate(report *Report) error {
 		}
 
 		if v.requiresKubernetesPaths(host.Name) {
-			if err := v.checkPathAvailableSpace(conn, host.Name, "/var/lib/rancher/rke2", minAvailableRKE2GB, report); err != nil {
+			if err := v.checkPathAvailableSpace(conn, host.Name, "/var/lib/rancher/rke2", report); err != nil {
 				return err
 			}
-			if err := v.checkPathAvailableSpace(conn, host.Name, "/opt/rainbond", minAvailableRainbond, report); err != nil {
+			if err := v.checkPathAvailableSpace(conn, host.Name, "/opt/rainbond", report); err != nil {
 				return err
 			}
 		}
 
 		if v.cluster.Storage.NFS.Enabled && !v.cluster.Storage.NFS.IsExternalNFS() && v.cluster.HasRole(host.Name, "nfs-server") {
-			if err := v.checkPathAvailableSpace(conn, host.Name, v.cluster.Storage.NFS.SharePath, minAvailableNFSGB, report); err != nil {
+			if err := v.checkPathAvailableSpace(conn, host.Name, v.cluster.Storage.NFS.SharePath, report); err != nil {
 				return err
 			}
 		}
@@ -75,24 +71,27 @@ func (v *StorageValidator) requiresKubernetesPaths(hostName string) bool {
 		v.cluster.HasRole(hostName, "rbd-chaos")
 }
 
-func (v *StorageValidator) checkPathAvailableSpace(conn scope.SSHConnection, hostName, path string, minGB int, report *Report) error {
+func (v *StorageValidator) checkPathAvailableSpace(conn scope.SSHConnection, hostName, path string, report *Report) error {
 	stdout, _, err := conn.RunCommand(availableSpaceCommand(path))
 	if err != nil {
 		return err
 	}
 
-	availableGB, err := strconv.Atoi(strings.TrimSpace(stdout))
+	availableBytes, err := strconv.ParseInt(strings.TrimSpace(stdout), 10, 64)
 	if err != nil {
 		return fmt.Errorf("failed to parse available space for %s on %s: %w", path, hostName, err)
 	}
 
-	if availableGB < minGB {
-		report.AddBlocker("storage.path.capacity", hostName, fmt.Sprintf("insufficient available space on %s: %dGB (minimum required: %dGB)", path, availableGB, minGB))
+	if availableBytes < 0 {
+		return fmt.Errorf("invalid negative available space for %s on %s: %d bytes", path, hostName, availableBytes)
+	}
+	if availableBytes <= minimumAvailableBytes {
+		report.AddBlocker("storage.path.capacity", hostName, fmt.Sprintf("insufficient available space on %s: %.2f GiB (%d bytes; required: more than 20 GiB)", path, float64(availableBytes)/(1024*1024*1024), availableBytes))
 	}
 
 	return nil
 }
 
 func availableSpaceCommand(path string) string {
-	return fmt.Sprintf(`path="%s"; target="$path"; while [ ! -e "$target" ] && [ "$target" != "/" ]; do target=$(dirname "$target"); done; df -BG --output=avail "$target" | tail -1 | tr -d ' G'`, path)
+	return fmt.Sprintf(`target='%s'; while [ ! -e "$target" ] && [ "$target" != "/" ]; do target=$(dirname -- "$target"); done; df -B1 --output=avail -- "$target" | tail -1`, strings.ReplaceAll(path, "'", "'\"'\"'"))
 }

@@ -46,6 +46,7 @@ func NewRunner(clusterScope *scope.ClusterScope) *Runner {
 		multiArch := clusterScope.Options != nil && clusterScope.Options.MultiArch
 		runner.validators = append(runner.validators, NewConfigValidator(clusterScope.Cluster))
 		runner.validators = append(runner.validators, NewHostValidator(clusterScope.Cluster, clusterScope.SSHManager, multiArch))
+		runner.validators = append(runner.validators, NewResourceValidator(clusterScope.Cluster, clusterScope.SSHManager))
 		runner.validators = append(runner.validators, NewStorageValidator(clusterScope.Cluster, clusterScope.SSHManager))
 		runner.validators = append(runner.validators, NewSystemSettingsValidator(clusterScope.Cluster, clusterScope.SSHManager))
 		runner.validators = append(runner.validators, NewDiskIOValidator(clusterScope.Cluster, clusterScope.SSHManager))

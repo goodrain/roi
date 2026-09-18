@@ -115,7 +115,9 @@ Phase Execution:
 Requirements:
   - Run ROI locally as root, or start it with sudo
   - Remote hosts may use sudo users; hosts.password authenticates both SSH and sudo
-  - Any Linux distribution, minimum 4C8G`,
+  - Each Kubernetes node: minimum 3 CPU cores / 6 GiB RAM; recommended 4 cores / 8 GiB
+  - Below minimum blocks installation; below recommended warns and continues
+  - More than 20 GiB free on each RKE2, Rainbond, and managed NFS filesystem`,
 		RunE: runUp,
 	}
 	cmd.Flags().SortFlags = false

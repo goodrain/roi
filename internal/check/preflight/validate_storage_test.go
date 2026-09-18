@@ -1,6 +1,7 @@
 package preflight
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 
@@ -14,8 +15,8 @@ func TestStorageValidatorAddsPathSpaceBlockerWhenInstallPathIsTooSmall(t *testin
 			"node1": {
 				alive: true,
 				results: map[string]fakeCommandResult{
-					availableSpaceCommand("/var/lib/rancher/rke2"): {stdout: "10\n"},
-					availableSpaceCommand("/opt/rainbond"):         {stdout: "80\n"},
+					availableSpaceCommand("/var/lib/rancher/rke2"): spaceResultGiB(10),
+					availableSpaceCommand("/opt/rainbond"):         spaceResultGiB(80),
 				},
 			},
 		},
@@ -35,15 +36,15 @@ func TestStorageValidatorAddsPathSpaceBlockerWhenInstallPathIsTooSmall(t *testin
 	}
 }
 
-func TestStorageValidatorUsesFortyGBMinimumForRKE2AndRainbondPaths(t *testing.T) {
+func TestStorageValidatorAllowsThirtyThreeGiBForRKE2AndRainbondPaths(t *testing.T) {
 	cluster := validPreflightCluster()
 	manager := &fakeSSHManager{
 		connections: map[string]*fakeSSHConnection{
 			"node1": {
 				alive: true,
 				results: map[string]fakeCommandResult{
-					availableSpaceCommand("/var/lib/rancher/rke2"): {stdout: "30\n"},
-					availableSpaceCommand("/opt/rainbond"):         {stdout: "30\n"},
+					availableSpaceCommand("/var/lib/rancher/rke2"): spaceResultGiB(33),
+					availableSpaceCommand("/opt/rainbond"):         spaceResultGiB(33),
 				},
 			},
 		},
@@ -55,8 +56,8 @@ func TestStorageValidatorUsesFortyGBMinimumForRKE2AndRainbondPaths(t *testing.T)
 	if err := validator.Validate(report); err != nil {
 		t.Fatalf("Validate() error = %v", err)
 	}
-	if len(report.Blockers) < 2 {
-		t.Fatalf("expected both rke2 and rainbond path blockers, got %#v", report.Blockers)
+	if len(report.Blockers) != 0 {
+		t.Fatalf("33 GiB must pass for both install paths, got %#v", report.Blockers)
 	}
 }
 
@@ -91,9 +92,9 @@ func TestStorageValidatorChecksNFSPathWhenEnabled(t *testing.T) {
 			"master1": {
 				alive: true,
 				results: map[string]fakeCommandResult{
-					availableSpaceCommand("/var/lib/rancher/rke2"): {stdout: "50\n"},
-					availableSpaceCommand("/opt/rainbond"):         {stdout: "80\n"},
-					availableSpaceCommand("/nfs-data/k8s"):         {stdout: "20\n"},
+					availableSpaceCommand("/var/lib/rancher/rke2"): spaceResultGiB(50),
+					availableSpaceCommand("/opt/rainbond"):         spaceResultGiB(80),
+					availableSpaceCommand("/nfs-data/k8s"):         spaceResultGiB(20),
 				},
 			},
 		},
@@ -107,5 +108,53 @@ func TestStorageValidatorChecksNFSPathWhenEnabled(t *testing.T) {
 	}
 	if len(report.Blockers) != 1 {
 		t.Fatalf("expected one nfs blocker, got %#v", report.Blockers)
+	}
+}
+
+func spaceResultGiB(gib int64) fakeCommandResult {
+	return fakeCommandResult{stdout: fmt.Sprintf("%d\n", gib*1024*1024*1024)}
+}
+
+func TestStorageValidatorRequiresMoreThanTwentyGiBOnEveryInstallPath(t *testing.T) {
+	for _, available := range []int64{0, 21474836479, 21474836480, 21474836481, 35433480192} {
+		t.Run(fmt.Sprintf("%d bytes", available), func(t *testing.T) {
+			cluster := validPreflightCluster()
+			cluster.RoleGroups.NFSServer = []string{"node1"}
+			cluster.Storage.NFS = v1alpha1.NFSConfig{Enabled: true, SharePath: "/nfs-data/k8s"}
+			commands := map[string]fakeCommandResult{}
+			for _, path := range []string{"/var/lib/rancher/rke2", "/opt/rainbond", "/nfs-data/k8s"} {
+				commands[availableSpaceCommand(path)] = fakeCommandResult{stdout: fmt.Sprintf("%d\n", available)}
+			}
+			manager := &fakeSSHManager{connections: map[string]*fakeSSHConnection{
+				"node1": {alive: true, results: commands},
+			}}
+			report := NewReport()
+			if err := NewStorageValidator(cluster, manager).Validate(report); err != nil {
+				t.Fatal(err)
+			}
+			want := 0
+			if available <= 21474836480 {
+				want = 3
+			}
+			if len(report.Blockers) != want {
+				t.Fatalf("blockers=%+v, want %d", report.Blockers, want)
+			}
+		})
+	}
+}
+
+func TestStorageValidatorRejectsInvalidCapacity(t *testing.T) {
+	for _, output := range []string{"", "unknown", "-1", "999999999999999999999999999999"} {
+		t.Run(output, func(t *testing.T) {
+			manager := &fakeSSHManager{connections: map[string]*fakeSSHConnection{
+				"node1": {alive: true, results: map[string]fakeCommandResult{
+					availableSpaceCommand("/var/lib/rancher/rke2"): {stdout: output},
+					availableSpaceCommand("/opt/rainbond"):         spaceResultGiB(80),
+				}},
+			}}
+			if err := NewStorageValidator(validPreflightCluster(), manager).Validate(NewReport()); err == nil {
+				t.Fatal("invalid capacity must stop validation")
+			}
+		})
 	}
 }
