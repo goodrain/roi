@@ -178,7 +178,7 @@ database:
       password: "$REGION_DB_PASSWORD"
 
 rainbond:
-  version: v6.9.10-release
+  version: v6.9.11-release
   # Any additional Rainbond Helm values go here. ROI supplies topology,
   # database, registry, storage, and enterprise metadata automatically.
   values: {}

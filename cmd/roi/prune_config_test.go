@@ -41,7 +41,7 @@ roleGroups:
     - worker1
     - worker2
 rainbond:
-  version: v6.9.10
+  version: v6.9.11
 `
 	if err := os.WriteFile(configPath, []byte(raw), 0600); err != nil {
 		t.Fatalf("WriteFile() error = %v", err)
@@ -115,7 +115,7 @@ func TestValidatePruneConfigRejectsLastWorker(t *testing.T) {
 			Master: []string{"master1", "master2"},
 			Worker: []string{"worker1"},
 		},
-		Rainbond: v1alpha1.RainbondConfig{Version: "v6.9.10"},
+		Rainbond: v1alpha1.RainbondConfig{Version: "v6.9.11"},
 	}
 
 	err := validatePruneConfig(cluster, []string{"worker1"})
@@ -412,7 +412,7 @@ roleGroups:
   rbd-gateway: [worker1]
   rbd-chaos: [worker1]
 rainbond:
-  version: v6.9.10
+  version: v6.9.11
 `
 	if err := os.WriteFile(configPath, []byte(raw), 0600); err != nil {
 		t.Fatalf("WriteFile() error = %v", err)

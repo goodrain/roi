@@ -212,7 +212,7 @@ func TestBuildClusterRecoversRainbondEnterpriseIDAndVersion(t *testing.T) {
 			},
 			Spec: corev1.PodSpec{
 				Containers: []corev1.Container{
-					{Image: "registry.cn-hangzhou.aliyuncs.com/goodrain/rbd-api:v6.9.10-release"},
+					{Image: "registry.cn-hangzhou.aliyuncs.com/goodrain/rbd-api:v6.9.11-release"},
 				},
 			},
 		},
@@ -226,8 +226,8 @@ func TestBuildClusterRecoversRainbondEnterpriseIDAndVersion(t *testing.T) {
 	if result.Cluster.ROI.EnterpriseID != "eid-existing" {
 		t.Fatalf("roi.enterpriseID = %q, want eid-existing", result.Cluster.ROI.EnterpriseID)
 	}
-	if result.Cluster.Rainbond.Version != "v6.9.10-release" {
-		t.Fatalf("rainbond.version = %q, want v6.9.10-release", result.Cluster.Rainbond.Version)
+	if result.Cluster.Rainbond.Version != "v6.9.11-release" {
+		t.Fatalf("rainbond.version = %q, want v6.9.11-release", result.Cluster.Rainbond.Version)
 	}
 }
 

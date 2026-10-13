@@ -11,7 +11,7 @@ if [ "$#" -ne 1 ]; then
   exit 1
 fi
 
-VERSION=${VERSION:-v6.9.10-release}
+VERSION=${VERSION:-v6.9.11-release}
 OUTPUT_DIR=${OUTPUT_DIR:-.}
 IMAGE_DOMAIN=${IMAGE_DOMAIN:-registry.cn-hangzhou.aliyuncs.com}
 IMAGE_NAMESPACE=${IMAGE_NAMESPACE:-goodrain}

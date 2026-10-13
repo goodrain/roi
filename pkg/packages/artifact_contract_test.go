@@ -88,14 +88,14 @@ func TestAnalyzeArchAllArtifactContracts(t *testing.T) {
 			component: "rainbond",
 			arch:      "all",
 			required:  true,
-			url:       "https://chart.rainbond.com/charts/rainbond-6.9.10.tgz",
+			url:       "https://chart.rainbond.com/charts/rainbond-6.9.11.tgz",
 			localPath: "rainbond.tgz",
 		},
 		"rainbond-images-multiarch.tar.zst": {
 			component: "rainbond",
 			arch:      "all",
 			required:  true,
-			url:       "https://pkg.rainbond.com/roi/rainbond-images-6.9.10-multiarch.tar.zst",
+			url:       "https://pkg.rainbond.com/roi/rainbond-images-6.9.11-multiarch.tar.zst",
 			localPath: "rainbond-images-multiarch.tar.zst",
 		},
 		"cnb-packages-amd64.tar.zst": {
@@ -173,14 +173,14 @@ func TestAnalyzeNativeArchitectureArtifactContracts(t *testing.T) {
 					component: "rainbond",
 					arch:      "all",
 					required:  true,
-					url:       "https://chart.rainbond.com/charts/rainbond-6.9.10.tgz",
+					url:       "https://chart.rainbond.com/charts/rainbond-6.9.11.tgz",
 					localPath: "rainbond.tgz",
 				},
 				fmt.Sprintf("rainbond-images-%s.tar.zst", arch): {
 					component: "rainbond",
 					arch:      arch,
 					required:  true,
-					url:       fmt.Sprintf("https://pkg.rainbond.com/roi/rainbond-images-6.9.10-%s.tar.zst", arch),
+					url:       fmt.Sprintf("https://pkg.rainbond.com/roi/rainbond-images-6.9.11-%s.tar.zst", arch),
 					localPath: fmt.Sprintf("rainbond-images-%s.tar.zst", arch),
 				},
 				fmt.Sprintf("cnb-packages-%s.tar.zst", arch): {
@@ -209,7 +209,7 @@ func analyzeArtifactContractManifest(t *testing.T, arch string) *PackageManifest
 
 	cluster := &v1alpha1.Cluster{}
 	cluster.Kubernetes.Version = "v1.30.4+rke2r1"
-	cluster.Rainbond.Version = "v6.9.10-release"
+	cluster.Rainbond.Version = "v6.9.11-release"
 	analyzer := NewAnalyzer(cluster)
 	analyzer.SetArch(arch)
 
