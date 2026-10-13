@@ -102,6 +102,40 @@ func TestHostValidatorAddsBlockerWhenNodeClockSkewExceedsLimit(t *testing.T) {
 	if !strings.Contains(report.Blockers[0].Message, "System clock skew across nodes") {
 		t.Fatalf("expected clock skew blocker message, got %#v", report.Blockers)
 	}
+	lines := RenderLogLines(report)
+	var output strings.Builder
+	for _, line := range lines {
+		output.WriteString(line.Text)
+	}
+	for _, want := range []string{"confirm reference node node1 has the correct time", "run on node2", "ssh 'root@10.0.0.1' date +%s", "&& sudo timedatectl set-ntp false", `sudo date -s "@${SERVER_EPOCH}"`, "disables automatic time synchronization"} {
+		if !strings.Contains(output.String(), want) {
+			t.Errorf("rendered report missing %q", want)
+		}
+	}
+}
+
+func TestPrepareClockSyncGuidanceSSHSettings(t *testing.T) {
+	for _, tt := range []struct {
+		name, address, internal, user, want string
+		port                                int
+	}{
+		{name: "defaults", address: "10.0.0.1", want: "ssh 'root@10.0.0.1' date +%s"},
+		{name: "custom", address: "10.0.0.1", internal: "192.168.0.1", user: "admin", port: 2222, want: "ssh -p 2222 'admin@192.168.0.1' date +%s"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			cluster := validPreflightCluster()
+			cluster.Hosts[0].Address = tt.address
+			cluster.Hosts[0].InternalAddress = tt.internal
+			cluster.Hosts[0].User = tt.user
+			cluster.Hosts[0].Port = tt.port
+			cluster.Hosts = append(cluster.Hosts, v1alpha1.HostConfig{Name: "node2"})
+			report := NewReport()
+			NewHostValidator(cluster, nil).addClockSyncGuidance(report)
+			if len(report.Infos) != 1 || !strings.Contains(report.Infos[0].Message, tt.want) {
+				t.Fatalf("unexpected guidance: %#v", report.Infos)
+			}
+		})
+	}
 }
 
 func TestHostValidatorAddsTimeSyncInspectionWarningWhenTimedatectlFails(t *testing.T) {

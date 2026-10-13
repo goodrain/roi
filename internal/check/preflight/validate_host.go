@@ -262,8 +262,41 @@ func (v *HostValidator) checkClockSkew(hostConnections []hostConnection, report 
 				maxFact.host,
 			),
 		)
+		v.addClockSyncGuidance(report)
 	}
 	return nil
+}
+
+// addClockSyncGuidance only prints instructions; changing clocks requires the
+// operator to first verify the suggested reference node's time.
+func (v *HostValidator) addClockSyncGuidance(report *Report) {
+	reference := v.cluster.GetFirstServer()
+	if reference == nil {
+		return
+	}
+	address := reference.InternalAddress
+	if address == "" {
+		address = reference.Address
+	}
+	user := reference.User
+	if user == "" {
+		user = "root"
+	}
+	portOption := ""
+	if reference.Port != 0 && reference.Port != 22 {
+		portOption = fmt.Sprintf("-p %d ", reference.Port)
+	}
+	destination := "'" + strings.ReplaceAll(user+"@"+address, "'", "'\"'\"'") + "'"
+	command := fmt.Sprintf(`SERVER_EPOCH=$(ssh %s%s date +%%s) && sudo timedatectl set-ntp false && sudo date -s "@${SERVER_EPOCH}" && sudo hwclock --systohc --utc`, portOption, destination)
+	for _, host := range v.cluster.Hosts {
+		if host.Name == reference.Name {
+			continue
+		}
+		report.AddInfo("host.clock.sync_hint", host.Name, fmt.Sprintf(
+			"First confirm reference node %s has the correct time; example (run on %s, requires SSH access to the reference): %s ; this disables automatic time synchronization; restore it after configuring a reachable NTP source, then retry installation",
+			reference.Name, host.Name, command,
+		))
+	}
 }
 
 func (v *HostValidator) checkDNS(conn scope.SSHConnection, hostName string, report *Report) error {
