@@ -27,12 +27,15 @@ var (
 	validateAddNodeArchitectureStep = validateAddNodeArchitecture
 	validateAddNodeClockSkewStep    = validateAddNodeClockSkew
 	validateAddNodeDiskIOStep       = validateAddNodeDiskIO
-	prepareSystemDependenciesStep   = PrepareSystemDependencies
-	prepareNodesConcurrentlyStep    = PrepareNodesConcurrently
-	prepareNodeSystemStep           = PrepareNodeSystem
-	installNodeStep                 = installRKE2OnNode
-	waitNodesReadyStep              = waitForNodesReady
-	configureNodesStep              = configureNewNodes
+	validateCalicoVersionStep       = func(cs *scope.ClusterScope) error {
+		return rke2.ResolveCalicoVersion(cs.Cluster, cs.SSHManager, true)
+	}
+	prepareSystemDependenciesStep = PrepareSystemDependencies
+	prepareNodesConcurrentlyStep  = PrepareNodesConcurrently
+	prepareNodeSystemStep         = PrepareNodeSystem
+	installNodeStep               = installRKE2OnNode
+	waitNodesReadyStep            = waitForNodesReady
+	configureNodesStep            = configureNewNodes
 )
 
 // AddAllNodes adds all new nodes to an existing cluster
@@ -83,6 +86,9 @@ func AddNodes(clusterScope *scope.ClusterScope, nodes []*v1alpha1.HostConfig, cl
 	if len(nodes) == 0 {
 		logger.Log.Info("No new nodes to add")
 		return nil
+	}
+	if err := validateCalicoVersionStep(clusterScope); err != nil {
+		return err
 	}
 
 	logger.Log.Infof("New nodes to add: %d", len(nodes))

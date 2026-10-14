@@ -22,6 +22,7 @@ import (
 
 // Installer manages RKE2 installation
 type Installer struct {
+	calicoVersion             string
 	version                   string
 	rainbondVersion           string
 	token                     string
@@ -554,6 +555,9 @@ func (i *Installer) InstallServer(conn Connection, isFirstServer bool, hostName,
 func (i *Installer) uploadBootstrapCalicoNodeAddressConfig(conn Connection, isBootstrapServer bool) error {
 	if !isBootstrapServer {
 		return nil
+	}
+	if i.calicoVersion != "" {
+		return i.uploadCalicoVersionConfig(conn)
 	}
 
 	return i.uploadCalicoNodeAddressConfig(conn)

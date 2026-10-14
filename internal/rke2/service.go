@@ -36,6 +36,7 @@ func NewService(cluster *v1alpha1.Cluster, packageMode string, multiArch ...bool
 	mirrorBaseURL := getMirrorURL(cluster.Kubernetes.Mirror)
 
 	installer := NewInstallerWithMirror(rke2Version, RKE2DefaultToken, mirrorBaseURL)
+	installer.calicoVersion = cluster.Kubernetes.ResolvedCalicoVersion
 	installer.SetPackageMode(packageMode)
 	multiArchEnabled := len(multiArch) > 0 && multiArch[0]
 	installer.SetMultiArch(multiArchEnabled)
@@ -545,6 +546,10 @@ func (s *Service) getTotalNodeCount() int {
 // InstallCluster is a high-level method to install the entire cluster
 func (s *Service) InstallCluster(sshManager scope.SSHManager) error {
 	logger.Log.Info("=== Starting RKE2 Cluster Installation ===")
+	if err := ResolveCalicoVersion(s.cluster, sshManager, false); err != nil {
+		return err
+	}
+	s.installer.calicoVersion = s.cluster.Kubernetes.ResolvedCalicoVersion
 
 	// 1. Prepare local files
 	if err := s.PrepareLocal(); err != nil {

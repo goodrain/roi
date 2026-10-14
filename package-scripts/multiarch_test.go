@@ -169,17 +169,29 @@ func TestCalicoPackagingScriptSupportsArchitectureArgument(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.arch, func(t *testing.T) {
 			logs := runPackagingScript(t, "package-calico-images-multiarch.sh", tt.arch, tt.outputName)
-			if got := strings.Count(logs.ctr, "images pull "); got != 11 {
-				t.Fatalf("Calico image pull count = %d, want 11:\n%s", got, logs.ctr)
+			if got := strings.Count(logs.ctr, "images pull "); got != 18 {
+				t.Fatalf("Calico image pull count = %d, want 18:\n%s", got, logs.ctr)
 			}
 			for _, want := range []string{
 				tt.wantPull,
 				tt.wantExport,
 				"docker.io/rancher/mirrored-calico-node:v3.28.1",
+				"docker.io/rancher/mirrored-calico-operator:v1.30.7",
 				"images remove --sync",
 			} {
 				if !strings.Contains(logs.ctr, want) {
 					t.Fatalf("ctr log missing %q:\n%s", want, logs.ctr)
+				}
+			}
+			for _, component := range []string{"ctl", "kube-controllers", "typha", "node", "pod2daemon-flexvol", "cni", "apiserver"} {
+				prefix := "docker.io/rancher/mirrored-calico-"
+				if !strings.Contains(logs.ctr, prefix+component+":v3.26.3") {
+					t.Fatalf("missing legacy component %s", component)
+				}
+			}
+			for _, component := range []string{"csi", "node-driver-registrar"} {
+				if strings.Contains(logs.ctr, "mirrored-calico-"+component+":v3.26.3") {
+					t.Fatalf("disabled CSI component %s must not be packaged for v3.26.3", component)
 				}
 			}
 		})
