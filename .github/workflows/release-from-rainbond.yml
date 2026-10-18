@@ -1,0 +1,228 @@
+name: release-from-rainbond
+
+# Publishes new roi binaries after a Rainbond release.
+#
+# Flow: validate tag -> bump version -> make check -> build amd64/arm64
+#       -> (approval via the `roi-publish` environment)
+#       -> verify the target TOS objects match their public URLs
+#       -> upload with tosutil -> read back the public URLs and verify the
+#          embedded Rainbond version -> push the bump commit to main.
+#
+# All infrastructure details (bucket, endpoint, object keys, public URLs,
+# tosutil download URL and checksum) come from environment vars/secrets.
+# See docs/release.md for the full list.
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Rainbond release tag, e.g. v6.9.12-release"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-from-rainbond
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Validate, bump, test and build
+    runs-on: ubuntu-latest
+    outputs:
+      base_sha: ${{ steps.base.outputs.sha }}
+    steps:
+      - name: Validate tag
+        env:
+          TAG: ${{ inputs.tag }}
+        run: |
+          if ! [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+-release$ ]]; then
+            echo "::error::invalid tag '$TAG', expected vX.Y.Z-release"
+            exit 1
+          fi
+
+      - name: Checkout main
+        uses: actions/checkout@v4
+        with:
+          ref: main
+
+      - name: Record base commit
+        id: base
+        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Bump Rainbond version and run make check
+        env:
+          TAG: ${{ inputs.tag }}
+        run: scripts/bump-rainbond-version.sh "$TAG"
+
+      - name: Build linux binaries
+        env:
+          TAG: ${{ inputs.tag }}
+        run: |
+          make build-amd64 build-arm64 RBD_VERSION="$TAG"
+          sha256sum roi-amd64 roi-arm64 | tee SHA256SUMS
+
+      - name: Verify embedded version (amd64)
+        env:
+          TAG: ${{ inputs.tag }}
+        run: |
+          ./roi-amd64 version | tee version.txt
+          grep -F "$TAG" version.txt
+          strings roi-arm64 | grep -Fq "$TAG"
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: roi-binaries
+          path: |
+            roi-amd64
+            roi-arm64
+            SHA256SUMS
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    name: Publish to TOS (requires approval)
+    needs: build
+    runs-on: ubuntu-latest
+    # Configure required reviewers on this environment. Secrets and vars below
+    # live in this environment so they are only exposed after approval.
+    environment: roi-publish
+    env:
+      TAG: ${{ inputs.tag }}
+      TOS_BUCKET: ${{ vars.TOS_BUCKET }}
+      TOS_ENDPOINT: ${{ vars.TOS_ENDPOINT }}
+      TOS_REGION: ${{ vars.TOS_REGION }}
+      TOS_KEY_AMD64: ${{ vars.ROI_TOS_KEY_AMD64 }}
+      TOS_KEY_ARM64: ${{ vars.ROI_TOS_KEY_ARM64 }}
+      PUBLIC_URL_AMD64: ${{ vars.ROI_PUBLIC_URL_AMD64 }}
+      PUBLIC_URL_ARM64: ${{ vars.ROI_PUBLIC_URL_ARM64 }}
+      TOSUTIL_URL: ${{ vars.TOSUTIL_URL }}
+      TOSUTIL_SHA256: ${{ vars.TOSUTIL_SHA256 }}
+    steps:
+      - name: Check configuration and mask infrastructure values
+        env:
+          TOS_ACCESS_KEY: ${{ secrets.TOS_ACCESS_KEY }}
+          TOS_SECRET_KEY: ${{ secrets.TOS_SECRET_KEY }}
+          PUSH_TOKEN: ${{ secrets.ROI_PUSH_TOKEN }}
+        run: |
+          missing=0
+          for name in TOS_BUCKET TOS_ENDPOINT TOS_REGION TOS_KEY_AMD64 TOS_KEY_ARM64 \
+                      PUBLIC_URL_AMD64 PUBLIC_URL_ARM64 TOSUTIL_URL TOSUTIL_SHA256 \
+                      TOS_ACCESS_KEY TOS_SECRET_KEY PUSH_TOKEN; do
+            if [ -z "${!name}" ]; then
+              echo "::error::missing required var/secret for $name"
+              missing=1
+            fi
+          done
+          [ "$missing" -eq 0 ] || exit 1
+          for name in TOS_BUCKET TOS_ENDPOINT TOS_KEY_AMD64 TOS_KEY_ARM64 PUBLIC_URL_AMD64 PUBLIC_URL_ARM64; do
+            echo "::add-mask::${!name}"
+          done
+          if [ "$TOS_KEY_AMD64" = "$TOS_KEY_ARM64" ] || [ "$PUBLIC_URL_AMD64" = "$PUBLIC_URL_ARM64" ]; then
+            echo "::error::amd64 and arm64 targets must differ"
+            exit 1
+          fi
+
+      - name: Download build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: roi-binaries
+
+      - name: Install and configure tosutil
+        env:
+          TOS_ACCESS_KEY: ${{ secrets.TOS_ACCESS_KEY }}
+          TOS_SECRET_KEY: ${{ secrets.TOS_SECRET_KEY }}
+        run: |
+          curl -fsSL "$TOSUTIL_URL" -o tosutil
+          echo "${TOSUTIL_SHA256}  tosutil" | sha256sum -c -
+          chmod +x tosutil
+          ./tosutil config -i "$TOS_ACCESS_KEY" -k "$TOS_SECRET_KEY" -e "$TOS_ENDPOINT" -re "$TOS_REGION" >/dev/null
+
+      # Guard against a wrongly configured key overwriting an unrelated file:
+      # the object currently stored at the target key must be byte-identical
+      # to what the public URL serves. A brand-new target (absent in TOS and
+      # 404 publicly) is allowed.
+      - name: Pre-upload check (TOS object matches public URL)
+        run: |
+          check_target() {
+            local arch=$1 key=$2 url=$3
+            local tos_file="current-tos-$arch" pub_file="current-public-$arch"
+            local pub_code
+            pub_code=$(curl -sL -o "$pub_file" -w '%{http_code}' "$url" || true)
+            if ./tosutil stat "tos://${TOS_BUCKET}/${key}" >/dev/null 2>&1; then
+              ./tosutil cp "tos://${TOS_BUCKET}/${key}" "$tos_file" -f >/dev/null
+              if [ "$pub_code" != "200" ]; then
+                echo "::error::$arch: object exists in TOS but public URL returned HTTP $pub_code"
+                return 1
+              fi
+              if [ "$(sha256sum < "$tos_file")" != "$(sha256sum < "$pub_file")" ]; then
+                echo "::error::$arch: TOS object differs from public URL content; the key may be misconfigured (or the CDN cache is stale)"
+                return 1
+              fi
+              echo "$arch: TOS object matches public URL ($(sha256sum < "$tos_file" | cut -c1-12))"
+            else
+              if [ "$pub_code" = "404" ]; then
+                echo "$arch: target does not exist yet (new object)"
+              else
+                echo "::error::$arch: object missing in TOS but public URL returned HTTP $pub_code"
+                return 1
+              fi
+            fi
+          }
+          check_target amd64 "$TOS_KEY_AMD64" "$PUBLIC_URL_AMD64"
+          check_target arm64 "$TOS_KEY_ARM64" "$PUBLIC_URL_ARM64"
+
+      - name: Upload to TOS
+        run: |
+          ./tosutil cp roi-amd64 "tos://${TOS_BUCKET}/${TOS_KEY_AMD64}" -f
+          ./tosutil cp roi-arm64 "tos://${TOS_BUCKET}/${TOS_KEY_ARM64}" -f
+
+      - name: Read back public URLs and verify
+        run: |
+          verify() {
+            local arch=$1 url=$2 file=$3
+            curl -fsSL -H 'Cache-Control: no-cache' "$url" -o "published-$arch"
+            if [ "$(sha256sum < "published-$arch")" != "$(sha256sum < "$file")" ]; then
+              echo "::error::$arch: public URL content differs from uploaded binary"
+              return 1
+            fi
+            strings "published-$arch" | grep -Fq "$TAG" || {
+              echo "::error::$arch: published binary does not embed $TAG"
+              return 1
+            }
+            echo "$arch: verified"
+          }
+          verify amd64 "$PUBLIC_URL_AMD64" roi-amd64
+          verify arm64 "$PUBLIC_URL_ARM64" roi-arm64
+          chmod +x published-amd64
+          ./published-amd64 version | grep -F "$TAG"
+
+      # Push the version bump only after the binaries are published and
+      # verified. Needs a token that can push to main (see docs/release.md).
+      - name: Checkout base commit
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.build.outputs.base_sha }}
+          token: ${{ secrets.ROI_PUSH_TOKEN }}
+          path: repo
+
+      - name: Commit and push version bump
+        working-directory: repo
+        run: |
+          scripts/bump-rainbond-version.sh "$TAG" --skip-check
+          if git diff --quiet; then
+            echo "version already at $TAG, nothing to commit"
+            exit 0
+          fi
+          git config user.name "roi-release-bot"
+          git config user.email "roi-release-bot@users.noreply.github.com"
+          git commit -am "feat: release ${TAG}"
+          git push origin HEAD:main
