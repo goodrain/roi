@@ -3,6 +3,7 @@ package telemetry
 import (
 	"errors"
 	"fmt"
+	"github.com/rainbond/rainbond-offline-installer/pkg/version"
 	"sync"
 	"testing"
 	"time"
@@ -33,7 +34,7 @@ func TestSessionTracksFailureLifecycle(t *testing.T) {
 	session := NewSession(sender, Options{
 		EID:             "1234567890abcdef1234567890abcdef",
 		ROIVersion:      "v1.0.0",
-		RainbondVersion: "v6.9.11",
+		RainbondVersion: version.RainbondVersion,
 		InstallMode:     "single",
 		PackageMode:     "offline",
 		BootstrapHost:   "node1",

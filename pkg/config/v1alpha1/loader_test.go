@@ -1,6 +1,7 @@
 package v1alpha1
 
 import (
+	"github.com/rainbond/rainbond-offline-installer/pkg/version"
 	"os"
 	"path/filepath"
 	"strings"
@@ -69,7 +70,7 @@ storage:
       node1:
         - /dev/sdb
 rainbond:
-  version: v6.9.11
+  version: ` + version.RainbondVersion + `
 `
 	if err := os.WriteFile(configPath, []byte(config), 0644); err != nil {
 		t.Fatalf("WriteFile() error = %v", err)
@@ -108,7 +109,7 @@ registry:
       username: rainbond
       password: secret
 rainbond:
-  version: v6.9.11
+  version: ` + version.RainbondVersion + `
 `
 	if err := os.WriteFile(configPath, []byte(config), 0644); err != nil {
 		t.Fatalf("WriteFile() error = %v", err)
@@ -150,7 +151,7 @@ storage:
     enable: true
     sharePath: /nfs-data/k8s
 rainbond:
-  version: v6.9.11
+  version: ` + version.RainbondVersion + `
 `
 	if err := os.WriteFile(configPath, []byte(config), 0644); err != nil {
 		t.Fatalf("WriteFile() error = %v", err)
@@ -327,7 +328,7 @@ roleGroups:
   master: [node1]
   worker: [node1]
 rainbond:
-  version: v6.9.11
+  version: ` + version.RainbondVersion + `
   values:
     customComponent:
       enabled: true
@@ -369,7 +370,7 @@ registry:
     username: rainbond
     password: secret
 rainbond:
-  version: v6.9.11
+  version: ` + version.RainbondVersion + `
 `
 	if err := os.WriteFile(configPath, []byte(config), 0644); err != nil {
 		t.Fatalf("WriteFile() error = %v", err)
@@ -407,7 +408,7 @@ storage:
     storageClass:
       enabled: true
 rainbond:
-  version: v6.9.11
+  version: ` + version.RainbondVersion + `
 `
 	if err := os.WriteFile(configPath, []byte(config), 0644); err != nil {
 		t.Fatalf("WriteFile() error = %v", err)
@@ -450,7 +451,7 @@ storage:
     storageClass:
       enabled: true
 rainbond:
-  version: v6.9.11
+  version: ` + version.RainbondVersion + `
 `
 	if err := os.WriteFile(configPath, []byte(config), 0644); err != nil {
 		t.Fatalf("WriteFile() error = %v", err)
@@ -494,7 +495,7 @@ storage:
     storageClass:
       enabled: true
 rainbond:
-  version: v6.9.11
+  version: ` + version.RainbondVersion + `
 `
 	if err := os.WriteFile(configPath, []byte(config), 0644); err != nil {
 		t.Fatalf("WriteFile() error = %v", err)

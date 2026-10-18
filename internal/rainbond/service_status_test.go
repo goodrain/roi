@@ -2,6 +2,7 @@ package rainbond
 
 import (
 	"bytes"
+	"github.com/rainbond/rainbond-offline-installer/pkg/version"
 	"testing"
 
 	"github.com/rainbond/rainbond-offline-installer/pkg/logger"
@@ -12,7 +13,7 @@ func TestPrintDeploymentStatusOmitsPodDetailsWhenReady(t *testing.T) {
 
 	status := &DeploymentStatus{
 		Namespace: "rbd-system",
-		Version:   "v6.9.11-release",
+		Version:   version.RainbondVersion,
 		Ready:     true,
 		Message:   "All 12 pods are ready",
 		Pods: []PodStatus{

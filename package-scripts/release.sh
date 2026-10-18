@@ -4,7 +4,15 @@
 
 set -euo pipefail
 
-VERSION=${VERSION:-v6.9.11-release}
+# Default Rainbond version comes from pkg/version/version.go.
+if [ -z "${VERSION:-}" ]; then
+  SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+  VERSION=$(sed -n 's/^[[:space:]]*RainbondVersion = "\(.*\)"$/\1/p' "${SCRIPT_DIR}/../pkg/version/version.go" 2>/dev/null | head -n 1 || true)
+fi
+if [ -z "${VERSION}" ]; then
+  echo "cannot determine Rainbond version; set VERSION=<vX.Y.Z-release>" >&2
+  exit 1
+fi
 IMAGE_DOMAIN=registry.cn-hangzhou.aliyuncs.com
 IMAGE_NAMESPACE=goodrain
 

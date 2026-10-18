@@ -1,6 +1,7 @@
 package rainbond
 
 import (
+	"github.com/rainbond/rainbond-offline-installer/pkg/version"
 	"testing"
 
 	"github.com/rainbond/rainbond-offline-installer/pkg/config/v1alpha1"
@@ -29,7 +30,7 @@ func newTestClusterForRainbond() *v1alpha1.Cluster {
 			Worker: []string{"worker1"},
 		},
 		Rainbond: v1alpha1.RainbondConfig{
-			Version: "v6.9.11",
+			Version: version.RainbondVersion,
 		},
 	}
 }

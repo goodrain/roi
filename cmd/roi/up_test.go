@@ -3,6 +3,7 @@ package roi
 import (
 	"bytes"
 	"errors"
+	"github.com/rainbond/rainbond-offline-installer/pkg/version"
 	"io"
 	"os"
 	"path/filepath"
@@ -590,7 +591,7 @@ roleGroups:
   etcd: [node1]
   master: [node1]
 rainbond:
-  version: v6.9.11
+  version: ` + version.RainbondVersion + `
 `
 	if err := os.WriteFile(configPath, []byte(strings.TrimSpace(raw)+"\n"), 0644); err != nil {
 		t.Fatalf("WriteFile() error = %v", err)
@@ -674,7 +675,7 @@ roleGroups:
   etcd: [node1]
   master: [node1]
 rainbond:
-  version: v6.9.11
+  version: ` + version.RainbondVersion + `
 `
 	if err := os.WriteFile(configPath, []byte(strings.TrimSpace(raw)+"\n"), 0644); err != nil {
 		t.Fatalf("WriteFile() error = %v", err)
@@ -702,7 +703,7 @@ roleGroups:
   etcd: [node1]
   master: [node1]
 rainbond:
-  version: v6.9.11
+  version: ` + version.RainbondVersion + `
 `
 	if err := os.WriteFile(configPath, []byte(strings.TrimSpace(raw)+"\n"), 0644); err != nil {
 		t.Fatalf("WriteFile() error = %v", err)
@@ -750,7 +751,7 @@ roleGroups:
   etcd: [node1]
   master: [node1]
 rainbond:
-  version: v6.9.11
+  version: ` + version.RainbondVersion + `
 `
 	if err := os.WriteFile(configPath, []byte(strings.TrimSpace(raw)+"\n"), 0600); err != nil {
 		t.Fatalf("WriteFile() error = %v", err)
