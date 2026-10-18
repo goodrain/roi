@@ -158,7 +158,7 @@ jobs:
             local pub_code
             pub_code=$(curl -sL -o "$pub_file" -w '%{http_code}' "$url" || true)
             if ./tosutil stat "tos://${TOS_BUCKET}/${key}" >/dev/null 2>&1; then
-              ./tosutil cp "tos://${TOS_BUCKET}/${key}" "$tos_file" -f >/dev/null
+              ./tosutil cp "tos://${TOS_BUCKET}/${key}" "$tos_file" >/dev/null
               if [ "$pub_code" != "200" ]; then
                 echo "::error::$arch: object exists in TOS but public URL returned HTTP $pub_code"
                 return 1
@@ -182,8 +182,8 @@ jobs:
 
       - name: Upload to TOS
         run: |
-          ./tosutil cp roi-amd64 "tos://${TOS_BUCKET}/${TOS_KEY_AMD64}" -f
-          ./tosutil cp roi-arm64 "tos://${TOS_BUCKET}/${TOS_KEY_ARM64}" -f
+          ./tosutil cp roi-amd64 "tos://${TOS_BUCKET}/${TOS_KEY_AMD64}" -contentType=application/octet-stream
+          ./tosutil cp roi-arm64 "tos://${TOS_BUCKET}/${TOS_KEY_ARM64}" -contentType=application/octet-stream
 
       - name: Read back public URLs and verify
         run: |
