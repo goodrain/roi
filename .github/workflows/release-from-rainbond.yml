@@ -3,13 +3,15 @@ name: release-from-rainbond
 # Publishes new roi binaries after a Rainbond release.
 #
 # Flow: validate tag -> bump version -> make check -> build amd64/arm64
-#       -> (approval via the `roi-publish` environment)
+#       (normally dispatched by goodrain/rainbond's release-publish after its
+#       second approval; this org's plan has no environment protection for
+#       private repos, so there is no separate approval here)
 #       -> verify the target TOS objects match their public URLs
 #       -> upload with tosutil -> read back the public URLs and verify the
 #          embedded Rainbond version -> push the bump commit to main.
 #
 # All infrastructure details (bucket, endpoint, object keys, public URLs,
-# tosutil download URL and checksum) come from environment vars/secrets.
+# tosutil download URL and checksum) come from repository vars/secrets.
 # See docs/release.md for the full list.
 
 on:
@@ -89,12 +91,12 @@ jobs:
           retention-days: 7
 
   publish:
-    name: Publish to TOS (requires approval)
+    name: Publish to TOS
     needs: build
     runs-on: ubuntu-latest
-    # Configure required reviewers on this environment. Secrets and vars below
-    # live in this environment so they are only exposed after approval.
-    environment: roi-publish
+    # Pushes the version bump to main with the workflow's own token.
+    permissions:
+      contents: write
     env:
       TAG: ${{ inputs.tag }}
       TOS_BUCKET: ${{ vars.TOS_BUCKET }}
@@ -111,12 +113,11 @@ jobs:
         env:
           TOS_ACCESS_KEY: ${{ secrets.TOS_ACCESS_KEY }}
           TOS_SECRET_KEY: ${{ secrets.TOS_SECRET_KEY }}
-          PUSH_TOKEN: ${{ secrets.ROI_PUSH_TOKEN }}
         run: |
           missing=0
           for name in TOS_BUCKET TOS_ENDPOINT TOS_REGION TOS_KEY_AMD64 TOS_KEY_ARM64 \
                       PUBLIC_URL_AMD64 PUBLIC_URL_ARM64 TOSUTIL_URL TOSUTIL_SHA256 \
-                      TOS_ACCESS_KEY TOS_SECRET_KEY PUSH_TOKEN; do
+                      TOS_ACCESS_KEY TOS_SECRET_KEY; do
             if [ -z "${!name}" ]; then
               echo "::error::missing required var/secret for $name"
               missing=1
@@ -206,12 +207,11 @@ jobs:
           ./published-amd64 version | grep -F "$TAG"
 
       # Push the version bump only after the binaries are published and
-      # verified. Needs a token that can push to main (see docs/release.md).
+      # verified, with the workflow token (main has no branch protection).
       - name: Checkout base commit
         uses: actions/checkout@v4
         with:
           ref: ${{ needs.build.outputs.base_sha }}
-          token: ${{ secrets.ROI_PUSH_TOKEN }}
           path: repo
 
       - name: Commit and push version bump

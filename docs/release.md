@@ -24,15 +24,18 @@ scripts/bump-rainbond-version.sh v6.9.12-release --skip-check
 
 ## 自动发版（GitHub Actions）
 
-Actions → `release-from-rainbond` → Run workflow，输入 `tag`（如 `v6.9.12-release`）。
+正常情况下由 goodrain/rainbond 的 `release-publish` 在审批 2 之后自动触发（仓库变量 `RELEASE_ROI=true`），
+并跟踪到结束；需要单独补发时，Actions → `release-from-rainbond` → Run workflow，输入 `tag`（如 `v6.9.12-release`）。
 
 1. 校验 tag → 运行 bump 脚本 → `make check` → 构建 linux amd64/arm64，并校验二进制内嵌版本。
-2. 进入 `roi-publish` environment，**等待审批**（在 environment 里配置 Required reviewers）。
-3. 上传前校验：目标 key 在 TOS 上的当前内容必须与对应公开地址返回的内容一致（不存在且公开地址 404 视为新对象）。
-4. 用 tosutil 上传；回读公开地址，校验内容与上传文件一致、内嵌版本等于 tag（amd64 还会执行 `roi version`）。
-5. 校验通过后，把 `feat: release <tag>` 提交推送到 `main`（基于构建时的提交；若 main 已前进则失败，需重跑）。
+2. 上传前校验：目标 key 在 TOS 上的当前内容必须与对应公开地址返回的内容一致（不存在且公开地址 404 视为新对象）。
+3. 用 tosutil 上传；回读公开地址，校验内容与上传文件一致、内嵌版本等于 tag（amd64 还会执行 `roi version`）。
+4. 校验通过后，用工作流自带的令牌把 `feat: release <tag>` 提交推送到 `main`（基于构建时的提交；若 main 已前进则失败，需重跑）。
 
-### 需要配置（environment `roi-publish`）
+### 需要配置（仓库级：Settings → Secrets and variables → Actions）
+
+goodrain 组织是免费版，私有仓库不能给 environment 设审批人，所以这里不单独审批：
+审批由 rainbond 的 release-publish（审批 2）把关。有本仓库写权限的人也能手动运行它。
 
 Variables（`vars`，不含密钥，也不写进仓库）：
 
@@ -51,9 +54,8 @@ Secrets：
 | 名称 | 说明 |
 | --- | --- |
 | `TOS_ACCESS_KEY` / `TOS_SECRET_KEY` | 仅具备上述对象写权限的凭据 |
-| `ROI_PUSH_TOKEN` | 能向 `main` 推送的令牌：fine-grained PAT 或 GitHub App token，仓库权限 `Contents: Read and write`；若 main 有分支保护，该身份需在绕过名单中 |
 
 ### 注意
 
 - 公开地址若经 CDN，刚上传过的对象可能因缓存导致上传前校验不一致，等缓存刷新后重跑即可。
-- 手工路径 `make build-all-push` 仍可用，但推荐走工作流以获得审批与校验。
+- 手工路径 `make build-all-push` 仍可用，但推荐走工作流以获得校验。
