@@ -76,19 +76,19 @@ func TestRainbondPackagingScriptSupportsArchitectureArgumentAndUploadsTOS(t *tes
 	}{
 		{
 			arch:       "amd64",
-			outputName: "rainbond-images-6.9.11-amd64.tar.zst",
+			outputName: "rainbond-images-6.10.0-amd64.tar.zst",
 			wantPull:   "images pull --platform linux/amd64",
 			wantExport: "images export --platform linux/amd64",
 		},
 		{
 			arch:       "arm64",
-			outputName: "rainbond-images-6.9.11-arm64.tar.zst",
+			outputName: "rainbond-images-6.10.0-arm64.tar.zst",
 			wantPull:   "images pull --platform linux/arm64",
 			wantExport: "images export --platform linux/arm64",
 		},
 		{
 			arch:       "all",
-			outputName: "rainbond-images-6.9.11-multiarch.tar.zst",
+			outputName: "rainbond-images-6.10.0-multiarch.tar.zst",
 			wantPull:   "images pull --all-platforms",
 			wantExport: "images export --all-platforms --skip-manifest-json",
 		},
@@ -133,7 +133,7 @@ func TestRainbondPackagingScriptRejectsInvalidArchitecture(t *testing.T) {
 }
 
 func TestRainbondPackagingScriptDoesNotCheckHostPlatformAfterPlatformPull(t *testing.T) {
-	logs := runPackagingScript(t, "package-rainbond-images-multiarch.sh", "arm64", "rainbond-images-6.9.11-arm64.tar.zst")
+	logs := runPackagingScript(t, "package-rainbond-images-multiarch.sh", "arm64", "rainbond-images-6.10.0-arm64.tar.zst")
 	if strings.Contains(logs.ctr, "images check ") {
 		t.Fatalf("Rainbond packaging checks the host platform after an arm64 pull:\n%s", logs.ctr)
 	}
@@ -277,7 +277,7 @@ fi
 		"TOSUTIL_BIN=" + filepath.Join(binDir, "tosutil"),
 		"TOS_ACCESS_KEY=test-access-key",
 		"TOS_SECRET_KEY=test-secret-key",
-		"VERSION=v6.9.11-release",
+		"VERSION=v6.10.0-release",
 	}
 	if output, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("script failed: %v\n%s", err, output)
@@ -369,8 +369,8 @@ exit 0
 		{
 			name: "package-rainbond-images-multiarch.sh",
 			args: []string{"all"},
-			env:  []string{"VERSION=v6.9.11-release"},
-			want: "rainbond-images-6.9.11-multiarch.tar.zst",
+			env:  []string{"VERSION=v6.10.0-release"},
+			want: "rainbond-images-6.10.0-multiarch.tar.zst",
 		},
 		{
 			name: "package-cnb-images-multiarch.sh",

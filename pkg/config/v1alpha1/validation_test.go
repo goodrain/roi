@@ -20,7 +20,7 @@ func newValidClusterForValidation() *Cluster {
 			Master: []string{"master1"},
 		},
 		Rainbond: RainbondConfig{
-			Version: "v6.9.11",
+			Version: "v6.10.0",
 		},
 	}
 }
@@ -145,7 +145,7 @@ func newValidClusterForRegistryValidation() *Cluster {
 			Worker: []string{"worker1"},
 		},
 		Rainbond: RainbondConfig{
-			Version: "v6.9.11",
+			Version: "v6.10.0",
 		},
 	}
 }
@@ -174,7 +174,7 @@ func newValidMultiNodeClusterForValidation() *Cluster {
 			Worker: []string{"worker1"},
 		},
 		Rainbond: RainbondConfig{
-			Version: "v6.9.11",
+			Version: "v6.10.0",
 		},
 	}
 }
@@ -359,7 +359,7 @@ func TestValidateRoleGroupsRejectsMultiNodeClusterWithoutWorker(t *testing.T) {
 			Etcd:   []string{"node1"},
 			Master: []string{"node1", "node2"},
 		},
-		Rainbond: RainbondConfig{Version: "v6.9.11"},
+		Rainbond: RainbondConfig{Version: "v6.10.0"},
 	}
 
 	cluster.ApplyDefaults()
@@ -383,7 +383,7 @@ func TestValidateRoleGroupsRejectsEvenEtcdCount(t *testing.T) {
 			Master: []string{"node1"},
 			Worker: []string{"node2"},
 		},
-		Rainbond: RainbondConfig{Version: "v6.9.11"},
+		Rainbond: RainbondConfig{Version: "v6.10.0"},
 	}
 
 	cluster.ApplyDefaults()
@@ -409,7 +409,7 @@ func TestValidateRoleGroupsRejectsDuplicateGatewayNode(t *testing.T) {
 			Worker:     []string{"node1", "node2", "node3"},
 			RbdGateway: []string{"node1", "node1", "node2"},
 		},
-		Rainbond: RainbondConfig{Version: "v6.9.11"},
+		Rainbond: RainbondConfig{Version: "v6.10.0"},
 	}
 
 	cluster.ApplyDefaults()
@@ -435,7 +435,7 @@ func TestValidateHostsRejectsMissingInternalAddressForMultiNode(t *testing.T) {
 			Worker: []string{"node2", "node3"},
 		},
 		Kubernetes: KubernetesConfig{Version: "v1.31.6+rke2r1"},
-		Rainbond:   RainbondConfig{Version: "v6.9.11"},
+		Rainbond:   RainbondConfig{Version: "v6.10.0"},
 	}
 
 	cluster.ApplyDefaults()
@@ -496,7 +496,7 @@ func TestValidateHostsRejectsDuplicateInternalAddress(t *testing.T) {
 			Worker: []string{"node2", "node3"},
 		},
 		Kubernetes: KubernetesConfig{Version: "v1.31.6+rke2r1"},
-		Rainbond:   RainbondConfig{Version: "v6.9.11"},
+		Rainbond:   RainbondConfig{Version: "v6.10.0"},
 	}
 
 	cluster.ApplyDefaults()
@@ -520,7 +520,7 @@ func TestValidateHostsRejectsMultipleBootstrapNodes(t *testing.T) {
 			Master: []string{"node1"},
 			Worker: []string{"node2"},
 		},
-		Rainbond: RainbondConfig{Version: "v6.9.11"},
+		Rainbond: RainbondConfig{Version: "v6.10.0"},
 	}
 
 	cluster.ApplyDefaults()
@@ -543,7 +543,7 @@ func TestValidateRoleGroupsRejectsBootstrapHostWithoutFullRoles(t *testing.T) {
 			Etcd:   []string{"node2"},
 			Master: []string{"node1"},
 		},
-		Rainbond: RainbondConfig{Version: "v6.9.11"},
+		Rainbond: RainbondConfig{Version: "v6.10.0"},
 	}
 
 	cluster.ApplyDefaults()
