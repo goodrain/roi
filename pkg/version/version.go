@@ -16,7 +16,7 @@ var (
 	// RainbondVersion is the corresponding Rainbond version this ROI release supports.
 	// This is the single source of truth for the default Rainbond version: the Makefile
 	// and package-scripts read it from here. Change it with scripts/bump-rainbond-version.sh.
-	RainbondVersion = "v6.9.11-release"
+	RainbondVersion = "v6.10.0-release"
 
 	// GitCommit is the git commit hash
 	GitCommit = "unknown"

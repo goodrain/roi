@@ -50,6 +50,9 @@ func AddSingleNode(clusterScope *scope.ClusterScope, nodeName string, skipConfir
 	}
 
 	logger.Log.Infof("✓ Node '%s' is not in cluster, ready to add", nodeName)
+	if err := validateCalicoVersionStep(clusterScope); err != nil {
+		return err
+	}
 
 	logAddNodeSection("Validating Node Architectures")
 	if err := validateAddNodeArchitectureStep(clusterScope, []*v1alpha1.HostConfig{nodeHost}, clusterStatus, clusterScopeMultiArch(clusterScope)); err != nil {

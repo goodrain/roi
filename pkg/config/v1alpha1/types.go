@@ -56,10 +56,13 @@ type MirrorsConfig struct {
 
 // KubernetesConfig defines Kubernetes cluster configuration
 type KubernetesConfig struct {
-	Version             string `yaml:"version"`                       // Kubernetes version (required)
-	Mirror              string `yaml:"mirror,omitempty"`              // Mirror region: cn, official (default: cn)
-	CNI                 string `yaml:"cni,omitempty"`                 // RKE2 CNI plugin (default: canal)
-	RegistrationAddress string `yaml:"registrationAddress,omitempty"` // Stable RKE2 registration IP or DNS hostname
+	// ResolvedCalicoVersion is runtime state loaded from the bootstrap server.
+	// It is deliberately excluded from user YAML to prevent accidental downgrades.
+	ResolvedCalicoVersion string `yaml:"-"`
+	Version               string `yaml:"version"`                       // Kubernetes version (required)
+	Mirror                string `yaml:"mirror,omitempty"`              // Mirror region: cn, official (default: cn)
+	CNI                   string `yaml:"cni,omitempty"`                 // RKE2 CNI plugin (default: canal)
+	RegistrationAddress   string `yaml:"registrationAddress,omitempty"` // Stable RKE2 registration IP or DNS hostname
 }
 
 // StorageConfig defines storage configurations

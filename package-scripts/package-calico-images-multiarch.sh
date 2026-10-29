@@ -50,7 +50,16 @@ images=(
   "docker.io/rancher/mirrored-calico-apiserver:v3.28.1"
   "docker.io/rancher/mirrored-calico-csi:v3.28.1"
   "docker.io/rancher/mirrored-calico-node-driver-registrar:v3.28.1"
-  "docker.io/rancher/mirrored-calico-node:v3.26.4"
+  # Hygon compatibility set: Calico 3.26.3 / Operator 1.30.7.
+  # CSI is disabled by kubeletVolumePluginPath=None in the RKE2 chart config.
+  "docker.io/rancher/mirrored-calico-operator:v1.30.7"
+  "docker.io/rancher/mirrored-calico-ctl:v3.26.3"
+  "docker.io/rancher/mirrored-calico-kube-controllers:v3.26.3"
+  "docker.io/rancher/mirrored-calico-typha:v3.26.3"
+  "docker.io/rancher/mirrored-calico-node:v3.26.3"
+  "docker.io/rancher/mirrored-calico-pod2daemon-flexvol:v3.26.3"
+  "docker.io/rancher/mirrored-calico-cni:v3.26.3"
+  "docker.io/rancher/mirrored-calico-apiserver:v3.26.3"
 )
 
 ctr_root() {
