@@ -13,6 +13,10 @@ name: release-from-rainbond
 # All infrastructure details (bucket, endpoint, object keys, public URLs,
 # tosutil download URL and checksum) come from repository vars/secrets.
 # See docs/release.md for the full list.
+#
+# Everything runs in one job so the binaries never go through Actions
+# artifacts: the org's private-repo artifact storage quota is small and
+# hitting it would block a release.
 
 on:
   workflow_dispatch:
@@ -30,69 +34,8 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  build:
-    name: Validate, bump, test and build
-    runs-on: ubuntu-latest
-    outputs:
-      base_sha: ${{ steps.base.outputs.sha }}
-    steps:
-      - name: Validate tag
-        env:
-          TAG: ${{ inputs.tag }}
-        run: |
-          if ! [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+-release$ ]]; then
-            echo "::error::invalid tag '$TAG', expected vX.Y.Z-release"
-            exit 1
-          fi
-
-      - name: Checkout main
-        uses: actions/checkout@v4
-        with:
-          ref: main
-
-      - name: Record base commit
-        id: base
-        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
-
-      - name: Set up Go
-        uses: actions/setup-go@v5
-        with:
-          go-version-file: go.mod
-
-      - name: Bump Rainbond version and run make check
-        env:
-          TAG: ${{ inputs.tag }}
-        run: scripts/bump-rainbond-version.sh "$TAG"
-
-      - name: Build linux binaries
-        env:
-          TAG: ${{ inputs.tag }}
-        run: |
-          make build-amd64 build-arm64 RBD_VERSION="$TAG"
-          sha256sum roi-amd64 roi-arm64 | tee SHA256SUMS
-
-      - name: Verify embedded version (amd64)
-        env:
-          TAG: ${{ inputs.tag }}
-        run: |
-          ./roi-amd64 version | tee version.txt
-          grep -F "$TAG" version.txt
-          strings roi-arm64 | grep -Fq "$TAG"
-
-      - name: Upload build artifacts
-        uses: actions/upload-artifact@v4
-        with:
-          name: roi-binaries
-          path: |
-            roi-amd64
-            roi-arm64
-            SHA256SUMS
-          if-no-files-found: error
-          retention-days: 7
-
-  publish:
-    name: Publish to TOS
-    needs: build
+  release:
+    name: Build and publish
     runs-on: ubuntu-latest
     # Pushes the version bump to main with the workflow's own token.
     permissions:
@@ -109,6 +52,13 @@ jobs:
       TOSUTIL_URL: ${{ vars.TOSUTIL_URL }}
       TOSUTIL_SHA256: ${{ vars.TOSUTIL_SHA256 }}
     steps:
+      - name: Validate tag
+        run: |
+          if ! [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+-release$ ]]; then
+            echo "::error::invalid tag '$TAG', expected vX.Y.Z-release"
+            exit 1
+          fi
+
       - name: Check configuration and mask infrastructure values
         env:
           TOS_ACCESS_KEY: ${{ secrets.TOS_ACCESS_KEY }}
@@ -132,10 +82,33 @@ jobs:
             exit 1
           fi
 
-      - name: Download build artifacts
-        uses: actions/download-artifact@v4
+      - name: Checkout main
+        uses: actions/checkout@v4
         with:
-          name: roi-binaries
+          ref: main
+
+      - name: Record base commit
+        id: base
+        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Bump Rainbond version and run make check
+        run: scripts/bump-rainbond-version.sh "$TAG"
+
+      - name: Build linux binaries
+        run: |
+          make build-amd64 build-arm64 RBD_VERSION="$TAG"
+          sha256sum roi-amd64 roi-arm64 | tee SHA256SUMS
+
+      - name: Verify embedded version (amd64)
+        run: |
+          ./roi-amd64 version | tee version.txt
+          grep -F "$TAG" version.txt
+          strings roi-arm64 | grep -Fq "$TAG"
 
       - name: Install and configure tosutil
         env:
@@ -211,7 +184,7 @@ jobs:
       - name: Checkout base commit
         uses: actions/checkout@v4
         with:
-          ref: ${{ needs.build.outputs.base_sha }}
+          ref: ${{ steps.base.outputs.sha }}
           path: repo
 
       - name: Commit and push version bump
