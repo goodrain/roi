@@ -1,6 +1,7 @@
 package mysql
 
 import (
+	"github.com/rainbond/rainbond-offline-installer/pkg/version"
 	"testing"
 
 	"github.com/rainbond/rainbond-offline-installer/pkg/config/v1alpha1"
@@ -28,7 +29,7 @@ func newTestClusterForMySQL() *v1alpha1.Cluster {
 			Worker: []string{"worker1"},
 		},
 		Rainbond: v1alpha1.RainbondConfig{
-			Version: "v6.10.0",
+			Version: version.RainbondVersion,
 		},
 	}
 }

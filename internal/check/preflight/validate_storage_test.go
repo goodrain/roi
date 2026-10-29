@@ -2,6 +2,7 @@ package preflight
 
 import (
 	"fmt"
+	"github.com/rainbond/rainbond-offline-installer/pkg/version"
 	"strings"
 	"testing"
 
@@ -84,7 +85,7 @@ func TestStorageValidatorChecksNFSPathWhenEnabled(t *testing.T) {
 				SharePath: "/nfs-data/k8s",
 			},
 		},
-		Rainbond: v1alpha1.RainbondConfig{Version: "v6.10.0"},
+		Rainbond: v1alpha1.RainbondConfig{Version: version.RainbondVersion},
 	}
 
 	manager := &fakeSSHManager{

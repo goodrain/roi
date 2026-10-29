@@ -2,6 +2,7 @@ package rke2
 
 import (
 	"errors"
+	"github.com/rainbond/rainbond-offline-installer/pkg/version"
 	"os"
 	"path/filepath"
 	"strings"
@@ -277,7 +278,7 @@ func TestInstallRKE2UsingScriptUsesOnlineCommandInOnlineMode(t *testing.T) {
 
 	installer := NewInstallerWithMirror("v1.30.4+rke2r1", "token", RKE2BinaryURLCN)
 	installer.SetPackageMode("online")
-	installer.SetRainbondVersion("v6.10.0-release")
+	installer.SetRainbondVersion(version.RainbondVersion)
 	installer.SetOnlineBootstrapDir(stagingDir)
 
 	if err := installer.installRKE2UsingScript(conn, "server", true); err != nil {

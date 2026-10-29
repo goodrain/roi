@@ -2,6 +2,7 @@ package recover
 
 import (
 	"context"
+	"github.com/rainbond/rainbond-offline-installer/pkg/version"
 	"testing"
 
 	appsv1 "k8s.io/api/apps/v1"
@@ -212,7 +213,7 @@ func TestBuildClusterRecoversRainbondEnterpriseIDAndVersion(t *testing.T) {
 			},
 			Spec: corev1.PodSpec{
 				Containers: []corev1.Container{
-					{Image: "registry.cn-hangzhou.aliyuncs.com/goodrain/rbd-api:v6.10.0-release"},
+					{Image: "registry.cn-hangzhou.aliyuncs.com/goodrain/rbd-api:" + version.RainbondVersion},
 				},
 			},
 		},
@@ -226,8 +227,8 @@ func TestBuildClusterRecoversRainbondEnterpriseIDAndVersion(t *testing.T) {
 	if result.Cluster.ROI.EnterpriseID != "eid-existing" {
 		t.Fatalf("roi.enterpriseID = %q, want eid-existing", result.Cluster.ROI.EnterpriseID)
 	}
-	if result.Cluster.Rainbond.Version != "v6.10.0-release" {
-		t.Fatalf("rainbond.version = %q, want v6.10.0-release", result.Cluster.Rainbond.Version)
+	if result.Cluster.Rainbond.Version != version.RainbondVersion {
+		t.Fatalf("rainbond.version = %q, want %s", result.Cluster.Rainbond.Version, version.RainbondVersion)
 	}
 }
 

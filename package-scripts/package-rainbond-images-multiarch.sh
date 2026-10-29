@@ -11,7 +11,15 @@ if [ "$#" -ne 1 ]; then
   exit 1
 fi
 
-VERSION=${VERSION:-v6.10.0-release}
+# Default Rainbond version comes from pkg/version/version.go.
+if [ -z "${VERSION:-}" ]; then
+  SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+  VERSION=$(sed -n 's/^[[:space:]]*RainbondVersion = "\(.*\)"$/\1/p' "${SCRIPT_DIR}/../pkg/version/version.go" 2>/dev/null | head -n 1 || true)
+fi
+if [ -z "${VERSION}" ]; then
+  echo "cannot determine Rainbond version; set VERSION=<vX.Y.Z-release>" >&2
+  exit 1
+fi
 OUTPUT_DIR=${OUTPUT_DIR:-.}
 IMAGE_DOMAIN=${IMAGE_DOMAIN:-registry.cn-hangzhou.aliyuncs.com}
 IMAGE_NAMESPACE=${IMAGE_NAMESPACE:-goodrain}

@@ -1,9 +1,12 @@
 package packages
 
-import "testing"
+import (
+	"github.com/rainbond/rainbond-offline-installer/pkg/version"
+	"testing"
+)
 
 func TestGetRainbondPackagesNormalizesChartVersionInURL(t *testing.T) {
-	pkgs := GetRainbondPackages("v6.10.0-release", "amd64")
+	pkgs := GetRainbondPackages(version.RainbondVersion, "amd64")
 
 	var chartPkg *Package
 	for i := range pkgs {
@@ -17,14 +20,14 @@ func TestGetRainbondPackagesNormalizesChartVersionInURL(t *testing.T) {
 		t.Fatal("rainbond chart package not found")
 	}
 
-	want := "https://chart.rainbond.com/charts/rainbond-6.10.0.tgz"
+	want := "https://chart.rainbond.com/charts/rainbond-" + version.NormalizeRainbondArtifactVersion(version.RainbondVersion) + ".tgz"
 	if len(chartPkg.URLs) != 1 || chartPkg.URLs[0] != want {
 		t.Fatalf("chart URL = %v, want [%s]", chartPkg.URLs, want)
 	}
 }
 
 func TestGetRainbondPackagesArchAllUsesVersionedMultiArchRemoteName(t *testing.T) {
-	pkgs := GetRainbondPackages("v6.10.0-release", "all")
+	pkgs := GetRainbondPackages(version.RainbondVersion, "all")
 
 	pkg := findPackageByName(pkgs, "rainbond-images-multiarch.tar.zst")
 	if pkg == nil {
@@ -33,7 +36,7 @@ func TestGetRainbondPackagesArchAllUsesVersionedMultiArchRemoteName(t *testing.T
 	if pkg.Arch != "all" {
 		t.Fatalf("multiarch Rainbond image package arch = %q, want all", pkg.Arch)
 	}
-	wantURL := "https://pkg.rainbond.com/roi/rainbond-images-6.10.0-multiarch.tar.zst"
+	wantURL := "https://pkg.rainbond.com/roi/rainbond-images-" + version.NormalizeRainbondArtifactVersion(version.RainbondVersion) + "-multiarch.tar.zst"
 	if len(pkg.URLs) != 1 || pkg.URLs[0] != wantURL {
 		t.Fatalf("multiarch Rainbond image URL = %v, want [%s]", pkg.URLs, wantURL)
 	}

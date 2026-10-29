@@ -466,6 +466,10 @@ http://<gateway-node-ip>:7070
 
 **默认账号**: admin
 
+## 🚢 发版
+
+Rainbond 发新版本后，roi 侧只需运行 `scripts/bump-rainbond-version.sh <vX.Y.Z-release>` 或触发 `release-from-rainbond` 工作流，详见 [docs/release.md](docs/release.md)。
+
 ## 🐛 故障排查
 
 详细的故障排查指南请参考：[TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md)
