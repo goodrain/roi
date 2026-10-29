@@ -32,6 +32,8 @@ scripts/bump-rainbond-version.sh v6.9.12-release --skip-check
 3. 用 tosutil 上传；回读公开地址，校验内容与上传文件一致、内嵌版本等于 tag（amd64 还会执行 `roi version`）。
 4. 校验通过后，用工作流自带的令牌把 `feat: release <tag>` 提交推送到 `main`（基于构建时的提交；若 main 已前进则失败，需重跑）。
 
+以上全部在同一个 job 里完成，二进制不经过 Actions artifact：组织私有仓库的 artifact 存储额度很小，用满后上传会失败。
+
 ### 需要配置（仓库级：Settings → Secrets and variables → Actions）
 
 goodrain 组织是免费版，私有仓库不能给 environment 设审批人，所以这里不单独审批：
