@@ -26,6 +26,8 @@ IMAGE_NAMESPACE=${IMAGE_NAMESPACE:-goodrain}
 CTR_BIN=${CTR_BIN:-ctr}
 ZSTD_BIN=${ZSTD_BIN:-zstd}
 TOSUTIL_BIN=${TOSUTIL_BIN:-./tosutil}
+TOS_ENDPOINT=${TOS_ENDPOINT:-tos-cn-beijing.volces.com}
+SKIP_UPLOAD=${SKIP_UPLOAD:-false}
 NAMESPACE=${NAMESPACE:-roi-package}
 CONTAINERD_ADDRESS=${CONTAINERD_ADDRESS:-/run/k3s/containerd/containerd.sock}
 SHORT_VERSION=${VERSION#v}
@@ -103,14 +105,15 @@ upload_tos() {
   local source=$1
   local destination=$2
 
-  : "${TOS_ACCESS_KEY:?TOS_ACCESS_KEY is required to upload Rainbond images}"
-  : "${TOS_SECRET_KEY:?TOS_SECRET_KEY is required to upload Rainbond images}"
-  if [ ! -x "$TOSUTIL_BIN" ]; then
+  if ! command -v "$TOSUTIL_BIN" >/dev/null 2>&1; then
     echo "tosutil is not executable: $TOSUTIL_BIN" >&2
     return 1
   fi
 
-  "$TOSUTIL_BIN" config -i "$TOS_ACCESS_KEY" -k "$TOS_SECRET_KEY" -e tos-cn-beijing.volces.com -re cn-beijing
+  # Without keys in the environment, use the credentials tosutil already has.
+  if [ -n "${TOS_ACCESS_KEY:-}" ] && [ -n "${TOS_SECRET_KEY:-}" ]; then
+    "$TOSUTIL_BIN" config -i "$TOS_ACCESS_KEY" -k "$TOS_SECRET_KEY" -e "$TOS_ENDPOINT" -re cn-beijing
+  fi
   "$TOSUTIL_BIN" cp "$source" "$destination"
 }
 
@@ -134,4 +137,8 @@ ctr_images export "${export_args[@]}" - "${images[@]}" | "$ZSTD_BIN" -T0 -19 -f 
 remove_images
 echo "Created $output"
 
+if [ "$SKIP_UPLOAD" = "true" ]; then
+  echo "Skipping upload of $output"
+  exit 0
+fi
 upload_tos "$output" "tos://rainbond-pkg/roi/$output_name"

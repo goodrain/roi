@@ -1,0 +1,11 @@
+[Unit]
+Description=Build offline image packages for the latest Rainbond release
+After=network-online.target containerd.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/rainbond-offline-watch
+Environment=HOME=/root
+TimeoutStartSec=8h
+Nice=10
