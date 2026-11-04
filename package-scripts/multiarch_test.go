@@ -114,6 +114,29 @@ func TestRainbondPackagingScriptSupportsArchitectureArgumentAndUploadsTOS(t *tes
 	}
 }
 
+func TestRainbondPackagingScriptUploadOptions(t *testing.T) {
+	name := "rainbond-images-" + version.NormalizeRainbondArtifactVersion(version.RainbondVersion) + "-amd64.tar.zst"
+	script := "package-rainbond-images-multiarch.sh"
+
+	skipped := runPackagingScript(t, script, "amd64", name, "SKIP_UPLOAD=true")
+	if skipped.tos != "" {
+		t.Fatalf("SKIP_UPLOAD still called tosutil:\n%s", skipped.tos)
+	}
+
+	internal := runPackagingScript(t, script, "amd64", name, "TOS_ENDPOINT=tos-cn-beijing.ivolces.com")
+	if !strings.Contains(internal.tos, "-e tos-cn-beijing.ivolces.com") {
+		t.Fatalf("tosutil log missing the endpoint override:\n%s", internal.tos)
+	}
+
+	noKeys := runPackagingScript(t, script, "amd64", name, "TOS_ACCESS_KEY=", "TOS_SECRET_KEY=")
+	if strings.Contains(noKeys.tos, "config") {
+		t.Fatalf("tosutil was reconfigured without keys:\n%s", noKeys.tos)
+	}
+	if !strings.Contains(noKeys.tos, "cp "+name) {
+		t.Fatalf("tosutil log missing the upload:\n%s", noKeys.tos)
+	}
+}
+
 func TestRainbondPackagingScriptRejectsInvalidArchitecture(t *testing.T) {
 	script, err := filepath.Abs("package-rainbond-images-multiarch.sh")
 	if err != nil {
@@ -223,7 +246,7 @@ type packagingLogs struct {
 	tos string
 }
 
-func runPackagingScript(t *testing.T, scriptName, arch, outputName string) packagingLogs {
+func runPackagingScript(t *testing.T, scriptName, arch, outputName string, extraEnv ...string) packagingLogs {
 	t.Helper()
 
 	tmp := t.TempDir()
@@ -260,9 +283,7 @@ cat > "$output"
 `)
 	writeExecutable(t, filepath.Join(binDir, "tosutil"), `#!/usr/bin/env bash
 set -euo pipefail
-if [ "${1:-}" = "cp" ]; then
-  printf '%s\n' "$*" >> "$TOS_LOG"
-fi
+printf '%s\n' "$*" >> "$TOS_LOG"
 `)
 
 	script, err := filepath.Abs(scriptName)
@@ -280,6 +301,7 @@ fi
 		"TOS_SECRET_KEY=test-secret-key",
 		"VERSION=" + version.RainbondVersion,
 	}
+	cmd.Env = append(cmd.Env, extraEnv...)
 	if output, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("script failed: %v\n%s", err, output)
 	}
