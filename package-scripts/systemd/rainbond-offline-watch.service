@@ -6,5 +6,6 @@ Wants=network-online.target
 [Service]
 Type=oneshot
 ExecStart=/usr/local/bin/rainbond-offline-watch
+Environment=HOME=/root
 TimeoutStartSec=8h
 Nice=10
