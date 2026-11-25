@@ -15,15 +15,19 @@ LDFLAGS := -s -w \
 	-X github.com/rainbond/rainbond-offline-installer/pkg/version.GitCommit=$(GIT_COMMIT) \
 	-X github.com/rainbond/rainbond-offline-installer/pkg/version.BuildTime=$(BUILD_TIME)
 
-.PHONY: check check-prepare test test-prepare vet vet-prepare verify-build build-amd64 build-arm64 build-all-push dev clean help
+.PHONY: check check-prepare test test-release test-prepare vet vet-prepare verify-build build-amd64 build-arm64 build-all-push dev clean help
 
-check: test vet verify-build
+check: test-release test vet verify-build
 
 check-prepare: test-prepare vet-prepare
 
 test:
 	@echo "Running Go tests..."
 	$(GO) test ./...
+
+test-release:
+	@echo "Running release upload tests..."
+	PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s scripts -p '*_test.py'
 
 test-prepare:
 	@echo "Running prepare-focused Go tests..."

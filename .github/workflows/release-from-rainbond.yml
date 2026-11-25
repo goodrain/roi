@@ -156,8 +156,8 @@ jobs:
 
       - name: Upload to TOS
         run: |
-          ./tosutil cp roi-amd64 "tos://${TOS_BUCKET}/${TOS_KEY_AMD64}" -contentType=application/octet-stream
-          ./tosutil cp roi-arm64 "tos://${TOS_BUCKET}/${TOS_KEY_ARM64}" -contentType=application/octet-stream
+          python3 scripts/upload_release_binary.py roi-amd64 "tos://${TOS_BUCKET}/${TOS_KEY_AMD64}"
+          python3 scripts/upload_release_binary.py roi-arm64 "tos://${TOS_BUCKET}/${TOS_KEY_ARM64}"
 
       - name: Read back public URLs and verify
         run: |
