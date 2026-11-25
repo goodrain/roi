@@ -1,4 +1,4 @@
-"""Upload a release binary with bounded retries and small verified parts."""
+"""Keep fast default uploads; retry failures with bounded, verified multipart transfers."""
 import argparse
 from pathlib import Path
 import subprocess
@@ -6,15 +6,19 @@ import sys
 import time
 
 
-def upload_binary(source, destination, *, tosutil='./tosutil', timeout_seconds=180, attempts=3, retry_delay=5):
-    command = [tosutil, 'cp', source, destination, '-threshold=10485760', '-ps=5242880', '-p=2', '-vchecksum',
-               '-contentType=application/octet-stream']
+def upload_binary(source, destination, *, tosutil='./tosutil', timeout_seconds=180, multipart_timeout_seconds=900,
+                  attempts=3, retry_delay=5):
+    base = [tosutil, 'cp', source, destination, '-vchecksum', '-contentType=application/octet-stream']
     name = Path(source).name
     result_code = 1
     for attempt in range(1, attempts + 1):
-        print(f'Uploading {name}: attempt {attempt}/{attempts}, timeout {timeout_seconds}s', flush=True)
+        multipart = attempt > 1
+        timeout = multipart_timeout_seconds if multipart else timeout_seconds
+        command = base + (['-threshold=10485760', '-ps=5242880', '-p=8'] if multipart else ['-threshold=104857600'])
+        mode = 'multipart' if multipart else 'default'
+        print(f'Uploading {name}: attempt {attempt}/{attempts}, mode {mode}, timeout {timeout}s', flush=True)
         try:
-            result_code = subprocess.run(command, timeout=timeout_seconds, stdin=subprocess.DEVNULL, check=False).returncode
+            result_code = subprocess.run(command, timeout=timeout, stdin=subprocess.DEVNULL, check=False).returncode
         except subprocess.TimeoutExpired:
             result_code = 124
             print(f'{name}: transfer timed out and was stopped', file=sys.stderr, flush=True)

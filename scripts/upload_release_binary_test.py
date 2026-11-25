@@ -40,19 +40,20 @@ class ReleaseUploadTests(unittest.TestCase):
     def upload(self):
         with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
             return upload_binary(str(self.source), 'tos://test-bucket/release', tosutil=str(self.tosutil),
-                                 timeout_seconds=1, retry_delay=0)
+                                 timeout_seconds=1, multipart_timeout_seconds=1, retry_delay=0)
 
     def calls(self):
         return json.loads(self.state.read_text())['calls']
 
-    def test_success_uses_small_parts_low_parallelism_and_checksum_verification(self):
+    def test_healthy_transfer_preserves_default_mode_and_checksum_verification(self):
         self.fake_client('success')
         self.assertEqual(self.upload(), 0)
         self.assertEqual(len(self.calls()), 1)
         command = self.calls()[0]
-        for argument in ('-threshold=10485760', '-ps=5242880', '-p=2', '-vchecksum',
+        for argument in ('-threshold=104857600', '-vchecksum',
                          '-contentType=application/octet-stream'):
             self.assertIn(argument, command)
+        self.assertNotIn('-ps=5242880', command)
 
     def test_stalled_process_is_killed_and_retried(self):
         self.fake_client('stall_once')
@@ -60,6 +61,9 @@ class ReleaseUploadTests(unittest.TestCase):
         self.assertEqual(self.upload(), 0)
         self.assertEqual(len(self.calls()), 2)
         self.assertLess(time.monotonic() - started, 6)
+        fallback = self.calls()[1]
+        for argument in ('-threshold=10485760', '-ps=5242880', '-p=8', '-vchecksum'):
+            self.assertIn(argument, fallback)
 
     def test_transient_nonzero_exit_is_retried(self):
         self.fake_client('fail_once')
