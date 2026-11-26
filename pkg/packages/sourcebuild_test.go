@@ -142,7 +142,7 @@ func TestGetCNBImagesAMD64(t *testing.T) {
 	gotImages := GetCNBImages("amd64")
 	wantImages := []string{
 		"registry.cn-hangzhou.aliyuncs.com/goodrain/buildkit:v0.12.0",
-		"registry.cn-hangzhou.aliyuncs.com/goodrain/ubuntu-noble-builder:0.0.98",
+		"registry.cn-hangzhou.aliyuncs.com/goodrain/ubuntu-noble-builder:0.0.98-security.1",
 		"registry.cn-hangzhou.aliyuncs.com/goodrain/ubuntu-noble-run:0.0.73",
 		"registry.cn-hangzhou.aliyuncs.com/goodrain/builder-jammy-full:0.3.613",
 		"registry.cn-hangzhou.aliyuncs.com/goodrain/run-jammy-full:0.1.141",
@@ -158,7 +158,7 @@ func TestGetCNBImagesARM64(t *testing.T) {
 	gotImages := GetCNBImages("arm64")
 	wantImages := []string{
 		"registry.cn-hangzhou.aliyuncs.com/goodrain/buildkit:v0.12.0",
-		"registry.cn-hangzhou.aliyuncs.com/goodrain/ubuntu-noble-builder:0.0.98",
+		"registry.cn-hangzhou.aliyuncs.com/goodrain/ubuntu-noble-builder:0.0.98-security.1",
 		"registry.cn-hangzhou.aliyuncs.com/goodrain/ubuntu-noble-run:0.0.73",
 	}
 	if !reflect.DeepEqual(gotImages, wantImages) {
@@ -175,7 +175,7 @@ func TestGetCNBImageMappingsAMD64(t *testing.T) {
 	}
 
 	wantTargets := []string{
-		"goodrain.me/ubuntu-noble-builder:0.0.98",
+		"goodrain.me/ubuntu-noble-builder:0.0.98-security.1",
 		"goodrain.me/ubuntu-noble-run:0.0.73",
 		"goodrain.me/builder-jammy-full:0.3.613",
 		"goodrain.me/run-jammy-full:0.1.141",
@@ -209,7 +209,7 @@ func TestGetCNBImageMappingsARM64(t *testing.T) {
 	}
 
 	wantTargets := []string{
-		"goodrain.me/ubuntu-noble-builder:0.0.98",
+		"goodrain.me/ubuntu-noble-builder:0.0.98-security.1",
 		"goodrain.me/ubuntu-noble-run:0.0.73",
 	}
 	var gotTargets []string

@@ -333,7 +333,7 @@ func TestLoadCNBImagesTagsBuilderLocallyAndPushesRunToExternalRegistry(t *testin
 		t.Fatalf("loadCNBImages() commands = %v, want registry check %q", conn.commands, wantCheck)
 	}
 
-	wantTag := "/var/lib/rancher/rke2/bin/ctr -a /run/k3s/containerd/containerd.sock -n k8s.io images tag registry.cn-hangzhou.aliyuncs.com/goodrain/ubuntu-noble-builder:0.0.98 registry.example.com:5000/rainbond/ubuntu-noble-builder:0.0.98"
+	wantTag := "/var/lib/rancher/rke2/bin/ctr -a /run/k3s/containerd/containerd.sock -n k8s.io images tag registry.cn-hangzhou.aliyuncs.com/goodrain/ubuntu-noble-builder:0.0.98-security.1 registry.example.com:5000/rainbond/ubuntu-noble-builder:0.0.98-security.1"
 	if !containsCommand(conn.commands, wantTag) {
 		t.Fatalf("loadCNBImages() commands = %v, want tag %q", conn.commands, wantTag)
 	}
@@ -342,7 +342,7 @@ func TestLoadCNBImagesTagsBuilderLocallyAndPushesRunToExternalRegistry(t *testin
 	if !containsCommand(conn.commands, wantPush) {
 		t.Fatalf("loadCNBImages() commands = %v, want push %q", conn.commands, wantPush)
 	}
-	if containsCommandSubstring(conn.commands, "images push --plain-http --user registry-user:registry-pass registry.example.com:5000/rainbond/ubuntu-noble-builder:0.0.98") {
+	if containsCommandSubstring(conn.commands, "images push --plain-http --user registry-user:registry-pass registry.example.com:5000/rainbond/ubuntu-noble-builder:0.0.98-security.1") {
 		t.Fatalf("loadCNBImages() commands = %v, builder image must remain local", conn.commands)
 	}
 }
@@ -364,7 +364,7 @@ func TestLoadCNBImagesTagsBuilderOnEveryChaosNode(t *testing.T) {
 		t.Fatalf("loadCNBImages() error = %v", err)
 	}
 
-	wantTag := "/var/lib/rancher/rke2/bin/ctr -a /run/k3s/containerd/containerd.sock -n k8s.io images tag registry.cn-hangzhou.aliyuncs.com/goodrain/ubuntu-noble-builder:0.0.98 goodrain.me/ubuntu-noble-builder:0.0.98"
+	wantTag := "/var/lib/rancher/rke2/bin/ctr -a /run/k3s/containerd/containerd.sock -n k8s.io images tag registry.cn-hangzhou.aliyuncs.com/goodrain/ubuntu-noble-builder:0.0.98-security.1 goodrain.me/ubuntu-noble-builder:0.0.98-security.1"
 	for _, node := range []string{"chaos-1", "chaos-2"} {
 		if !containsCommand(manager.connections[node].commands, wantTag) {
 			t.Fatalf("%s commands = %v, want local builder tag %q", node, manager.connections[node].commands, wantTag)
@@ -390,7 +390,7 @@ func TestLoadCNBImagesTagsBuilderWhenImportedSourcesAlreadyExist(t *testing.T) {
 	if containsCommandSubstring(conn.commands, "images import") {
 		t.Fatalf("loadCNBImages() commands = %v, import should be skipped", conn.commands)
 	}
-	wantTag := "/var/lib/rancher/rke2/bin/ctr -a /run/k3s/containerd/containerd.sock -n k8s.io images tag registry.cn-hangzhou.aliyuncs.com/goodrain/ubuntu-noble-builder:0.0.98 goodrain.me/ubuntu-noble-builder:0.0.98"
+	wantTag := "/var/lib/rancher/rke2/bin/ctr -a /run/k3s/containerd/containerd.sock -n k8s.io images tag registry.cn-hangzhou.aliyuncs.com/goodrain/ubuntu-noble-builder:0.0.98-security.1 goodrain.me/ubuntu-noble-builder:0.0.98-security.1"
 	if !containsCommand(conn.commands, wantTag) {
 		t.Fatalf("loadCNBImages() commands = %v, want local builder tag %q", conn.commands, wantTag)
 	}
@@ -402,7 +402,7 @@ func TestLoadCNBImagesReportsLocalBuilderTagFailure(t *testing.T) {
 
 	service, chaosNodes, manager := newTestService(t)
 	conn := manager.connections["chaos-1"]
-	tagCmd := "/var/lib/rancher/rke2/bin/ctr -a /run/k3s/containerd/containerd.sock -n k8s.io images tag registry.cn-hangzhou.aliyuncs.com/goodrain/ubuntu-noble-builder:0.0.98 goodrain.me/ubuntu-noble-builder:0.0.98"
+	tagCmd := "/var/lib/rancher/rke2/bin/ctr -a /run/k3s/containerd/containerd.sock -n k8s.io images tag registry.cn-hangzhou.aliyuncs.com/goodrain/ubuntu-noble-builder:0.0.98-security.1 goodrain.me/ubuntu-noble-builder:0.0.98-security.1"
 	conn.results[tagCmd] = commandResult{
 		stderr: "local tag failed",
 		err:    fmt.Errorf("exit status 1"),
@@ -536,14 +536,14 @@ func TestLoadCNBImagesMultiArchTagsBuildersLocallyAndAlwaysPushesRuns(t *testing
 		if !containsCommandSubstring(commands, "images import --all-platforms --no-unpack -") {
 			t.Fatalf("%s commands = %v, want full-platform import", node, commands)
 		}
-		if !containsCommandSubstring(commands, "images tag registry.cn-hangzhou.aliyuncs.com/goodrain/ubuntu-noble-builder:0.0.98 registry.example.invalid/ubuntu-noble-builder:0.0.98") {
+		if !containsCommandSubstring(commands, "images tag registry.cn-hangzhou.aliyuncs.com/goodrain/ubuntu-noble-builder:0.0.98-security.1 registry.example.invalid/ubuntu-noble-builder:0.0.98-security.1") {
 			t.Fatalf("%s commands = %v, want local multiarch builder tag", node, commands)
 		}
 	}
 	if !containsCommandSubstring(publisher.commands, "images push --plain-http --user test-user: registry.example.invalid/ubuntu-noble-run:0.0.73") {
 		t.Fatalf("publisher commands = %v, want run push despite registry HTTP 200", publisher.commands)
 	}
-	if containsCommandSubstring(publisher.commands, "images push --plain-http --user test-user: registry.example.invalid/ubuntu-noble-builder:0.0.98") {
+	if containsCommandSubstring(publisher.commands, "images push --plain-http --user test-user: registry.example.invalid/ubuntu-noble-builder:0.0.98-security.1") {
 		t.Fatalf("publisher commands = %v, builder image must remain local", publisher.commands)
 	}
 	for _, cmd := range publisher.commands {

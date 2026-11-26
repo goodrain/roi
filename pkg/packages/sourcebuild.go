@@ -6,7 +6,7 @@ import "fmt"
 const (
 	SourceBuildImageRegistry = "registry.cn-hangzhou.aliyuncs.com/goodrain"
 	CNBBuildKitTag           = "v0.12.0"
-	CNBBuilderTag            = "0.0.98"
+	CNBBuilderTag            = "0.0.98-security.1"
 	CNBRunTag                = "0.0.73"
 	CNBPHPBuilderTag         = "0.3.613"
 	CNBPHPRunTag             = "0.1.141"
