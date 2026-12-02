@@ -1,0 +1,2732 @@
+From 38aab262066969cbf3db5a26deb46cf427cddc76 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?=E5=BC=A0=E5=90=AF=E8=88=AA?=
+ <12344192+zhangsetsail@user.noreply.gitee.com>
+Date: Wed, 2 Dec 2026 13:21:22 +0800
+Subject: [PATCH] feat: automate verified CNB offline release snapshots
+
+---
+ .github/workflows/release-from-rainbond.yml |  13 +
+ .github/workflows/roi-package.yaml          |  85 ++++-
+ .gitignore                                  |   4 +
+ cmd/roi/cnb_download_test.go                |  59 ++++
+ cmd/roi/download.go                         |  61 +++-
+ cmd/roi/up.go                               |   2 +-
+ docs/cnb-release.md                         | 103 ++++++
+ internal/sourcebuild/cnb_release.go         | 342 ++++++++++++++++++++
+ internal/sourcebuild/cnb_release_test.go    | 262 +++++++++++++++
+ internal/sourcebuild/service.go             |  18 ++
+ package-scripts/offline-release-watch.sh    |  24 +-
+ package-scripts/prepare-cnb-release.sh      |  11 +
+ package-scripts/release.sh                  |  19 +-
+ package-scripts/sync-cnb-from-tos.sh        |  49 +--
+ package-scripts/systemd/README.md           |   4 +-
+ pkg/packages/cnb_network.go                 |  96 ++++++
+ pkg/packages/cnb_network_test.go            |  50 +++
+ pkg/packages/cnb_release.go                 | 180 +++++++++++
+ pkg/packages/cnb_release_download.go        | 153 +++++++++
+ pkg/packages/cnb_release_download_test.go   |  70 ++++
+ pkg/packages/cnb_release_test.go            | 137 ++++++++
+ pkg/packages/downloader.go                  |  41 ++-
+ scripts/download-cnb-release.py             | 308 ++++++++++++++++++
+ scripts/download_cnb_release_test.py        | 167 ++++++++++
+ scripts/offline_release_watch_test.py       |  46 +++
+ 25 files changed, 2217 insertions(+), 87 deletions(-)
+ create mode 100644 cmd/roi/cnb_download_test.go
+ create mode 100644 docs/cnb-release.md
+ create mode 100644 internal/sourcebuild/cnb_release.go
+ create mode 100644 internal/sourcebuild/cnb_release_test.go
+ create mode 100644 package-scripts/prepare-cnb-release.sh
+ create mode 100644 pkg/packages/cnb_network.go
+ create mode 100644 pkg/packages/cnb_network_test.go
+ create mode 100644 pkg/packages/cnb_release.go
+ create mode 100644 pkg/packages/cnb_release_download.go
+ create mode 100644 pkg/packages/cnb_release_download_test.go
+ create mode 100644 pkg/packages/cnb_release_test.go
+ create mode 100644 scripts/download-cnb-release.py
+ create mode 100644 scripts/download_cnb_release_test.py
+ create mode 100644 scripts/offline_release_watch_test.py
+
+diff --git a/.github/workflows/release-from-rainbond.yml b/.github/workflows/release-from-rainbond.yml
+index 83a2cef..6829766 100644
+--- a/.github/workflows/release-from-rainbond.yml
++++ b/.github/workflows/release-from-rainbond.yml
+@@ -34,6 +34,19 @@ concurrency:
+   cancel-in-progress: false
+ 
+ jobs:
++  offline:
++    name: Package offline images (${{ matrix.arch }})
++    needs: release
++    strategy:
++      fail-fast: false
++      matrix:
++        arch: [amd64, arm64]
++    uses: ./.github/workflows/roi-package.yaml
++    with:
++      version: ${{ inputs.tag }}
++      arch: ${{ matrix.arch }}
++    secrets: inherit
++
+   release:
+     name: Build and publish
+     runs-on: ubuntu-latest
+diff --git a/.github/workflows/roi-package.yaml b/.github/workflows/roi-package.yaml
+index d4b8fac..f6ef060 100644
+--- a/.github/workflows/roi-package.yaml
++++ b/.github/workflows/roi-package.yaml
+@@ -1,33 +1,90 @@
+-name: "roi-package"
++name: roi-package
+ on:
++  workflow_call:
++    inputs:
++      version:
++        required: true
++        type: string
++      arch:
++        required: true
++        type: string
+   workflow_dispatch:
+     inputs:
+       version:
+-        description: 'version'
++        description: 'Fixed Rainbond release tag, e.g. v6.12.0-release'
+         required: true
+-        default: 'v6.4.0-release'
++        type: string
+       arch:
+-        description: 'arch'
++        description: 'Platform package architecture'
+         required: true
+-        default: 'amd64'
++        default: amd64
+         type: choice
+         options:
+           - amd64
+           - arm64
+ 
++permissions:
++  contents: read
++
++concurrency:
++  group: roi-package-${{ inputs.version }}-${{ inputs.arch }}
++  cancel-in-progress: false
++
+ jobs:
+   build:
+-    runs-on: ubuntu-latest
++    runs-on: ubuntu-24.04
++    timeout-minutes: 180
++    env:
++      VERSION: ${{ inputs.version }}
++      ARCH: ${{ inputs.arch }}
+     steps:
+-      - name: Checkout repository
+-        uses: actions/checkout@v3
+-        with:
+-          ref: main
+-      
+-      - name: zstd
++      - name: Checkout packaging source
++        uses: actions/checkout@v4
++
++      - name: Validate fixed release
++        run: |
++          [[ "$VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+-release$ ]] || exit 1
++
++      - name: Install zstd
+         run: sudo apt-get update && sudo apt-get -y install zstd
+ 
+-      - name: build package
++      - name: Free unused preinstalled SDK disk on the disposable runner
++        if: runner.environment == 'github-hosted'
++        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/share/boost
++
++      - name: Check fixed CNB release and package availability
++        # Avoid downloading multi-gigabyte packages already published by the
++        # platform release. Installers verify every byte when downloading them.
++        run: python3 scripts/download-cnb-release.py --release "$VERSION" --architecture all --check-availability --metadata-output "$RUNNER_TEMP/cnb-availability.json"
++
++      - name: Install checksum-verified upload client
++        env:
++          TOSUTIL_URL: ${{ vars.TOSUTIL_URL }}
++          TOSUTIL_SHA256: ${{ vars.TOSUTIL_SHA256 }}
+         run: |
+-          TOS_ACCESS_KEY=${{ secrets.TOS_ACCESS_KEY }} TOS_SECRET_KEY=${{ secrets.TOS_SECRET_KEY }} ARCH=${{ github.event.inputs.arch }} VERSION=${{ github.event.inputs.version }} bash ./release.sh
++          set -euo pipefail
++          : "${TOSUTIL_URL:?configure TOSUTIL_URL}"
++          : "${TOSUTIL_SHA256:?configure TOSUTIL_SHA256}"
++          [[ "$TOSUTIL_URL" == https://* ]] || exit 1
++          [[ "$TOSUTIL_SHA256" =~ ^[0-9a-f]{64}$ ]] || exit 1
++          curl --proto '=https' --proto-redir '=https' --fail --silent --show-error --location "$TOSUTIL_URL" -o tosutil
++          printf '%s  tosutil\n' "$TOSUTIL_SHA256" | sha256sum -c -
++          chmod +x tosutil
++
++      - name: Build platform image packages
++        env:
++          TOS_ACCESS_KEY: ${{ secrets.TOS_ACCESS_KEY }}
++          TOS_SECRET_KEY: ${{ secrets.TOS_SECRET_KEY }}
++        # The former root ./release.sh does not exist. Use the real entry point.
++        run: bash package-scripts/release.sh
+ 
++      - name: Record verified CNB snapshot
++        run: |
++          python3 - <<'PY_SUMMARY'
++          import json, os
++          from pathlib import Path
++          release = json.loads((Path(os.environ['RUNNER_TEMP']) / 'cnb-availability.json').read_text())
++          with open(os.environ['GITHUB_STEP_SUMMARY'], 'a') as output:
++              output.write('CNB release availability checked: `' + release['release'] + '`\n\n')
++              output.write('The immutable CNB packages remain at the URLs in the platform release manifest. `roi download` verifies these same packages; this workflow does not overwrite legacy TOS paths or duplicate large packages in Actions artifact storage.\n')
++          PY_SUMMARY
+diff --git a/.gitignore b/.gitignore
+index be440c6..7d48ce3 100644
+--- a/.gitignore
++++ b/.gitignore
+@@ -64,3 +64,7 @@ registry-data/
+ 
+ .gocache/
+ test-results/
++
++# Python tooling caches
++__pycache__/
++*.py[cod]
+diff --git a/cmd/roi/cnb_download_test.go b/cmd/roi/cnb_download_test.go
+new file mode 100644
+index 0000000..c0b8431
+--- /dev/null
++++ b/cmd/roi/cnb_download_test.go
+@@ -0,0 +1,59 @@
++package roi
++
++import (
++	"fmt"
++	"os"
++	"path/filepath"
++	"strings"
++	"testing"
++
++	"github.com/rainbond/rainbond-offline-installer/pkg/logger"
++	"github.com/rainbond/rainbond-offline-installer/pkg/packages"
++)
++
++func TestCNBDownloadDoesNotSilentlyFallBackToLegacy(t *testing.T) {
++	manifest := &packages.PackageManifest{Packages: packages.GetCNBPackages("amd64")}
++	_, err := resolveDownloadCNB(manifest, "v6.12.0-release", "amd64", t.TempDir(), false, func(string) (*packages.CNBRelease, error) { return nil, fmt.Errorf("missing fixed release manifest") })
++	if err == nil || !strings.Contains(err.Error(), "no legacy fallback") {
++		t.Fatalf("unexpected error %v", err)
++	}
++}
++
++func TestCNBDownloadLegacyModeIsExplicitAndRejectsMixedDirectory(t *testing.T) {
++	logger.InitForTest()
++	manifest := &packages.PackageManifest{Packages: packages.GetCNBPackages("amd64")}
++	fetch := func(string) (*packages.CNBRelease, error) {
++		t.Fatal("legacy mode unexpectedly fetched current manifest")
++		return nil, nil
++	}
++	dir := t.TempDir()
++	if _, err := resolveDownloadCNB(manifest, "v6.4.0-release", "amd64", dir, true, fetch); err != nil {
++		t.Fatal(err)
++	}
++	if err := os.WriteFile(filepath.Join(dir, "cnb-release.json"), []byte("{}"), 0600); err != nil {
++		t.Fatal(err)
++	}
++	if _, err := resolveDownloadCNB(manifest, "v6.4.0-release", "amd64", dir, true, fetch); err == nil {
++		t.Fatal("mixed legacy/fixed directory accepted")
++	}
++}
++
++func TestCNBDownloadUsesFixedImageArchiveAndNativeDependencies(t *testing.T) {
++	manifest := &packages.PackageManifest{Packages: append([]packages.Package{{Name: "platform.tar.zst", Component: "rainbond"}}, packages.GetCNBPackages("amd64")...)}
++	release := &packages.CNBRelease{Release: "v6.12.0-release", Packages: []packages.CNBReleasePackage{
++		{Name: "cnb-images-all.tar.gz", Kind: "images", Architecture: "all", SHA256: strings.Repeat("a", 64), URL: "https://example.invalid/snapshot/images.tar.gz"},
++		{Name: "cnb-packages-amd64.tar.gz", Kind: "dependencies", Architecture: "amd64", SHA256: strings.Repeat("b", 64), URL: "https://example.invalid/snapshot/amd64.tar.gz"},
++	}}
++	got, err := resolveDownloadCNB(manifest, release.Release, "amd64", t.TempDir(), false, func(request string) (*packages.CNBRelease, error) {
++		if request != release.Release {
++			t.Fatal("wrong requested release")
++		}
++		return release, nil
++	})
++	if err != nil || got != release {
++		t.Fatalf("unexpected resolution %v", err)
++	}
++	if len(manifest.Packages) != 3 || manifest.Packages[1].Arch != "all" || manifest.Packages[2].Arch != "amd64" {
++		t.Fatalf("wrong package selection %+v", manifest.Packages)
++	}
++}
+diff --git a/cmd/roi/download.go b/cmd/roi/download.go
+index 1136e6a..fa362a3 100644
+--- a/cmd/roi/download.go
++++ b/cmd/roi/download.go
+@@ -2,6 +2,9 @@ package roi
+ 
+ import (
+ 	"fmt"
++	"os"
++	"path/filepath"
++	"runtime"
+ 	"strings"
+ 
+ 	"github.com/rainbond/rainbond-offline-installer/pkg/config/v1alpha1"
+@@ -21,6 +24,7 @@ func NewDownloadCommand() *cobra.Command {
+ 		rbdVersion  string
+ 		arch        string
+ 		details     bool
++		legacyCNB   bool
+ 	)
+ 
+ 	cmd := &cobra.Command{
+@@ -55,7 +59,7 @@ Examples:
+   # Show download URLs
+   roi download --details`,
+ 		RunE: func(cmd *cobra.Command, args []string) error {
+-			return runDownload(outputDir, components, dryRun, autoConfirm, rke2Version, rbdVersion, arch, details, false)
++			return runDownload(outputDir, components, dryRun, autoConfirm, rke2Version, rbdVersion, arch, details, false, legacyCNB)
+ 		},
+ 	}
+ 
+@@ -67,6 +71,7 @@ Examples:
+ 	cmd.Flags().StringVar(&rbdVersion, "rbd-version", "", "Rainbond version to download (default: from cluster defaults)")
+ 	cmd.Flags().StringVar(&arch, "arch", "", "Architecture (amd64, arm64, or all; default: auto-detect)")
+ 	cmd.Flags().BoolVar(&details, "details", false, "Show download URLs for each package")
++	cmd.Flags().BoolVar(&legacyCNB, "legacy-cnb", false, "Explicitly use historical mutable CNB packages for old releases without a CNB manifest (no snapshot consistency guarantee)")
+ 
+ 	cmd.Flags().MarkHidden("dry-run")
+ 	cmd.Flags().MarkHidden("rke2-version")
+@@ -77,7 +82,7 @@ Examples:
+ 	return cmd
+ }
+ 
+-func runDownload(outputDir string, components []string, dryRun, autoConfirm bool, rke2Version, rbdVersion, arch string, details bool, excludeSourceBuild bool) error {
++func runDownload(outputDir string, components []string, dryRun, autoConfirm bool, rke2Version, rbdVersion, arch string, details bool, excludeSourceBuild bool, legacyCNB bool) error {
+ 	logger.Log.Info("🚀 Rainbond Offline Package Downloader")
+ 	logger.Log.Info("=" + strings.Repeat("=", 50))
+ 	fmt.Println()
+@@ -135,6 +140,11 @@ func runDownload(outputDir string, components []string, dryRun, autoConfirm bool
+ 		return nil
+ 	}
+ 
++	cnbRelease, err := resolveDownloadCNB(manifest, cluster.Rainbond.Version, arch, outputDir, legacyCNB, packages.FetchCNBRelease)
++	if err != nil {
++		return err
++	}
++
+ 	// 3. Fetch real package sizes from remote servers
+ 	downloader := packages.NewDownloader(outputDir)
+ 	fmt.Print("Fetching package sizes...")
+@@ -206,6 +216,12 @@ func runDownload(outputDir string, components []string, dryRun, autoConfirm bool
+ 		return fmt.Errorf("download failed: %w", err)
+ 	}
+ 
++	if cnbRelease != nil {
++		if err := cnbRelease.Save(outputDir); err != nil {
++			return fmt.Errorf("save fixed CNB release: %w", err)
++		}
++	}
++
+ 	// 6. Save manifest
+ 	manifestPath := fmt.Sprintf("%s/manifest.yaml", outputDir)
+ 	if err := manifest.Save(manifestPath); err != nil {
+@@ -224,6 +240,47 @@ func runDownload(outputDir string, components []string, dryRun, autoConfirm bool
+ 	return nil
+ }
+ 
++// resolveDownloadCNB is kept separate so fail-closed behavior can be verified
++// without a network server or downloading multi-gigabyte image packages.
++func resolveDownloadCNB(manifest *packages.PackageManifest, release, arch, outputDir string, legacy bool, fetch func(string) (*packages.CNBRelease, error)) (*packages.CNBRelease, error) {
++	for _, pkg := range manifest.Packages {
++		if pkg.Component != "sourcebuild" {
++			continue
++		}
++		if legacy {
++			if _, err := os.Lstat(filepath.Join(outputDir, "cnb-release.json")); err == nil || !os.IsNotExist(err) {
++				return nil, fmt.Errorf("cannot mix legacy CNB assets with a fixed release directory")
++			}
++			logger.Log.Warn("Legacy CNB mode: historical URLs are mutable and do not guarantee consistency with the selected platform release")
++			return nil, nil
++		}
++		cnbRelease, err := fetch(release)
++		if err != nil {
++			return nil, fmt.Errorf("resolve fixed CNB release (no legacy fallback): %w", err)
++		}
++		if err := cnbRelease.CheckDestination(outputDir); err != nil {
++			return nil, err
++		}
++		selectedArch := arch
++		if selectedArch == "" {
++			selectedArch = runtime.GOARCH
++		}
++		fixed, err := cnbRelease.DownloadPackages(selectedArch)
++		if err != nil {
++			return nil, err
++		}
++		filtered := make([]packages.Package, 0, len(manifest.Packages))
++		for _, existing := range manifest.Packages {
++			if existing.Component != "sourcebuild" {
++				filtered = append(filtered, existing)
++			}
++		}
++		manifest.Packages = append(filtered, fixed...)
++		return cnbRelease, nil
++	}
++	return nil, nil
++}
++
+ // humanizeBytes converts bytes to human-readable format
+ func humanizeBytes(bytes int64) string {
+ 	const unit = 1024
+diff --git a/cmd/roi/up.go b/cmd/roi/up.go
+index dd9ac98..57dbd12 100644
+--- a/cmd/roi/up.go
++++ b/cmd/roi/up.go
+@@ -1164,5 +1164,5 @@ func ensureOfflinePackages(cluster *v1alpha1.Cluster) error {
+ 		outputDir = "./offline-packages"
+ 	}
+ 	// excludeSourceBuild=true: roi up 不下载源码构建包，需要单独使用 roi addon sourcebuild
+-	return runDownload(outputDir, nil, false, true, cluster.Kubernetes.Version, cluster.Rainbond.Version, "", false, true)
++	return runDownload(outputDir, nil, false, true, cluster.Kubernetes.Version, cluster.Rainbond.Version, "", false, true, false)
+ }
+diff --git a/docs/cnb-release.md b/docs/cnb-release.md
+new file mode 100644
+index 0000000..d9585dd
+--- /dev/null
++++ b/docs/cnb-release.md
+@@ -0,0 +1,103 @@
++# CNB offline release snapshots
++
++New `roi download` runs resolve CNB assets from the exact platform release:
++
++```sh
++roi download --rbd-version v6.12.0-release --arch all
++roi addon sourcebuild --multiarch
++```
++
++The fixed GitHub release must contain `cnb-release.json` and
++`cnb-release.json.sha256`. Missing or invalid metadata stops the download; it
++never falls back to `main`, `latest`, or the mutable TOS CNB directory.
++
++A snapshot includes one complete image index archive (`architecture: all`) and
++native dependency archives for amd64 and arm64. Package names, URLs and SHA256
++come from the manifest. A native download still includes the complete image
++index archive, so a later mixed-architecture installation cannot replace a
++shared run-image tag with only one architecture.
++
++The installer verifies the manifest and selected archive hashes before touching
++nodes. It checks transferred files again on every node, checks imported image
++index digests, publishes complete run-image indices, and fetches them back using
++containerd's authenticated registry resolver to verify the remote index digest.
++This supports both Basic and Bearer registry authentication without introducing
++a new binary on target nodes. Digest and tag aliases are installed for local
++builder references. Dependency archives are validated against path
++traversal and links, then installed under a directory containing the manifest
++hash and node architecture. The dependency mirror is switched only after all
++nodes' imports and run-image publication succeed. A failure is reported; this is
++not an atomic transaction across nodes or a business-application deployment.
++
++Existing sourcebuild assets without a release manifest continue using the old
++installer path. To explicitly download assets for historical platform releases
++that never had a manifest:
++
++```sh
++roi download --rbd-version v6.4.0-release --legacy-cnb
++```
++
++This mode uses historical mutable URLs and provides no snapshot consistency
++guarantee. Use a separate directory; mixing fixed and legacy metadata is
++rejected. Updating CNB assets does not rebuild or patch existing business images.
++
++## Packaging
++
++After the platform release's existing publication approvals, its normal ROI
++release workflow automatically invokes `roi-package` for amd64 and arm64 on
++separate standard GitHub-hosted runners. No self-hosted machine is required.
++The CNB resource packages were already produced by the platform preparation;
++these jobs check that fixed snapshot and package platform images for the same
++release. Both jobs must succeed for the ROI release workflow to complete.
++
++`roi-package` checks the fixed CNB manifest checksum and each package's public
++HTTP size, then calls the real platform-image entry point
++`package-scripts/release.sh`. It does not download the large CNB archives again;
++installers download and SHA256-verify them. For manual package preparation use
++`package-scripts/prepare-cnb-release.sh`. The formerly referenced
++root `release.sh` does not exist. The compatibility entry point
++`sync-cnb-from-tos.sh` now delegates to fixed-release acquisition and never
++recursively downloads the TOS prefix.
++
++```sh
++VERSION=v6.12.0-release ARCH=all OUTPUT_DIR=offline-packages \
++  bash package-scripts/prepare-cnb-release.sh
++```
++
++For an already downloaded manifest and an independently obtained checksum:
++
++```sh
++VERSION=v6.12.0-release CNB_MANIFEST_FILE=/path/to/cnb-release.json \
++  CNB_MANIFEST_SHA256="$EXPECTED_MANIFEST_SHA256" \
++  bash package-scripts/prepare-cnb-release.sh
++```
++
++The workflow uses the existing `TOS_ACCESS_KEY`, `TOS_SECRET_KEY`, `TOSUTIL_URL`
++and `TOSUTIL_SHA256` configuration. It fails when required configuration is
++missing; this change does not provision upload credentials or publish a release.
++Large CNB packages are already hosted at the immutable URLs in the platform
++manifest and are not duplicated into Actions artifact storage.
++
++SHA256 prevents accidental corruption and content substitution relative to the
++selected manifest. A checksum downloaded alongside the manifest is not a
++publisher signature. Trust therefore depends on the fixed GitHub release and
++TLS, or the independently pinned checksum used for an offline manifest.
++
++## Scheduled packaging host
++
++`offline-release-watch.sh` checks the fixed CNB release even when all platform
++image archives already exist. It validates the manifest checksum and the public
++sizes of all three immutable packages. SHA256 verification of archive contents
++still happens on `roi download` and again during installation; a HEAD check is
++not represented as content verification.
++
++The watcher resolves its ROI helper scripts to one commit SHA per run. Newly
++installed scripts inherit the same fixed revision, so an update cannot mix a
++packaging script from one main revision with a helper from another. This does
++not require extra upload credentials or download large CNB archives on every
++30-minute timer tick.
++
++Public CNB snapshot downloads require HTTPS and reject redirects or DNS results
++pointing to loopback, private, link-local or reserved addresses. They do not
++inherit ambient proxy configuration or proxy credentials. Legacy package
++network behavior remains unchanged behind `--legacy-cnb`.
+diff --git a/internal/sourcebuild/cnb_release.go b/internal/sourcebuild/cnb_release.go
+new file mode 100644
+index 0000000..ab9b496
+--- /dev/null
++++ b/internal/sourcebuild/cnb_release.go
+@@ -0,0 +1,342 @@
++package sourcebuild
++
++import (
++	"archive/tar"
++	"compress/gzip"
++	"fmt"
++	"io"
++	"os"
++	"path"
++	"path/filepath"
++	"sort"
++	"strings"
++
++	"github.com/rainbond/rainbond-offline-installer/pkg/config/v1alpha1"
++	"github.com/rainbond/rainbond-offline-installer/pkg/logger"
++	"github.com/rainbond/rainbond-offline-installer/pkg/packages"
++	"github.com/rainbond/rainbond-offline-installer/pkg/scope"
++	"github.com/rainbond/rainbond-offline-installer/pkg/version"
++)
++
++const releaseOfflineDir = "./offline-packages"
++const releaseCTR = "/var/lib/rancher/rke2/bin/ctr -a /run/k3s/containerd/containerd.sock -n k8s.io"
++
++type releaseImageReference struct {
++	Role           string
++	Source         string
++	Target         string
++	Digest         string
++	PushToRegistry bool
++}
++
++func shellQuote(value string) string { return "'" + strings.ReplaceAll(value, "'", "'\"'\"'") + "'" }
++
++func (s *Service) releasePackageDir() string {
++	if s.cnbReleaseDir != "" {
++		return s.cnbReleaseDir
++	}
++	return releaseOfflineDir
++}
++
++func (s *Service) loadCNBRelease() error {
++	_, err := os.Lstat(filepath.Join(s.releasePackageDir(), "cnb-release.json"))
++	if os.IsNotExist(err) {
++		return nil
++	}
++	if err != nil {
++		return err
++	}
++	expected := version.RainbondVersion
++	if s.config.Cluster != nil && s.config.Cluster.Rainbond.Version != "" {
++		expected = s.config.Cluster.Rainbond.Version
++	}
++	release, err := packages.LoadCNBRelease(s.releasePackageDir(), expected)
++	if err != nil {
++		return fmt.Errorf("invalid fixed CNB release (legacy fallback is disabled): %w", err)
++	}
++	s.cnbRelease = release
++	return nil
++}
++
++func (s *Service) resolveReleaseAssets() error {
++	images, err := s.cnbRelease.Package("images", "all")
++	if err != nil || images.Architecture != "all" {
++		return fmt.Errorf("CNB snapshot requires a complete all-platform images archive")
++	}
++	if err := s.cnbRelease.VerifyPackage(s.releasePackageDir(), *images); err != nil {
++		return fmt.Errorf("verify CNB images package: %w", err)
++	}
++	for arch := range s.chaosNodesByArch {
++		p, err := s.cnbRelease.Package("dependencies", arch)
++		if err != nil {
++			return err
++		}
++		if err := s.cnbRelease.VerifyPackage(s.releasePackageDir(), *p); err != nil {
++			return fmt.Errorf("verify CNB %s dependencies: %w", arch, err)
++		}
++		if err := verifyCNBDependencyArchive(filepath.Join(s.releasePackageDir(), p.Name)); err != nil {
++			return err
++		}
++	}
++	return nil
++}
++
++func verifyCNBDependencyArchive(archivePath string) error {
++	if !strings.HasSuffix(archivePath, ".tar.gz") {
++		return fmt.Errorf("fixed CNB dependencies must use tar.gz")
++	}
++	file, err := os.Open(archivePath)
++	if err != nil {
++		return err
++	}
++	defer file.Close()
++	gz, err := gzip.NewReader(file)
++	if err != nil {
++		return fmt.Errorf("invalid CNB dependency gzip: %w", err)
++	}
++	defer gz.Close()
++	archive := tar.NewReader(gz)
++	members := 0
++	for {
++		h, err := archive.Next()
++		if err == io.EOF {
++			break
++		}
++		if err != nil {
++			return err
++		}
++		clean := path.Clean(h.Name)
++		if path.IsAbs(h.Name) || clean == ".." || strings.HasPrefix(clean, "../") || strings.Contains(h.Name, "\\") || (h.Typeflag != tar.TypeReg && h.Typeflag != tar.TypeDir) {
++			return fmt.Errorf("unsafe CNB dependency archive member")
++		}
++		if h.Typeflag == tar.TypeReg {
++			members++
++		}
++	}
++	// Drain gzip to verify its checksum even if the tar end markers came first.
++	if _, err := io.Copy(io.Discard, gz); err != nil {
++		return fmt.Errorf("invalid CNB dependency gzip checksum: %w", err)
++	}
++	if members == 0 {
++		return fmt.Errorf("CNB dependency archive contains no files")
++	}
++	return nil
++}
++
++func (s *Service) releaseImageReferences() []releaseImageReference {
++	roles := make([]string, 0, len(s.cnbRelease.Images))
++	for role := range s.cnbRelease.Images {
++		roles = append(roles, role)
++	}
++	sort.Strings(roles)
++	refs := make([]releaseImageReference, 0, len(roles))
++	target := s.cnbRegistryTarget()
++	for _, role := range roles {
++		parts := strings.SplitN(s.cnbRelease.Images[role], "@", 2)
++		short := parts[0][strings.LastIndex(parts[0], "/")+1:]
++		refs = append(refs, releaseImageReference{Role: role, Source: parts[0], Target: target.targetImage("goodrain.me/" + short), Digest: parts[1], PushToRegistry: role == "run" || role == "php_run"})
++	}
++	return refs
++}
++
++func (s *Service) transferReleaseArchive(node *v1alpha1.HostConfig, localPath, sha string) (string, error) {
++	suffix := ".tar.gz"
++	if strings.HasSuffix(localPath, ".tar.zst") {
++		suffix = ".tar.zst"
++	}
++	remote := "/tmp/roi-cnb-" + sha + suffix
++	conn, err := s.sshManager.Connect(node)
++	if err != nil {
++		return "", err
++	}
++	command := "sha256sum " + shellQuote(remote) + " 2>/dev/null | cut -d ' ' -f1"
++	found, _, _ := conn.RunCommand(command)
++	if strings.TrimSpace(found) != sha {
++		info, err := os.Stat(localPath)
++		if err != nil {
++			return "", err
++		}
++		if err := s.uploadWithProgress(node, localPath, remote, info.Size()); err != nil {
++			return "", err
++		}
++		found, _, err = conn.RunCommand(command)
++		if err != nil || strings.TrimSpace(found) != sha {
++			return "", fmt.Errorf("CNB remote archive SHA256 mismatch on %s", node.Name)
++		}
++	}
++	return remote, nil
++}
++
++func (s *Service) releaseTargetDir(arch string) string {
++	return "/opt/rainbond/grdata/cnb/releases/" + s.cnbRelease.ManifestSHA256 + "/" + arch
++}
++
++func releaseArchiveReader(remote string) string {
++	if strings.HasSuffix(remote, ".tar.gz") {
++		return "gzip -dc " + shellQuote(remote)
++	}
++	return "zstd -d -c " + shellQuote(remote)
++}
++
++func (s *Service) stageReleaseDependencies(nodes []*v1alpha1.HostConfig) error {
++	for _, node := range nodes {
++		arch, err := s.architectureForChaosNode(node)
++		if err != nil {
++			return err
++		}
++		pkg, err := s.cnbRelease.Package("dependencies", arch)
++		if err != nil {
++			return err
++		}
++		if err := s.cnbRelease.VerifyPackage(s.releasePackageDir(), *pkg); err != nil {
++			return err
++		}
++		local := filepath.Join(s.releasePackageDir(), pkg.Name)
++		if err := verifyCNBDependencyArchive(local); err != nil {
++			return err
++		}
++		remote, err := s.transferReleaseArchive(node, local, pkg.SHA256)
++		if err != nil {
++			return err
++		}
++		conn, err := s.sshManager.Connect(node)
++		if err != nil {
++			return err
++		}
++		dir := s.releaseTargetDir(arch)
++		pipeline := buildReleaseExtractionCommand(remote, dir, pkg.SHA256)
++		if _, _, err := conn.RunCommand("bash -o pipefail -c " + shellQuote(pipeline)); err != nil {
++			return fmt.Errorf("extract fixed CNB dependencies on %s: %w", node.Name, err)
++		}
++		conn.RunCommand("rm -f " + shellQuote(remote))
++	}
++	return nil
++}
++
++func buildReleaseExtractionCommand(remote, dir, sha string) string {
++	parentDir := path.Dir(dir)
++	// Repeated installs reuse the immutable verified directory. Never
++	// delete an active release tree while builds may still read it.
++	marker := path.Join(dir, ".roi-package-sha256")
++	return "if test -f " + shellQuote(marker) + " && test \"$(cat " + shellQuote(marker) + ")\" = " + shellQuote(sha) + "; then exit 0; fi; " +
++		"test ! -e " + shellQuote(dir) + " && test ! -L " + shellQuote(dir) +
++		" && mkdir -p " + shellQuote(parentDir) + " && test ! -L " + shellQuote(parentDir) +
++		" && stage=$(mktemp -d " + shellQuote(parentDir+"/.roi-cnb-stage.XXXXXXXX") + ") && trap 'rm -rf -- \"$stage\"' EXIT && " +
++		releaseArchiveReader(remote) + " | tar --no-same-owner --no-same-permissions -xf - -C \"$stage\" && " +
++		"printf '%s' " + shellQuote(sha) + " > \"$stage/.roi-package-sha256\" && mv -- \"$stage\" " + shellQuote(dir)
++}
++
++func imageDigestOnNode(conn scope.SSHConnection, ref string) (string, error) {
++	command := releaseCTR + " images ls " + shellQuote("name=="+ref) + " | awk 'NR == 2 {print $3}'"
++	stdout, _, err := conn.RunCommand(command)
++	return strings.TrimSpace(stdout), err
++}
++
++func (s *Service) loadReleaseImages(nodes []*v1alpha1.HostConfig) error {
++	pkg, err := s.cnbRelease.Package("images", "all")
++	if err != nil {
++		return err
++	}
++	if err := s.cnbRelease.VerifyPackage(s.releasePackageDir(), *pkg); err != nil {
++		return err
++	}
++	references := s.releaseImageReferences()
++	for _, node := range nodes {
++		remote, err := s.transferReleaseArchive(node, filepath.Join(s.releasePackageDir(), pkg.Name), pkg.SHA256)
++		if err != nil {
++			return err
++		}
++		conn, err := s.sshManager.Connect(node)
++		if err != nil {
++			return err
++		}
++		pipeline := releaseArchiveReader(remote) + " | " + releaseCTR + " images import --all-platforms --no-unpack -"
++		if _, _, err := conn.RunCommand("bash -o pipefail -c " + shellQuote(pipeline)); err != nil {
++			return fmt.Errorf("import fixed all-platform CNB images on %s: %w", node.Name, err)
++		}
++		for _, ref := range references {
++			digest, err := imageDigestOnNode(conn, ref.Source)
++			if err != nil || digest != ref.Digest {
++				return fmt.Errorf("CNB %s index digest mismatch on %s", ref.Role, node.Name)
++			}
++			for _, alias := range releaseImageAliases(ref) {
++				if _, _, err := conn.RunCommand(releaseCTR + " images tag --force " + shellQuote(ref.Source) + " " + shellQuote(alias)); err != nil {
++					return fmt.Errorf("tag fixed CNB %s image on %s: %w", ref.Role, node.Name, err)
++				}
++			}
++		}
++		conn.RunCommand("rm -f " + shellQuote(remote))
++	}
++	// Every imported archive is a complete original index. One push preserves
++	// both architectures instead of allowing the last single-arch push to win.
++	first, err := s.sshManager.Connect(nodes[0])
++	if err != nil {
++		return err
++	}
++	target := s.cnbRegistryTarget()
++	for _, ref := range references {
++		if !ref.PushToRegistry {
++			continue
++		}
++		command := releaseCTR + " images push " + ctrRegistryFlags(target) + "--user " + shellQuote(target.Username+":"+target.Password) + " " + shellQuote(ref.Target)
++		if _, _, err := first.RunCommand(command); err != nil {
++			return fmt.Errorf("publish fixed CNB %s image: %w", ref.Role, err)
++		}
++		// content fetch always resolves the remote tag through containerd's
++		// registry authorizer (including Bearer challenges), preserves every
++		// platform and registers the fetched index without unpacking it.
++		if _, _, err := first.RunCommand(releaseRegistryFetchCommand(ref, target)); err != nil {
++			return fmt.Errorf("verify published CNB %s image: %w", ref.Role, err)
++		}
++		digest, err := imageDigestOnNode(first, ref.Target)
++		if err != nil || digest != ref.Digest {
++			return fmt.Errorf("published CNB %s index digest mismatch", ref.Role)
++		}
++	}
++	return nil
++}
++
++func releaseRegistryFetchCommand(ref releaseImageReference, target cnbRegistryTarget) string {
++	return releaseCTR + " content fetch --all-platforms " + ctrRegistryFlags(target) + "--user " + shellQuote(target.Username+":"+target.Password) + " " + shellQuote(ref.Target)
++}
++
++func releaseImageAliases(ref releaseImageReference) []string {
++	repository := ref.Target[:strings.LastIndex(ref.Target, ":")]
++	return []string{ref.Target, ref.Target + "@" + ref.Digest, repository + "@" + ref.Digest}
++}
++
++func (s *Service) activateReleaseDependencies(nodes []*v1alpha1.HostConfig) error {
++	// Activation happens only after all nodes imported images and both run-image
++	// indices were published and verified. A failed preparation never switches it.
++	for _, node := range nodes {
++		arch, err := s.architectureForChaosNode(node)
++		if err != nil {
++			return err
++		}
++		conn, err := s.sshManager.Connect(node)
++		if err != nil {
++			return err
++		}
++		dir := s.releaseTargetDir(arch)
++		mirror := "file://../../../../grdata/cnb/releases/" + s.cnbRelease.ManifestSHA256 + "/" + arch
++		command := "test -d " + shellQuote(dir) + " && printf '%s' " + shellQuote(mirror) + " > /opt/rainbond/grdata/cnb/BP_DEPENDENCY_MIRROR.new && mv /opt/rainbond/grdata/cnb/BP_DEPENDENCY_MIRROR.new /opt/rainbond/grdata/cnb/BP_DEPENDENCY_MIRROR"
++		if _, _, err := conn.RunCommand(command); err != nil {
++			return fmt.Errorf("activate CNB dependencies on %s: %w", node.Name, err)
++		}
++		logger.Log.Infof("CNB release %s activated on %s (%s)", s.cnbRelease.Release, node.Name, arch)
++	}
++	return nil
++}
++
++func (s *Service) installCNBRelease(nodes []*v1alpha1.HostConfig) error {
++	if len(nodes) == 0 {
++		return fmt.Errorf("no chaos nodes for CNB snapshot install")
++	}
++	if err := s.stageReleaseDependencies(nodes); err != nil {
++		return err
++	}
++	if err := s.loadReleaseImages(nodes); err != nil {
++		return err
++	}
++	return s.activateReleaseDependencies(nodes)
++}
+diff --git a/internal/sourcebuild/cnb_release_test.go b/internal/sourcebuild/cnb_release_test.go
+new file mode 100644
+index 0000000..430162f
+--- /dev/null
++++ b/internal/sourcebuild/cnb_release_test.go
+@@ -0,0 +1,262 @@
++package sourcebuild
++
++import (
++	"archive/tar"
++	"bytes"
++	"compress/gzip"
++	"crypto/sha256"
++	"encoding/hex"
++	"fmt"
++	"os"
++	"os/exec"
++	"path/filepath"
++	"strings"
++	"testing"
++
++	"github.com/rainbond/rainbond-offline-installer/pkg/config/v1alpha1"
++	"github.com/rainbond/rainbond-offline-installer/pkg/logger"
++	"github.com/rainbond/rainbond-offline-installer/pkg/packages"
++)
++
++func TestVerifyCNBDependencyArchiveRejectsTraversalAndLinks(t *testing.T) {
++	for _, kind := range []string{"safe", "traversal", "symlink"} {
++		t.Run(kind, func(t *testing.T) {
++			var data bytes.Buffer
++			gz := gzip.NewWriter(&data)
++			archive := tar.NewWriter(gz)
++			name := "dist/runtime.tgz"
++			typ := byte(tar.TypeReg)
++			if kind == "traversal" {
++				name = "../escape"
++			}
++			if kind == "symlink" {
++				typ = tar.TypeSymlink
++			}
++			header := &tar.Header{Name: name, Typeflag: typ, Mode: 0600, Linkname: "/etc/passwd"}
++			if err := archive.WriteHeader(header); err != nil {
++				t.Fatal(err)
++			}
++			archive.Close()
++			gz.Close()
++			path := filepath.Join(t.TempDir(), "deps.tar.gz")
++			os.WriteFile(path, data.Bytes(), 0600)
++			err := verifyCNBDependencyArchive(path)
++			if (err == nil) != (kind == "safe") {
++				t.Fatalf("kind %s error %v", kind, err)
++			}
++		})
++	}
++}
++
++func TestReleaseAssetResolutionRequiresAllPlatformArchive(t *testing.T) {
++	service, _, _ := newTestService(t)
++	service.cnbRelease = &packages.CNBRelease{Packages: []packages.CNBReleasePackage{
++		{Name: "images.tar.gz", Kind: "images", Architecture: "amd64"},
++	}}
++	if err := service.resolveReleaseAssets(); err == nil || !strings.Contains(err.Error(), "all-platform") {
++		t.Fatalf("missing full index accepted: %v", err)
++	}
++}
++
++func TestReleaseTransferVerifiesRemoteSHA256BeforeExtraction(t *testing.T) {
++	service, nodes, manager := newTestService(t)
++	data := []byte("archive")
++	sum := sha256.Sum256(data)
++	hash := hex.EncodeToString(sum[:])
++	path := filepath.Join(t.TempDir(), "test.tar.gz")
++	os.WriteFile(path, data, 0600)
++	conn := manager.connections[nodes[0].Name]
++	remote := "/tmp/roi-cnb-" + hash + ".tar.gz"
++	command := "sha256sum " + shellQuote(remote) + " 2>/dev/null | cut -d ' ' -f1"
++	conn.results[command] = commandResult{stdout: strings.Repeat("0", 64)}
++	_, err := service.transferReleaseArchive(nodes[0], path, hash)
++	if err == nil || !strings.Contains(err.Error(), "SHA256") {
++		t.Fatalf("remote corruption accepted: %v", err)
++	}
++	if len(conn.uploads) != 1 {
++		t.Fatalf("uploads=%v", conn.uploads)
++	}
++}
++
++func TestReleaseReferencesUseIndexAndKeepFixedTag(t *testing.T) {
++	service, _, _ := newTestService(t)
++	index := "registry.example.invalid/cnb/ubuntu-noble-run:security.2@sha256:" + strings.Repeat("a", 64)
++	service.cnbRelease = &packages.CNBRelease{Images: map[string]string{"run": index}, ImagesByArch: map[string]map[string]string{"amd64": {"run": "registry.example.invalid/cnb/ubuntu-noble-run:security.2@sha256:" + strings.Repeat("b", 64)}}}
++	refs := service.releaseImageReferences()
++	if len(refs) != 1 || refs[0].Digest != "sha256:"+strings.Repeat("a", 64) || refs[0].Source != "registry.example.invalid/cnb/ubuntu-noble-run:security.2" || !refs[0].PushToRegistry {
++		t.Fatalf("references=%+v", refs)
++	}
++}
++
++func TestFixedCNBReleaseInstallsBothArchitecturesAndRetainsIndex(t *testing.T) {
++	logger.InitForTest()
++	for _, broken := range []string{"none", "imported-index", "registry-index", "registry-fetch"} {
++		t.Run(broken, func(t *testing.T) {
++			service, nodes, manager := newMultiArchTestService(t, true)
++			service.config.Cluster.Registry.External.Enabled = true
++			service.config.Cluster.Registry.External.Domain = "registry.example.invalid"
++			service.config.Cluster.Registry.External.Username = "test-user"
++			service.config.Cluster.Registry.External.Scheme = "http"
++			service.cnbReleaseDir = t.TempDir()
++			service.chaosNodeArch = map[string]string{"chaos-amd": "amd64", "chaos-arm": "arm64"}
++			service.chaosNodesByArch = map[string][]*v1alpha1.HostConfig{"amd64": {nodes[0]}, "arm64": {nodes[1]}}
++			var dep bytes.Buffer
++			gz := gzip.NewWriter(&dep)
++			tw := tar.NewWriter(gz)
++			if err := tw.WriteHeader(&tar.Header{Name: "dist/runtime.tar.gz", Typeflag: tar.TypeReg, Mode: 0600, Size: 1}); err != nil {
++				t.Fatal(err)
++			}
++			tw.Write([]byte("x"))
++			tw.Close()
++			gz.Close()
++			image := []byte("fake complete OCI index archive")
++			depSum := sha256.Sum256(dep.Bytes())
++			imgSum := sha256.Sum256(image)
++			depHash := hex.EncodeToString(depSum[:])
++			imgHash := hex.EncodeToString(imgSum[:])
++			release := &packages.CNBRelease{ManifestSHA256: strings.Repeat("a", 64), Release: "v6.12.0-release", Images: map[string]string{
++				"builder": "registry.example.invalid/upstream/builder:release-1@sha256:" + strings.Repeat("b", 64),
++				"run":     "registry.example.invalid/upstream/run:release-1@sha256:" + strings.Repeat("c", 64),
++			}, Packages: []packages.CNBReleasePackage{
++				{Name: "cnb-images-all.tar.gz", Kind: "images", Architecture: "all", SHA256: imgHash},
++				{Name: "cnb-packages-amd64.tar.gz", Kind: "dependencies", Architecture: "amd64", SHA256: depHash},
++				{Name: "cnb-packages-arm64.tar.gz", Kind: "dependencies", Architecture: "arm64", SHA256: depHash},
++			}}
++			service.cnbRelease = release
++			for _, p := range release.Packages {
++				payload := dep.Bytes()
++				if p.Kind == "images" {
++					payload = image
++				}
++				if err := os.WriteFile(filepath.Join(service.cnbReleaseDir, p.Name), payload, 0600); err != nil {
++					t.Fatal(err)
++				}
++			}
++			for _, node := range nodes {
++				conn := manager.connections[node.Name]
++				for _, hash := range []string{depHash, imgHash} {
++					cmd := "sha256sum " + shellQuote("/tmp/roi-cnb-"+hash+".tar.gz") + " 2>/dev/null | cut -d ' ' -f1"
++					conn.results[cmd] = commandResult{stdout: hash}
++				}
++				for _, ref := range service.releaseImageReferences() {
++					cmd := releaseCTR + " images ls " + shellQuote("name=="+ref.Source) + " | awk 'NR == 2 {print $3}'"
++					digest := ref.Digest
++					if broken == "imported-index" && node.Name == "chaos-arm" {
++						digest = "sha256:" + strings.Repeat("0", 64)
++					}
++					conn.results[cmd] = commandResult{stdout: digest}
++				}
++			}
++			for _, ref := range service.releaseImageReferences() {
++				cmd := releaseCTR + " images ls " + shellQuote("name=="+ref.Target) + " | awk 'NR == 2 {print $3}'"
++				digest := ref.Digest
++				if broken == "registry-index" {
++					digest = "sha256:" + strings.Repeat("0", 64)
++				}
++				manager.connections[nodes[0].Name].results[cmd] = commandResult{stdout: digest}
++				if broken == "registry-fetch" {
++					manager.connections[nodes[0].Name].results[releaseRegistryFetchCommand(ref, service.cnbRegistryTarget())] = commandResult{err: fmt.Errorf("registry authorization failed")}
++				}
++			}
++			if err := service.resolveReleaseAssets(); err != nil {
++				t.Fatal(err)
++			}
++			err := service.installCNBRelease(nodes)
++			if broken != "none" {
++				if err == nil {
++					t.Fatal("bad index digest accepted")
++				}
++				for _, conn := range manager.connections {
++					if containsCommandSubstring(conn.commands, "BP_DEPENDENCY_MIRROR.new") {
++						t.Fatal("failed install activated dependency mirror")
++					}
++				}
++				return
++			}
++			if err != nil {
++				t.Fatal(err)
++			}
++			for _, node := range nodes {
++				commands := manager.connections[node.Name].commands
++				if !containsCommandSubstring(commands, "images import --all-platforms --no-unpack -") {
++					t.Fatal("missing all-platform image import")
++				}
++				for _, ref := range service.releaseImageReferences() {
++					if !containsCommandSubstring(commands, "images tag --force "+shellQuote(ref.Source)+" "+shellQuote(ref.Target+"@"+ref.Digest)) {
++						t.Fatal("missing digest-pinned offline image alias")
++					}
++				}
++				if node.Name == nodes[0].Name && !containsCommandSubstring(commands, "content fetch --all-platforms ") {
++					t.Fatal("registry verification bypassed authenticated remote resolver")
++				}
++				if !containsCommandSubstring(commands, "BP_DEPENDENCY_MIRROR.new") {
++					t.Fatal("dependency mirror was not activated")
++				}
++				if !containsCommandSubstring(commands, "releases/"+release.ManifestSHA256+"/"+service.chaosNodeArch[node.Name]) {
++					t.Fatal("wrong dependency architecture activated")
++				}
++				for _, cmd := range commands {
++					if strings.Contains(cmd, "images push ") && (strings.Contains(cmd, "--platform") || strings.Contains(cmd, "--all-platforms")) {
++						t.Fatal("push uses unsupported or platform-restricting option")
++					}
++				}
++			}
++		})
++	}
++}
++
++func TestReleaseExtractionRunsAndCleansStaging(t *testing.T) {
++	var archive bytes.Buffer
++	gz := gzip.NewWriter(&archive)
++	tw := tar.NewWriter(gz)
++	payload := []byte("verified dependency")
++	if err := tw.WriteHeader(&tar.Header{Name: "dist/runtime.tgz", Typeflag: tar.TypeReg, Mode: 0600, Size: int64(len(payload))}); err != nil {
++		t.Fatal(err)
++	}
++	tw.Write(payload)
++	tw.Close()
++	gz.Close()
++	root := t.TempDir()
++	input := filepath.Join(root, "archive '$ literal.tar.gz")
++	target := filepath.Join(root, "release", "amd64")
++	if err := os.WriteFile(input, archive.Bytes(), 0600); err != nil {
++		t.Fatal(err)
++	}
++	sum := sha256.Sum256(archive.Bytes())
++	hash := hex.EncodeToString(sum[:])
++	command := buildReleaseExtractionCommand(input, target, hash)
++	if output, err := exec.Command("bash", "-o", "pipefail", "-c", command).CombinedOutput(); err != nil {
++		t.Fatalf("actual extraction failed: %v\n%s", err, output)
++	}
++	got, err := os.ReadFile(filepath.Join(target, "dist/runtime.tgz"))
++	if err != nil || !bytes.Equal(got, payload) {
++		t.Fatalf("bad extracted bytes: %v", err)
++	}
++	staged, _ := filepath.Glob(filepath.Join(filepath.Dir(target), ".roi-cnb-stage.*"))
++	if len(staged) != 0 {
++		t.Fatalf("staging directories leaked: %v", staged)
++	}
++	if output, err := exec.Command("bash", "-o", "pipefail", "-c", command).CombinedOutput(); err != nil {
++		t.Fatalf("idempotent extraction failed: %v\n%s", err, output)
++	}
++}
++
++func TestReleaseExtractionFailureRemovesPrivateStaging(t *testing.T) {
++	root := t.TempDir()
++	input := filepath.Join(root, "broken.tar.gz")
++	target := filepath.Join(root, "release", "amd64")
++	if err := os.WriteFile(input, []byte("broken gzip"), 0600); err != nil {
++		t.Fatal(err)
++	}
++	command := buildReleaseExtractionCommand(input, target, strings.Repeat("a", 64))
++	if output, err := exec.Command("bash", "-o", "pipefail", "-c", command).CombinedOutput(); err == nil {
++		t.Fatalf("corrupted gzip unexpectedly succeeded: %s", output)
++	}
++	staged, _ := filepath.Glob(filepath.Join(filepath.Dir(target), ".roi-cnb-stage.*"))
++	if len(staged) != 0 {
++		t.Fatalf("failed extraction leaked directories: %v", staged)
++	}
++	if _, err := os.Stat(target); !os.IsNotExist(err) {
++		t.Fatal("failed extraction exposed final dependency directory")
++	}
++}
+diff --git a/internal/sourcebuild/service.go b/internal/sourcebuild/service.go
+index 40c43d7..8e48ce9 100644
+--- a/internal/sourcebuild/service.go
++++ b/internal/sourcebuild/service.go
+@@ -43,6 +43,8 @@ type Service struct {
+ 	cnbImagePackagePath      string
+ 	cnbImagePackageMultiArch bool
+ 	progressOutput           io.Writer
++	cnbRelease               *packages.CNBRelease
++	cnbReleaseDir            string
+ }
+ 
+ type cnbRegistryTarget struct {
+@@ -74,6 +76,9 @@ func NewService(config *Config) *Service {
+ 
+ // Setup performs the complete source build setup
+ func (s *Service) Setup() error {
++	if err := s.loadCNBRelease(); err != nil {
++		return err
++	}
+ 	logger.Log.Info("🔧 Rainbond Source Build Setup")
+ 	logger.Log.Info(strings.Repeat("=", 50))
+ 
+@@ -87,6 +92,10 @@ func (s *Service) Setup() error {
+ 	}
+ 	logger.Log.Info(renderStepSuccess(1, totalSteps, "check-cluster"))
+ 
++	if s.cnbRelease != nil {
++		return s.installCNBRelease(chaosNodes)
++	}
++
+ 	logger.Log.Info(renderStepHeader(2, totalSteps, "setup-cnb"))
+ 	if err := s.setupCNB(chaosNodes); err != nil {
+ 		logger.Log.Error(renderStepFailure(2, totalSteps, "setup-cnb", err.Error()))
+@@ -235,6 +244,9 @@ func formatChaosArchitectureGroups(groups map[string][]*v1alpha1.HostConfig) str
+ }
+ 
+ func (s *Service) resolveCNBAssets() error {
++	if s.cnbRelease != nil {
++		return s.resolveReleaseAssets()
++	}
+ 	for arch := range s.chaosNodesByArch {
+ 		path, err := s.ensureCNBPackageForArch(arch)
+ 		if err != nil {
+@@ -271,6 +283,12 @@ func (s *Service) checkChaosNodePrerequisites(chaosNodes []*v1alpha1.HostConfig)
+ 			return fmt.Errorf("failed to connect to %s: %w", node.Name, err)
+ 		}
+ 
++		if s.cnbRelease != nil {
++			if _, _, err := conn.RunCommand("command -v gzip >/dev/null && command -v tar >/dev/null && command -v sha256sum >/dev/null"); err != nil {
++				return fmt.Errorf("gzip, tar and sha256sum are required on chaos node %s", node.Name)
++			}
++			continue
++		}
+ 		if _, stderr, err := conn.RunCommand("command -v zstd >/dev/null 2>&1"); err != nil {
+ 			if strings.TrimSpace(stderr) != "" {
+ 				return fmt.Errorf("zstd is required on chaos node %s: %s", node.Name, strings.TrimSpace(stderr))
+diff --git a/package-scripts/offline-release-watch.sh b/package-scripts/offline-release-watch.sh
+index 635da1f..d993924 100755
+--- a/package-scripts/offline-release-watch.sh
++++ b/package-scripts/offline-release-watch.sh
+@@ -3,7 +3,7 @@
+ # image packages for the latest Rainbond release if any are missing. Tells the
+ # progress group when they are up, when a failure has lasted an hour, and when
+ # it recovers. See package-scripts/systemd/README.md.
+-set -u
++set -uo pipefail
+ ENV_FILE=${ENV_FILE:-/etc/rainbond-offline/env}
+ # shellcheck disable=SC1090
+ [ -r "$ENV_FILE" ] && . "$ENV_FILE"
+@@ -58,13 +58,23 @@ package_name() {
+ 
+ tag=$(github "repos/$RAINBOND_REPO/releases/latest" application/vnd.github+json 2>"$TMP/err" | jq -r .tag_name) \
+   || fail "$(cat "$TMP/err")"
+-case "$tag" in
+-  v[0-9]*-release) ;;
+-  *) fail "unexpected release tag: ${tag:-$(cat "$TMP/err")}" ;;
+-esac
++[[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+-release$ ]] || fail "unexpected release tag"
+ short=${tag#v}
+ short=${short%-release}
+ 
++# Resolve ROI packaging code once so all scripts in this run come from the
++# same immutable commit rather than reading mutable main independently.
++roi_sha=$(github "repos/$ROI_REPO/commits/main" application/vnd.github+json 2>"$TMP/err" | jq -er .sha) \
++  || fail "could not resolve ROI packaging commit"
++[[ "$roi_sha" =~ ^[0-9a-f]{40}$ ]] || fail "invalid ROI packaging commit"
++raw=application/vnd.github.raw
++github "repos/$ROI_REPO/contents/scripts/download-cnb-release.py?ref=$roi_sha" "$raw" >"$TMP/download-cnb-release.py" 2>"$TMP/err" \
++  || fail "could not load fixed CNB availability checker"
++# This check runs even when all platform image archives already exist. The
++# installer still downloads the exact URLs and checks every byte with SHA256.
++GH_TOKEN= python3 "$TMP/download-cnb-release.py" --release "$tag" --architecture all --check-availability >"$TMP/cnb.log" 2>&1 \
++  || fail "CNB release attachments or immutable packages are unavailable"
++
+ missing=()
+ for arch in amd64 arm64 all; do
+   [ "$(published_size "$(package_name "$short" "$arch")")" -gt 0 ] || missing+=("$arch")
+@@ -75,9 +85,9 @@ if [ "${#missing[@]}" -eq 0 ]; then
+ fi
+ 
+ raw=application/vnd.github.raw
+-github "repos/$ROI_REPO/contents/package-scripts/package-rainbond-images-multiarch.sh" "$raw" >"$TMP/package.sh" 2>"$TMP/err" \
++github "repos/$ROI_REPO/contents/package-scripts/package-rainbond-images-multiarch.sh?ref=$roi_sha" "$raw" >"$TMP/package.sh" 2>"$TMP/err" \
+   || fail "$(cat "$TMP/err")"
+-github "repos/$ROI_REPO/contents/package-scripts/offline-release-watch.sh" "$raw" >"$TMP/watch.sh" 2>"$TMP/err" \
++github "repos/$ROI_REPO/contents/package-scripts/offline-release-watch.sh?ref=$roi_sha" "$raw" >"$TMP/watch.sh" 2>"$TMP/err" \
+   || fail "$(cat "$TMP/err")"
+ 
+ echo "$(date -Is) $tag: building ${missing[*]}"
+diff --git a/package-scripts/prepare-cnb-release.sh b/package-scripts/prepare-cnb-release.sh
+new file mode 100644
+index 0000000..c794b7a
+--- /dev/null
++++ b/package-scripts/prepare-cnb-release.sh
+@@ -0,0 +1,11 @@
++#!/usr/bin/env bash
++# Consume the immutable CNB packages published with this exact Rainbond release.
++set -euo pipefail
++script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
++: "${VERSION:?set VERSION=vX.Y.Z-release to select an immutable CNB release}"
++args=(--release "$VERSION" --output-dir "${OUTPUT_DIR:-offline-packages}" --architecture "${ARCH:-all}")
++if [ -n "${CNB_MANIFEST_FILE:-}" ]; then
++  : "${CNB_MANIFEST_SHA256:?CNB_MANIFEST_SHA256 is required with CNB_MANIFEST_FILE}"
++  args+=(--manifest-file "$CNB_MANIFEST_FILE" --manifest-sha256 "$CNB_MANIFEST_SHA256")
++fi
++exec python3 "$script_dir/../scripts/download-cnb-release.py" "${args[@]}"
+diff --git a/package-scripts/release.sh b/package-scripts/release.sh
+index dcc8d5a..82db8dd 100755
+--- a/package-scripts/release.sh
++++ b/package-scripts/release.sh
+@@ -52,12 +52,13 @@ download_image() {
+ }
+ 
+ upload_tos() {
+-  if [ ! -f tosutil ]; then
+-    wget -q https://m645b3e1bb36e-mrap.mrap.accesspoint.tos-global.volces.com/linux/amd64/tosutil  -O tosutil
+-    chmod +x tosutil
++  local tosutil_bin=${TOSUTIL_BIN:-./tosutil}
++  if [ ! -x "$tosutil_bin" ]; then
++    echo "tosutil is not executable; install a checksum-verified TOSUTIL_BIN first" >&2
++    return 1
+   fi
+-  ./tosutil config -i "$TOS_ACCESS_KEY" -k "$TOS_SECRET_KEY" -e tos-cn-beijing.volces.com -re cn-beijing
+-  ./tosutil cp rainbond-images-"${SHORT_VERSION}"-"$1".tar.zst tos://rainbond-pkg/roi/rainbond-images-"${SHORT_VERSION}"-"$1".tar.zst
++  "$tosutil_bin" config -i "$TOS_ACCESS_KEY" -k "$TOS_SECRET_KEY" -e "${TOS_ENDPOINT:-tos-cn-beijing.volces.com}" -re "${TOS_REGION:-cn-beijing}"
++  "$tosutil_bin" cp rainbond-images-"${SHORT_VERSION}"-"$1".tar.zst tos://rainbond-pkg/roi/rainbond-images-"${SHORT_VERSION}"-"$1".tar.zst
+ }
+ 
+ amd64(){
+@@ -71,8 +72,12 @@ arm64(){
+ }
+ 
+ main() {
+-  amd64
+-  arm64
++  case "${ARCH:-all}" in
++    amd64) amd64 ;;
++    arm64) arm64 ;;
++    all) amd64; arm64 ;;
++    *) echo "unsupported ARCH: ${ARCH}; expected amd64, arm64 or all" >&2; exit 1 ;;
++  esac
+ }
+ 
+ main "$@"
+diff --git a/package-scripts/sync-cnb-from-tos.sh b/package-scripts/sync-cnb-from-tos.sh
+index 4c19263..ac87fff 100755
+--- a/package-scripts/sync-cnb-from-tos.sh
++++ b/package-scripts/sync-cnb-from-tos.sh
+@@ -1,46 +1,5 @@
+-#!/bin/bash
+-
++#!/usr/bin/env bash
++# Compatibility entry point. Never recursively sync the mutable TOS CNB prefix.
+ set -euo pipefail
+-
+-if [ ! -f tosutil ]; then
+-  wget -q https://m645b3e1bb36e-mrap.mrap.accesspoint.tos-global.volces.com/linux/amd64/tosutil  -O tosutil
+-  chmod +x tosutil
+-fi
+-
+-# Configure TOS CLI with the provided credentials and endpoint
+-./tosutil config -i "$TOS_ACCESS_KEY" -k "$TOS_SECRET_KEY" -e tos-cn-beijing.volces.com -re cn-beijing
+-
+-# 1. Download the whole CNB prefix from TOS to ./cnb/...
+-./tosutil cp "tos://buildpack/cnb" "./" -r -f
+-
+-[ -d ./cnb ] || {
+-  echo "cnb directory not found after sync" >&2
+-  exit 1
+-}
+-
+-package_arch() {
+-  local arch="$1"
+-  shift
+-  local package="cnb-packages-${arch}.tar.zst"
+-  local exclude_args=()
+-  local pattern
+-
+-  for pattern in "$@"; do
+-    exclude_args+=("--exclude=${pattern}")
+-  done
+-
+-  tar "${exclude_args[@]}" -cf - -C ./cnb . | zstd -T0 -19 -o "$package"
+-}
+-
+-upload_package() {
+-  local package="$1"
+-  ./tosutil cp "$package" "tos://rainbond-pkg/roi/$package"
+-}
+-
+-# 2. Package both architectures from the same synced tree.
+-package_arch amd64 '*arm64*' '*aarch64*'
+-package_arch arm64 '*amd64*' '*x86_64*' '*linux-x64*'
+-
+-# 3. Upload the packed files back to TOS.
+-upload_package cnb-packages-amd64.tar.zst
+-upload_package cnb-packages-arm64.tar.zst
++script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
++exec bash "$script_dir/prepare-cnb-release.sh" "$@"
+diff --git a/package-scripts/systemd/README.md b/package-scripts/systemd/README.md
+index 8b6d0ae..bf579a9 100644
+--- a/package-scripts/systemd/README.md
++++ b/package-scripts/systemd/README.md
+@@ -3,7 +3,9 @@
+ 发布新版本后，打包机自动打 amd64、arm64、all 三个离线包，通过火山云内网上传到 TOS。
+ 
+ - 机器：火山云北京区 `115.190.73.228`，用 systemd timer 运行，每 30 分钟查一次 GitHub 最新 release。
+-- 只处理最新版本里还不存在的包，不会覆盖已有的包，也不会补旧版本。
++- 只处理最新版本里还不存在的平台包，不会覆盖已有的包，也不会补旧版本。
++- 即使平台包已经齐全，仍检查同一 release 的 CNB 清单校验值和双架构依赖、完整镜像索引包的公开大小；缺少清单或任何包不可达都会报失败。下载和安装时仍须逐文件校验 SHA256，HEAD 检查不代表已校验完整内容。
++- 每轮从一个固定 ROI commit 获取辅助脚本，避免包装脚本与 CNB 检查脚本来自不同版本。无需额外下载数十 GB CNB 包到打包机。
+ - 日志：`journalctl -u rainbond-offline-watch`。
+ - 群通知：包上传完成、连续失败超过 1 小时（只发一次）、失败后恢复。
+ 
+diff --git a/pkg/packages/cnb_network.go b/pkg/packages/cnb_network.go
+new file mode 100644
+index 0000000..6532dd7
+--- /dev/null
++++ b/pkg/packages/cnb_network.go
+@@ -0,0 +1,96 @@
++package packages
++
++import (
++	"context"
++	"fmt"
++	"net"
++	"net/http"
++	"net/netip"
++	"net/url"
++	"strings"
++	"time"
++)
++
++var cnbNonPublicRanges = []netip.Prefix{
++	netip.MustParsePrefix("0.0.0.0/8"), netip.MustParsePrefix("100.64.0.0/10"),
++	netip.MustParsePrefix("192.0.0.0/24"), netip.MustParsePrefix("192.0.2.0/24"),
++	netip.MustParsePrefix("198.18.0.0/15"), netip.MustParsePrefix("198.51.100.0/24"),
++	netip.MustParsePrefix("203.0.113.0/24"), netip.MustParsePrefix("240.0.0.0/4"),
++	netip.MustParsePrefix("2001:db8::/32"),
++}
++
++func cnbPublicIP(ip net.IP) bool {
++	addr, ok := netip.AddrFromSlice(ip)
++	if !ok {
++		return false
++	}
++	addr = addr.Unmap()
++	if !addr.IsGlobalUnicast() || addr.IsPrivate() || addr.IsLoopback() || addr.IsLinkLocalUnicast() {
++		return false
++	}
++	for _, prefix := range cnbNonPublicRanges {
++		if prefix.Contains(addr) {
++			return false
++		}
++	}
++	return true
++}
++func validateCNBDownloadURL(raw string) error {
++	u, err := url.Parse(raw)
++	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.Fragment != "" {
++		return fmt.Errorf("CNB download requires HTTPS without credentials or fragments")
++	}
++	if ip := net.ParseIP(u.Hostname()); ip != nil && !cnbPublicIP(ip) {
++		return fmt.Errorf("CNB download destination must be public")
++	}
++	return nil
++}
++
++// Resolve once and dial the validated addresses directly, preventing DNS
++// rebinding between a preflight lookup and the actual HTTPS connection.
++func dialCNBPublic(ctx context.Context, network, address string, resolve func(context.Context, string) ([]net.IPAddr, error), dial func(context.Context, string, string) (net.Conn, error)) (net.Conn, error) {
++	host, port, err := net.SplitHostPort(address)
++	if err != nil {
++		return nil, err
++	}
++	addresses, err := resolve(ctx, host)
++	if err != nil {
++		return nil, err
++	}
++	if len(addresses) == 0 {
++		return nil, fmt.Errorf("CNB destination has no addresses")
++	}
++	for _, a := range addresses {
++		if !cnbPublicIP(a.IP) {
++			return nil, fmt.Errorf("CNB destination resolves to a non-public address")
++		}
++	}
++	var last error
++	for _, a := range addresses {
++		conn, err := dial(ctx, network, net.JoinHostPort(a.IP.String(), port))
++		if err == nil {
++			return conn, nil
++		}
++		last = err
++	}
++	return nil, last
++}
++func newCNBHTTPClient(timeout time.Duration) *http.Client {
++	dialer := &net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second}
++	transport := &http.Transport{Proxy: nil, ForceAttemptHTTP2: true, TLSHandshakeTimeout: 30 * time.Second, ResponseHeaderTimeout: 120 * time.Second,
++		DialContext: func(ctx context.Context, network, address string) (net.Conn, error) {
++			return dialCNBPublic(ctx, network, address, net.DefaultResolver.LookupIPAddr, dialer.DialContext)
++		}}
++	return &http.Client{Timeout: timeout, Transport: transport, CheckRedirect: func(req *http.Request, via []*http.Request) error {
++		if len(via) >= 10 {
++			return fmt.Errorf("too many CNB redirects")
++		}
++		// No ambient authorization is ever needed for public snapshot artifacts.
++		for key := range req.Header {
++			if strings.EqualFold(key, "Authorization") || strings.EqualFold(key, "Proxy-Authorization") {
++				req.Header.Del(key)
++			}
++		}
++		return validateCNBDownloadURL(req.URL.String())
++	}}
++}
+diff --git a/pkg/packages/cnb_network_test.go b/pkg/packages/cnb_network_test.go
+new file mode 100644
+index 0000000..14fecc6
+--- /dev/null
++++ b/pkg/packages/cnb_network_test.go
+@@ -0,0 +1,50 @@
++package packages
++
++import (
++	"context"
++	"net"
++	"net/http"
++	"testing"
++)
++
++func TestCNBDownloadsRejectPrivateOrCredentialDestinations(t *testing.T) {
++	for _, raw := range []string{"http://example.invalid/archive", "https://127.0.0.1/archive", "https://[::1]/archive", "https://169.254.169.254/archive", "https://10.0.0.1/archive", "https://100.64.0.1/archive", "https://user:pass@example.invalid/archive", "https://example.invalid/archive#fragment"} {
++		if err := validateCNBDownloadURL(raw); err == nil {
++			t.Fatalf("unsafe URL accepted: %s", raw)
++		}
++	}
++	for _, raw := range []string{"https://github.com/goodrain/rainbond/releases/download/v1/asset", "https://release-assets.githubusercontent.com/archive?signature=example"} {
++		if err := validateCNBDownloadURL(raw); err != nil {
++			t.Fatal(err)
++		}
++	}
++}
++
++func TestCNBDownloadsRejectMixedPublicPrivateDNSBeforeDial(t *testing.T) {
++	dialed := false
++	resolve := func(context.Context, string) ([]net.IPAddr, error) {
++		return []net.IPAddr{{IP: net.ParseIP("1.1.1.1")}, {IP: net.ParseIP("127.0.0.1")}}, nil
++	}
++	dial := func(context.Context, string, string) (net.Conn, error) { dialed = true; return nil, nil }
++	if _, err := dialCNBPublic(context.Background(), "tcp", "example.invalid:443", resolve, dial); err == nil {
++		t.Fatal("private DNS answer accepted")
++	}
++	if dialed {
++		t.Fatal("request dialed before validating all DNS addresses")
++	}
++}
++
++func TestCNBClientRedirectRechecksHTTPSAndDisablesProxyCredentials(t *testing.T) {
++	client := newCNBHTTPClient(0)
++	if client.Transport.(*http.Transport).Proxy != nil {
++		t.Fatal("CNB download inherits ambient proxy configuration")
++	}
++	request, _ := http.NewRequest("GET", "http://example.invalid/redirect", nil)
++	if err := client.CheckRedirect(request, []*http.Request{{}}); err == nil {
++		t.Fatal("HTTP redirect accepted")
++	}
++	request, _ = http.NewRequest("GET", "https://127.0.0.1/private", nil)
++	if err := client.CheckRedirect(request, []*http.Request{{}}); err == nil {
++		t.Fatal("private redirect accepted")
++	}
++}
+diff --git a/pkg/packages/cnb_release.go b/pkg/packages/cnb_release.go
+new file mode 100644
+index 0000000..2e119cc
+--- /dev/null
++++ b/pkg/packages/cnb_release.go
+@@ -0,0 +1,180 @@
++package packages
++
++import (
++	"crypto/sha256"
++	"encoding/hex"
++	"encoding/json"
++	"fmt"
++	"os"
++	"path/filepath"
++	"regexp"
++	"strings"
++)
++
++var cnbReleasePattern = regexp.MustCompile(`^v[0-9]+\.[0-9]+\.[0-9]+-release$`)
++var cnbSHA256Pattern = regexp.MustCompile(`^[0-9a-f]{64}$`)
++var cnbImagePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9.:-]*/[a-z0-9._/-]+:[A-Za-z0-9_][A-Za-z0-9_.-]*@sha256:[0-9a-f]{64}$`)
++var cnbPackageNamePattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,199}$`)
++
++// CNBRelease is the immutable release manifest shipped next to offline packages.
++// Its checksum protects integrity; publisher authenticity depends on the trusted
++// source used to acquire the manifest (or an externally pinned checksum).
++type CNBRelease struct {
++	SchemaVersion  int                          `json:"schema_version"`
++	Release        string                       `json:"release"`
++	Images         map[string]string            `json:"images"`
++	ImagesByArch   map[string]map[string]string `json:"images_by_arch,omitempty"`
++	Packages       []CNBReleasePackage          `json:"packages"`
++	rawManifest    []byte
++	ManifestSHA256 string `json:"-"`
++}
++
++type CNBReleasePackage struct {
++	Name         string `json:"name"`
++	URL          string `json:"url"`
++	SHA256       string `json:"sha256"`
++	Architecture string `json:"architecture"`
++	Kind         string `json:"kind"`
++}
++
++// LoadCNBRelease never silently falls back when present metadata is invalid.
++func LoadCNBRelease(dir, expectedRelease string) (*CNBRelease, error) {
++	path := filepath.Join(dir, "cnb-release.json")
++	data, err := os.ReadFile(path)
++	if err != nil {
++		return nil, err
++	}
++	if len(data) > 4*1024*1024 {
++		return nil, fmt.Errorf("CNB release manifest is too large")
++	}
++	checksum, err := os.ReadFile(path + ".sha256")
++	if err != nil {
++		return nil, fmt.Errorf("CNB release checksum: %w", err)
++	}
++	parts := strings.Fields(string(checksum))
++	if len(parts) < 1 || len(parts) > 2 || !cnbSHA256Pattern.MatchString(parts[0]) || (len(parts) == 2 && strings.TrimPrefix(parts[1], "*") != "cnb-release.json") {
++		return nil, fmt.Errorf("invalid CNB release checksum")
++	}
++	sum := sha256.Sum256(data)
++	if hex.EncodeToString(sum[:]) != parts[0] {
++		return nil, fmt.Errorf("CNB release manifest SHA256 mismatch")
++	}
++	var release CNBRelease
++	if err := json.Unmarshal(data, &release); err != nil {
++		return nil, fmt.Errorf("parse CNB release: %w", err)
++	}
++	release.ManifestSHA256 = parts[0]
++	release.rawManifest = data
++	if err := release.Validate(expectedRelease); err != nil {
++		return nil, err
++	}
++	return &release, nil
++}
++
++func (r *CNBRelease) Validate(expectedRelease string) error {
++	if r.SchemaVersion != 1 || !cnbReleasePattern.MatchString(r.Release) || r.Release != expectedRelease {
++		return fmt.Errorf("CNB release does not match expected schema/release %s", expectedRelease)
++	}
++	if r.Images["builder"] == "" || r.Images["run"] == "" {
++		return fmt.Errorf("CNB release requires builder and run images")
++	}
++	if (r.Images["php_builder"] == "") != (r.Images["php_run"] == "") {
++		return fmt.Errorf("CNB PHP builder/run must be paired")
++	}
++	for role, ref := range r.Images {
++		switch role {
++		case "builder", "run", "php_builder", "php_run", "buildkit":
++		default:
++			return fmt.Errorf("unknown CNB image role %q", role)
++		}
++		if !cnbImagePattern.MatchString(ref) {
++			return fmt.Errorf("invalid digest-pinned CNB image %s", role)
++		}
++		tag := strings.Split(ref, "@")[0]
++		tag = tag[strings.LastIndex(tag, ":")+1:]
++		if tag == "latest" || tag == "main" || tag == "master" {
++			return fmt.Errorf("mutable CNB image tag is not allowed")
++		}
++	}
++	for arch, images := range r.ImagesByArch {
++		if arch != "amd64" && arch != "arm64" {
++			return fmt.Errorf("unsupported CNB image architecture")
++		}
++		if images["builder"] == "" || images["run"] == "" {
++			return fmt.Errorf("CNB architecture requires builder/run images")
++		}
++		for role, ref := range images {
++			if _, ok := r.Images[role]; !ok || !cnbImagePattern.MatchString(ref) {
++				return fmt.Errorf("invalid CNB architecture image %s", role)
++			}
++		}
++	}
++	names, selectors := map[string]bool{}, map[string]bool{}
++	for _, p := range r.Packages {
++		if !cnbPackageNamePattern.MatchString(p.Name) || strings.Contains(p.Name, "..") || (!strings.HasSuffix(p.Name, ".tar.gz") && !strings.HasSuffix(p.Name, ".tar.zst")) {
++			return fmt.Errorf("unsafe CNB package filename")
++		}
++		if names[p.Name] {
++			return fmt.Errorf("duplicate CNB package filename")
++		}
++		names[p.Name] = true
++		if p.Kind != "images" && p.Kind != "dependencies" {
++			return fmt.Errorf("unsupported CNB package kind")
++		}
++		if p.Architecture != "amd64" && p.Architecture != "arm64" && p.Architecture != "all" {
++			return fmt.Errorf("unsupported CNB package architecture")
++		}
++		selector := p.Kind + "/" + p.Architecture
++		if selectors[selector] {
++			return fmt.Errorf("duplicate CNB package kind/architecture")
++		}
++		selectors[selector] = true
++		if !cnbSHA256Pattern.MatchString(p.SHA256) {
++			return fmt.Errorf("CNB package requires SHA256")
++		}
++		if err := validateCNBDownloadURL(p.URL); err != nil {
++			return err
++		}
++	}
++	if len(r.Packages) == 0 {
++		return fmt.Errorf("CNB release has no offline packages")
++	}
++	return nil
++}
++
++func (r *CNBRelease) Package(kind, arch string) (*CNBReleasePackage, error) {
++	var found *CNBReleasePackage
++	for i := range r.Packages {
++		p := &r.Packages[i]
++		if p.Kind == kind && (p.Architecture == arch || p.Architecture == "all") {
++			if found != nil {
++				return nil, fmt.Errorf("ambiguous CNB %s package for %s", kind, arch)
++			}
++			found = p
++		}
++	}
++	if found == nil {
++		return nil, fmt.Errorf("CNB %s package for %s is absent from fixed release", kind, arch)
++	}
++	return found, nil
++}
++
++func (r *CNBRelease) VerifyPackage(dir string, p CNBReleasePackage) error {
++	path := filepath.Join(dir, p.Name)
++	info, err := os.Lstat(path)
++	if err != nil {
++		return err
++	}
++	if !info.Mode().IsRegular() {
++		return fmt.Errorf("CNB package is not a regular file")
++	}
++	return (&Package{SHA256: p.SHA256}).VerifyFile(path)
++}
++
++// ImagesForArch uses child-manifest digests when supplied by the release.
++func (r *CNBRelease) ImagesForArch(arch string) map[string]string {
++	if images := r.ImagesByArch[arch]; len(images) > 0 {
++		return images
++	}
++	return r.Images
++}
+diff --git a/pkg/packages/cnb_release_download.go b/pkg/packages/cnb_release_download.go
+new file mode 100644
+index 0000000..21e52bf
+--- /dev/null
++++ b/pkg/packages/cnb_release_download.go
+@@ -0,0 +1,153 @@
++package packages
++
++import (
++	"crypto/sha256"
++	"encoding/hex"
++	"encoding/json"
++	"fmt"
++	"io"
++	"net/http"
++	"os"
++	"path/filepath"
++	"strings"
++	"time"
++)
++
++// FetchCNBRelease gets a fixed GitHub release attachment, never latest/main.
++func FetchCNBRelease(release string) (*CNBRelease, error) {
++	if !cnbReleasePattern.MatchString(release) {
++		return nil, fmt.Errorf("CNB download requires a fixed vX.Y.Z-release tag")
++	}
++	client := newCNBHTTPClient(2 * time.Minute)
++	base := "https://github.com/goodrain/rainbond/releases/download/" + release
++	return fetchCNBRelease(client, base, release)
++}
++
++func fetchCNBRelease(client *http.Client, base, release string) (*CNBRelease, error) {
++	read := func(name string, limit int64) ([]byte, error) {
++		resp, err := client.Get(base + "/" + name)
++		if err != nil {
++			return nil, err
++		}
++		defer resp.Body.Close()
++		if resp.StatusCode != http.StatusOK {
++			return nil, fmt.Errorf("CNB release attachment %s returned HTTP %d", name, resp.StatusCode)
++		}
++		data, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
++		if err != nil {
++			return nil, err
++		}
++		if int64(len(data)) > limit {
++			return nil, fmt.Errorf("CNB release metadata too large")
++		}
++		return data, nil
++	}
++	checksum, err := read("cnb-release.json.sha256", 512)
++	if err != nil {
++		return nil, err
++	}
++	parts := strings.Fields(string(checksum))
++	if len(parts) < 1 || len(parts) > 2 || !cnbSHA256Pattern.MatchString(parts[0]) || (len(parts) == 2 && strings.TrimPrefix(parts[1], "*") != "cnb-release.json") {
++		return nil, fmt.Errorf("invalid CNB release checksum")
++	}
++	data, err := read("cnb-release.json", 4*1024*1024)
++	if err != nil {
++		return nil, err
++	}
++	hash := sha256.Sum256(data)
++	if hex.EncodeToString(hash[:]) != parts[0] {
++		return nil, fmt.Errorf("CNB release manifest SHA256 mismatch")
++	}
++	var r CNBRelease
++	if err := json.Unmarshal(data, &r); err != nil {
++		return nil, err
++	}
++	if err := r.Validate(release); err != nil {
++		return nil, err
++	}
++	r.ManifestSHA256 = parts[0]
++	r.rawManifest = data
++	return &r, nil
++}
++
++// DownloadPackages requires one complete index archive plus native dependency
++// archives. Mixed-arch nodes must never race to overwrite the same image tag.
++func (r *CNBRelease) DownloadPackages(arch string) ([]Package, error) {
++	if arch != "amd64" && arch != "arm64" && arch != "all" {
++		return nil, fmt.Errorf("invalid CNB download architecture")
++	}
++	images, err := r.Package("images", "all")
++	if err != nil {
++		return nil, err
++	}
++	selected := []CNBReleasePackage{*images}
++	arches := []string{arch}
++	if arch == "all" {
++		arches = []string{"amd64", "arm64"}
++	}
++	names := map[string]bool{images.Name: true}
++	for _, a := range arches {
++		p, err := r.Package("dependencies", a)
++		if err != nil {
++			return nil, err
++		}
++		if !names[p.Name] {
++			selected = append(selected, *p)
++			names[p.Name] = true
++		}
++	}
++	packages := make([]Package, 0, len(selected))
++	for _, p := range selected {
++		packages = append(packages, Package{Name: p.Name, Component: "sourcebuild", Version: r.Release, Arch: p.Architecture, URLs: []string{p.URL}, SHA256: p.SHA256, LocalPath: p.Name, Required: true})
++	}
++	return packages, nil
++}
++
++// CheckDestination prevents mixing releases in one offline directory.
++func (r *CNBRelease) CheckDestination(dir string) error {
++	path := filepath.Join(dir, "cnb-release.json")
++	existing, err := os.ReadFile(path)
++	if os.IsNotExist(err) {
++		return nil
++	}
++	if err != nil {
++		return err
++	}
++	hash := sha256.Sum256(existing)
++	if hex.EncodeToString(hash[:]) != r.ManifestSHA256 {
++		return fmt.Errorf("offline directory contains another CNB release; use a new output directory")
++	}
++	return nil
++}
++
++// Save records the original manifest only after all package downloads succeed.
++func (r *CNBRelease) Save(dir string) error {
++	if len(r.rawManifest) == 0 {
++		return fmt.Errorf("CNB release has no verified original manifest")
++	}
++	if err := r.CheckDestination(dir); err != nil {
++		return err
++	}
++	if err := os.MkdirAll(dir, 0755); err != nil {
++		return err
++	}
++	write := func(name string, data []byte) error {
++		f, err := os.CreateTemp(dir, ".cnb-release-")
++		if err != nil {
++			return err
++		}
++		defer os.Remove(f.Name())
++		if _, err := f.Write(data); err != nil {
++			f.Close()
++			return err
++		}
++		if err := f.Close(); err != nil {
++			return err
++		}
++		return os.Rename(f.Name(), filepath.Join(dir, name))
++	}
++	if err := write("cnb-release.json.sha256", []byte(r.ManifestSHA256+"  cnb-release.json\n")); err != nil {
++		return err
++	}
++	return write("cnb-release.json", r.rawManifest)
++}
+diff --git a/pkg/packages/cnb_release_download_test.go b/pkg/packages/cnb_release_download_test.go
+new file mode 100644
+index 0000000..85e45a4
+--- /dev/null
++++ b/pkg/packages/cnb_release_download_test.go
+@@ -0,0 +1,70 @@
++package packages
++
++import (
++	"crypto/sha256"
++	"encoding/hex"
++	"encoding/json"
++	"io"
++	"net/http"
++	"os"
++	"path/filepath"
++	"strings"
++	"testing"
++)
++
++type releaseRoundTripper func(*http.Request) (*http.Response, error)
++
++func (f releaseRoundTripper) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
++func TestFetchCNBReleaseVerifiesChecksumAndSavesOriginal(t *testing.T) {
++	_, data := releaseFixture(t)
++	raw, _ := json.Marshal(data)
++	sum := sha256.Sum256(raw)
++	client := &http.Client{Transport: releaseRoundTripper(func(r *http.Request) (*http.Response, error) {
++		body := string(raw)
++		if strings.HasSuffix(r.URL.Path, ".sha256") {
++			body = hex.EncodeToString(sum[:]) + "  cnb-release.json\n"
++		}
++		return &http.Response{StatusCode: 200, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(body)), Request: r}, nil
++	})}
++	release, err := fetchCNBRelease(client, "https://example.invalid/releases/download/v6.12.0-release", "v6.12.0-release")
++	if err != nil {
++		t.Fatal(err)
++	}
++	dir := t.TempDir()
++	if err := release.Save(dir); err != nil {
++		t.Fatal(err)
++	}
++	installed, err := os.ReadFile(filepath.Join(dir, "cnb-release.json"))
++	if err != nil {
++		t.Fatal(err)
++	}
++	if string(installed) != string(raw) {
++		t.Fatal("original manifest bytes changed")
++	}
++	if _, err := LoadCNBRelease(dir, "v6.12.0-release"); err != nil {
++		t.Fatal(err)
++	}
++}
++func TestFetchCNBReleaseRejectsMissingOrCorruptedAttachments(t *testing.T) {
++	for _, kind := range []string{"missing", "corrupt", "wrong-checksum-name"} {
++		t.Run(kind, func(t *testing.T) {
++			client := &http.Client{Transport: releaseRoundTripper(func(r *http.Request) (*http.Response, error) {
++				status := 200
++				body := "{}"
++				if kind == "missing" {
++					status = 404
++				}
++				if strings.HasSuffix(r.URL.Path, ".sha256") {
++					body = strings.Repeat("a", 64) + "  cnb-release.json"
++					if kind == "wrong-checksum-name" {
++						body = strings.Repeat("a", 64) + "  another.json"
++					}
++				}
++				return &http.Response{StatusCode: status, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(body)), Request: r}, nil
++			})}
++			if _, err := fetchCNBRelease(client, "https://example.invalid/releases/download/v6.12.0-release", "v6.12.0-release"); err == nil {
++				t.Fatal("bad attachment accepted")
++			}
++		})
++	}
++}
+diff --git a/pkg/packages/cnb_release_test.go b/pkg/packages/cnb_release_test.go
+new file mode 100644
+index 0000000..bc04890
+--- /dev/null
++++ b/pkg/packages/cnb_release_test.go
+@@ -0,0 +1,137 @@
++package packages
++
++import (
++	"crypto/sha256"
++	"encoding/hex"
++	"encoding/json"
++	"os"
++	"path/filepath"
++	"strings"
++	"testing"
++)
++
++func releaseFixture(t *testing.T) (string, map[string]interface{}) {
++	t.Helper()
++	dir := t.TempDir()
++	payload := []byte("archive")
++	digest := sha256.Sum256(payload)
++	entries := []map[string]string{}
++	for _, arch := range []string{"amd64", "arm64"} {
++		for _, kind := range []string{"images", "dependencies"} {
++			name := "cnb-" + kind + "-" + arch + ".tar.gz"
++			if err := os.WriteFile(filepath.Join(dir, name), payload, 0600); err != nil {
++				t.Fatal(err)
++			}
++			entries = append(entries, map[string]string{"name": name, "kind": kind, "architecture": arch, "url": "https://example.invalid/releases/snapshot/" + name, "sha256": hex.EncodeToString(digest[:])})
++		}
++	}
++	return dir, map[string]interface{}{"schema_version": 1, "release": "v6.12.0-release", "images": map[string]string{"builder": "registry.example.invalid/builder:v1@sha256:" + strings.Repeat("a", 64), "run": "registry.example.invalid/run:v1@sha256:" + strings.Repeat("b", 64), "buildkit": "registry.example.invalid/buildkit:v1@sha256:" + strings.Repeat("c", 64)}, "packages": entries}
++}
++func writeReleaseFixture(t *testing.T, dir string, data map[string]interface{}) {
++	t.Helper()
++	raw, err := json.Marshal(data)
++	if err != nil {
++		t.Fatal(err)
++	}
++	if err := os.WriteFile(filepath.Join(dir, "cnb-release.json"), raw, 0600); err != nil {
++		t.Fatal(err)
++	}
++	digest := sha256.Sum256(raw)
++	if err := os.WriteFile(filepath.Join(dir, "cnb-release.json.sha256"), []byte(hex.EncodeToString(digest[:])+"  cnb-release.json\n"), 0600); err != nil {
++		t.Fatal(err)
++	}
++}
++func TestLoadCNBReleaseSelectsVerifiedArchitecturePackages(t *testing.T) {
++	dir, data := releaseFixture(t)
++	writeReleaseFixture(t, dir, data)
++	release, err := LoadCNBRelease(dir, "v6.12.0-release")
++	if err != nil {
++		t.Fatal(err)
++	}
++	pkg, err := release.Package("dependencies", "arm64")
++	if err != nil {
++		t.Fatal(err)
++	}
++	if pkg.Name != "cnb-dependencies-arm64.tar.gz" {
++		t.Fatal(pkg.Name)
++	}
++	if err := release.VerifyPackage(dir, *pkg); err != nil {
++		t.Fatal(err)
++	}
++	if len(release.Images) != 3 {
++		t.Fatalf("optional buildkit lost: %+v", release.Images)
++	}
++}
++func TestLoadCNBReleaseRejectsInvalidMetadata(t *testing.T) {
++	for _, field := range []string{"release", "schema", "image", "traversal", "sha", "duplicate"} {
++		t.Run(field, func(t *testing.T) {
++			dir, data := releaseFixture(t)
++			switch field {
++			case "release":
++				data["release"] = "v6.11.0-release"
++			case "schema":
++				data["schema_version"] = 2
++			case "image":
++				data["images"].(map[string]string)["builder"] = "registry.example.invalid/builder:latest"
++			case "traversal":
++				data["packages"].([]map[string]string)[0]["name"] = "../escape.tar.gz"
++			case "sha":
++				data["packages"].([]map[string]string)[0]["sha256"] = ""
++			case "duplicate":
++				entries := data["packages"].([]map[string]string)
++				data["packages"] = append(entries, entries[0])
++			}
++			writeReleaseFixture(t, dir, data)
++			if _, err := LoadCNBRelease(dir, "v6.12.0-release"); err == nil {
++				t.Fatal("invalid manifest accepted")
++			}
++		})
++	}
++}
++func TestLoadCNBReleaseRejectsTamperedManifestAndPackage(t *testing.T) {
++	dir, data := releaseFixture(t)
++	writeReleaseFixture(t, dir, data)
++	if err := os.WriteFile(filepath.Join(dir, "cnb-release.json.sha256"), []byte(strings.Repeat("0", 64)), 0600); err != nil {
++		t.Fatal(err)
++	}
++	if _, err := LoadCNBRelease(dir, "v6.12.0-release"); err == nil {
++		t.Fatal("manifest tamper accepted")
++	}
++	writeReleaseFixture(t, dir, data)
++	release, err := LoadCNBRelease(dir, "v6.12.0-release")
++	if err != nil {
++		t.Fatal(err)
++	}
++	pkg, _ := release.Package("images", "amd64")
++	if err := os.WriteFile(filepath.Join(dir, pkg.Name), []byte("tampered"), 0600); err != nil {
++		t.Fatal(err)
++	}
++	if err := release.VerifyPackage(dir, *pkg); err == nil {
++		t.Fatal("package tamper accepted")
++	}
++}
++
++func TestCNBReleaseDownloadPackagesRequiresOneCompleteIndex(t *testing.T) {
++	_, data := releaseFixture(t)
++	raw, _ := json.Marshal(data)
++	var release CNBRelease
++	json.Unmarshal(raw, &release)
++	if _, err := release.DownloadPackages("all"); err == nil {
++		t.Fatal("single-platform images accepted")
++	}
++	release.Packages = append(release.Packages[:0], CNBReleasePackage{Name: "cnb-images-all.tar.gz", Kind: "images", Architecture: "all", SHA256: strings.Repeat("a", 64), URL: "https://example.invalid/releases/snapshot/images.tar.gz"},
++		CNBReleasePackage{Name: "cnb-packages-amd64.tar.gz", Kind: "dependencies", Architecture: "amd64", SHA256: strings.Repeat("b", 64), URL: "https://example.invalid/releases/snapshot/amd64.tar.gz"},
++		CNBReleasePackage{Name: "cnb-packages-arm64.tar.gz", Kind: "dependencies", Architecture: "arm64", SHA256: strings.Repeat("c", 64), URL: "https://example.invalid/releases/snapshot/arm64.tar.gz"})
++	pkgs, err := release.DownloadPackages("all")
++	if err != nil {
++		t.Fatal(err)
++	}
++	if len(pkgs) != 3 {
++		t.Fatalf("packages=%+v", pkgs)
++	}
++	for _, p := range pkgs {
++		if !p.Required || p.SHA256 == "" || p.Version != "v6.12.0-release" {
++			t.Fatalf("unverified package %+v", p)
++		}
++	}
++}
+diff --git a/pkg/packages/downloader.go b/pkg/packages/downloader.go
+index b4aa0e8..ec617e1 100644
+--- a/pkg/packages/downloader.go
++++ b/pkg/packages/downloader.go
+@@ -29,8 +29,8 @@ type DownloadResult struct {
+ func NewDownloader(outputDir string) *Downloader {
+ 	return &Downloader{
+ 		outputDir: outputDir,
+-		retries:   3,                 // 默认重试3次
+-		timeout:   30 * time.Minute,  // 默认超时30分钟
++		retries:   3,                // 默认重试3次
++		timeout:   30 * time.Minute, // 默认超时30分钟
+ 	}
+ }
+ 
+@@ -79,7 +79,7 @@ func (d *Downloader) DownloadPackage(pkg *Package) error {
+ 	for _, url := range pkg.URLs {
+ 		fmt.Printf("%s\n", pkg.Name)
+ 
+-		err := d.downloadWithRetry(url, destPath)
++		err := d.downloadWithRetry(url, destPath, pkg.Component == "sourcebuild" && pkg.SHA256 != "")
+ 		if err == nil {
+ 			// 下载成功，验证文件
+ 			if pkg.SHA256 != "" {
+@@ -111,7 +111,7 @@ func (d *Downloader) DownloadPackage(pkg *Package) error {
+ }
+ 
+ // downloadWithRetry 带重试的下载
+-func (d *Downloader) downloadWithRetry(url, dest string) error {
++func (d *Downloader) downloadWithRetry(url, dest string, fixedCNB ...bool) error {
+ 	var lastErr error
+ 
+ 	for i := 0; i < d.retries; i++ {
+@@ -120,7 +120,7 @@ func (d *Downloader) downloadWithRetry(url, dest string) error {
+ 			time.Sleep(time.Second * time.Duration(i)) // 退避重试
+ 		}
+ 
+-		err := d.download(url, dest)
++		err := d.download(url, dest, fixedCNB...)
+ 		if err == nil {
+ 			return nil
+ 		}
+@@ -132,15 +132,15 @@ func (d *Downloader) downloadWithRetry(url, dest string) error {
+ }
+ 
+ // download 执行实际下载
+-func (d *Downloader) download(url, dest string) error {
++func (d *Downloader) download(url, dest string, fixedCNB ...bool) error {
+ 	// 先尝试使用 HTTP/2（默认行为）
+-	err := d.downloadWithHTTPVersion(url, dest, false)
++	err := d.downloadWithHTTPVersion(url, dest, false, fixedCNB...)
+ 	if err != nil {
+ 		// 如果是 stream error，尝试降级到 HTTP/1.1
+ 		errStr := err.Error()
+ 		if strings.Contains(errStr, "stream error") || strings.Contains(errStr, "INTERNAL_ERROR") {
+ 			logger.Log.Warnf("HTTP/2 stream error detected, falling back to HTTP/1.1")
+-			return d.downloadWithHTTPVersion(url, dest, true)
++			return d.downloadWithHTTPVersion(url, dest, true, fixedCNB...)
+ 		}
+ 		return err
+ 	}
+@@ -148,7 +148,7 @@ func (d *Downloader) download(url, dest string) error {
+ }
+ 
+ // downloadWithHTTPVersion 使用指定 HTTP 版本执行下载（支持断点续传）
+-func (d *Downloader) downloadWithHTTPVersion(url, dest string, forceHTTP1 bool) error {
++func (d *Downloader) downloadWithHTTPVersion(url, dest string, forceHTTP1 bool, fixedCNB ...bool) error {
+ 	tmpFile := dest + ".tmp"
+ 
+ 	// 检查是否有未完成的下载，获取已下载的字节数
+@@ -170,6 +170,16 @@ func (d *Downloader) downloadWithHTTPVersion(url, dest string, forceHTTP1 bool)
+ 		}
+ 	}
+ 
++	if len(fixedCNB) > 0 && fixedCNB[0] {
++		if err := validateCNBDownloadURL(url); err != nil {
++			return err
++		}
++		client = newCNBHTTPClient(d.timeout)
++		if forceHTTP1 {
++			client.Transport.(*http.Transport).ForceAttemptHTTP2 = false
++		}
++	}
++
+ 	// 发起请求
+ 	req, err := http.NewRequest("GET", url, nil)
+ 	if err != nil {
+@@ -339,10 +349,21 @@ func humanizeBytes(bytes int64) string {
+ 
+ // GetRemoteFileSize 获取远程文件大小（优先 HEAD 请求，失败则尝试 GET）
+ func (d *Downloader) GetRemoteFileSize(url string) (int64, error) {
++	return d.getRemoteFileSize(url, false)
++}
++
++func (d *Downloader) getRemoteFileSize(url string, fixedCNB bool) (int64, error) {
+ 	client := &http.Client{
+ 		Timeout: 10 * time.Second,
+ 	}
+ 
++	if fixedCNB {
++		if err := validateCNBDownloadURL(url); err != nil {
++			return 0, err
++		}
++		client = newCNBHTTPClient(10 * time.Second)
++	}
++
+ 	// 先尝试 HEAD 请求
+ 	req, err := http.NewRequest("HEAD", url, nil)
+ 	if err != nil {
+@@ -391,7 +412,7 @@ func (d *Downloader) FetchPackageSizes(packages []Package) {
+ 
+ 		// 否则获取远程文件大小
+ 		if len(pkg.URLs) > 0 {
+-			if size, err := d.GetRemoteFileSize(pkg.URLs[0]); err == nil && size > 0 {
++			if size, err := d.getRemoteFileSize(pkg.URLs[0], pkg.Component == "sourcebuild" && pkg.SHA256 != ""); err == nil && size > 0 {
+ 				pkg.Size = size
+ 			}
+ 		}
+diff --git a/scripts/download-cnb-release.py b/scripts/download-cnb-release.py
+new file mode 100644
+index 0000000..ba40e51
+--- /dev/null
++++ b/scripts/download-cnb-release.py
+@@ -0,0 +1,308 @@
++#!/usr/bin/env python3
++"""Fetch one immutable Rainbond CNB release and verify every selected archive.
++
++Only Python's standard library is required. The release manifest is published by
++Rainbond, not derived from a mutable TOS directory or a buildpack's main branch.
++A checksum fetched beside a GitHub asset provides transport/content integrity;
++it is not a publisher signature or an independent trust root.
++"""
++import argparse
++import hashlib
++import http.client
++import ipaddress
++import socket
++import ssl
++import json
++import os
++from pathlib import Path, PurePosixPath
++import re
++import shutil
++import tarfile
++import tempfile
++from urllib.parse import urlsplit
++from urllib.request import HTTPRedirectHandler, HTTPSHandler, ProxyHandler, Request, build_opener
++
++RELEASE = re.compile(r'v[0-9]+\.[0-9]+\.[0-9]+-release\Z')
++SHA256 = re.compile(r'[0-9a-f]{64}\Z')
++IMAGE = re.compile(r'[a-z0-9][a-z0-9.:-]*/[a-z0-9._/-]+:[A-Za-z0-9_][A-Za-z0-9_.-]*@sha256:[0-9a-f]{64}\Z')
++NAME = re.compile(r'[A-Za-z0-9][A-Za-z0-9_.-]{0,199}\Z')
++ARCHITECTURES = ('amd64', 'arm64')
++IMAGE_ROLES = {'builder', 'run', 'php_builder', 'php_run', 'buildkit'}
++
++
++def checked_url(url):
++    if not isinstance(url, str):
++        raise ValueError('package URL must be HTTPS')
++    parsed = urlsplit(url)
++    if (parsed.scheme != 'https' or not parsed.hostname or parsed.username or
++            parsed.password or parsed.fragment):
++        raise ValueError('package URL must be HTTPS without embedded credentials or fragments')
++    try:
++        address = ipaddress.ip_address(parsed.hostname)
++    except ValueError:
++        address = None
++    if address is not None and not address.is_global:
++        raise ValueError('CNB download destination must be public')
++    return url
++
++
++class PublicHTTPSConnection(http.client.HTTPSConnection):
++    """Dial only the public addresses actually verified by this lookup."""
++    def connect(self):
++        addresses = socket.getaddrinfo(self.host, self.port, type=socket.SOCK_STREAM)
++        if not addresses or any(not ipaddress.ip_address(row[4][0]).is_global for row in addresses):
++            raise ValueError('CNB download resolved to a non-public address')
++        last_error = None
++        for family, socktype, proto, _, address in addresses:
++            candidate = socket.socket(family, socktype, proto)
++            try:
++                candidate.settimeout(self.timeout)
++                candidate.connect(address)
++                self.sock = self._context.wrap_socket(candidate, server_hostname=self.host)
++                return
++            except OSError as error:
++                candidate.close()
++                last_error = error
++        raise OSError('could not connect to CNB download host') from last_error
++
++
++class PublicHTTPSHandler(HTTPSHandler):
++    def https_open(self, request):
++        return self.do_open(PublicHTTPSConnection, request, context=ssl.create_default_context())
++
++
++class HTTPSRedirects(HTTPRedirectHandler):
++    def redirect_request(self, request, fp, code, msg, headers, newurl):
++        checked_url(newurl)
++        return super().redirect_request(request, fp, code, msg, headers, newurl)
++
++
++def copy_https(url, destination):
++    request = Request(checked_url(url), headers={'User-Agent': 'rainbond-cnb-release-downloader/1'})
++    with build_opener(ProxyHandler({}), PublicHTTPSHandler(), HTTPSRedirects()).open(request, timeout=120) as response:
++        with destination.open('wb') as output:
++            shutil.copyfileobj(response, output, length=1024 * 1024)
++
++
++def read_https(url, limit):
++    request = Request(checked_url(url), headers={'User-Agent': 'rainbond-cnb-release-downloader/1'})
++    with build_opener(ProxyHandler({}), PublicHTTPSHandler(), HTTPSRedirects()).open(request, timeout=120) as response:
++        data = response.read(limit + 1)
++    if len(data) > limit:
++        raise ValueError('release metadata exceeds size limit')
++    return data
++
++
++def file_sha256(path):
++    digest = hashlib.sha256()
++    with path.open('rb') as source:
++        for block in iter(lambda: source.read(1024 * 1024), b''):
++            digest.update(block)
++    return digest.hexdigest()
++
++
++def parse_checksum(data):
++    parts = data.decode('ascii').strip().split()
++    if len(parts) not in (1, 2) or not SHA256.fullmatch(parts[0]):
++        raise ValueError('invalid manifest SHA256 sidecar')
++    if len(parts) == 2 and parts[1].lstrip('*') != 'cnb-release.json':
++        raise ValueError('manifest checksum names another file')
++    return parts[0]
++
++
++def validate_manifest(manifest, release, architecture):
++    if not isinstance(manifest, dict) or manifest.get('schema_version') != 1:
++        raise ValueError('unsupported CNB release schema_version')
++    if manifest.get('release') != release:
++        raise ValueError('manifest release does not match requested release')
++    images = manifest.get('images')
++    if not isinstance(images, dict) or not {'builder', 'run'} <= images.keys():
++        raise ValueError('manifest must provide builder and run image references')
++    if bool(images.get('php_builder')) != bool(images.get('php_run')):
++        raise ValueError('PHP builder and run images must be paired')
++    for role, image in images.items():
++        if role not in IMAGE_ROLES or not isinstance(image, str) or not IMAGE.fullmatch(image):
++            raise ValueError('invalid or unpinned image reference for ' + str(role))
++        if image.split('@', 1)[0].rsplit(':', 1)[1] in ('latest', 'main', 'master'):
++            raise ValueError('mutable image tag is not allowed')
++    by_arch = manifest.get('images_by_arch', {})
++    if not isinstance(by_arch, dict):
++        raise ValueError('images_by_arch must be an object')
++    for arch, arch_images in by_arch.items():
++        if arch not in ARCHITECTURES or not isinstance(arch_images, dict):
++            raise ValueError('invalid images_by_arch entry')
++        for role, image in arch_images.items():
++            if role not in IMAGE_ROLES or not isinstance(image, str) or not IMAGE.fullmatch(image):
++                raise ValueError('invalid architecture-pinned image reference')
++        if not {'builder', 'run'} <= arch_images.keys():
++            raise ValueError('architecture images must provide builder and run')
++    packages = manifest.get('packages')
++    if not isinstance(packages, list) or not packages:
++        raise ValueError('manifest must provide offline packages')
++    names, selectors = set(), set()
++    for package in packages:
++        if not isinstance(package, dict):
++            raise ValueError('invalid package record')
++        name = package.get('name', '')
++        if not isinstance(name, str) or not NAME.fullmatch(name) or '..' in name:
++            raise ValueError('unsafe package filename')
++        if not name.endswith(('.tar.gz', '.tar.zst')):
++            raise ValueError('package must be a tar.gz or tar.zst archive')
++        if name in names:
++            raise ValueError('duplicate package filename')
++        names.add(name)
++        selector = (package.get('kind'), package.get('architecture'))
++        if selector[0] not in ('images', 'dependencies') or selector[1] not in (*ARCHITECTURES, 'all'):
++            raise ValueError('unsupported package kind or architecture')
++        if selector in selectors:
++            raise ValueError('duplicate package kind/architecture')
++        selectors.add(selector)
++        if not isinstance(package.get('sha256'), str) or not SHA256.fullmatch(package['sha256']):
++            raise ValueError('package requires a SHA256 checksum')
++        checked_url(package.get('url'))
++    if ('images', 'all') not in selectors or any(kind == 'images' and arch != 'all' for kind, arch in selectors):
++        raise ValueError('release requires one complete all-platform image archive')
++    arches = ARCHITECTURES if architecture == 'all' else (architecture,)
++    selected = []
++    for arch in arches:
++        for kind in ('images', 'dependencies'):
++            matches = [p for p in packages if p['kind'] == kind and p['architecture'] in (arch, 'all')]
++            if len(matches) != 1:
++                raise ValueError('exactly one %s package is required for %s' % (kind, arch))
++            if matches[0] not in selected:
++                selected.append(matches[0])
++    return selected
++
++
++def validate_dependency_archive(path):
++    # tarfile in supported system Pythons understands gzip but not zstd. Keep
++    # zstd packages checksum verified; the remote installer validates listings.
++    if path.name.endswith('.zst'):
++        return
++    with tarfile.open(path, 'r:gz') as archive:
++        for member in archive:
++            name = PurePosixPath(member.name)
++            if (name.is_absolute() or '..' in name.parts or '\\' in member.name or
++                    not (member.isfile() or member.isdir())):
++                raise ValueError('unsafe archive member: ' + member.name)
++
++
++def atomic_write(destination, data):
++    fd, temp = tempfile.mkstemp(prefix='.cnb-metadata-', dir=destination.parent)
++    try:
++        with os.fdopen(fd, 'wb') as output:
++            output.write(data)
++        os.replace(temp, destination)
++    finally:
++        if os.path.exists(temp):
++            os.unlink(temp)
++
++
++def download_release(release, output_dir, architecture='all', *, manifest_file=None,
++                     manifest_sha256=None, copy_url=copy_https):
++    if not RELEASE.fullmatch(release):
++        raise ValueError('expected a fixed release tag vX.Y.Z-release')
++    if architecture not in (*ARCHITECTURES, 'all'):
++        raise ValueError('unsupported architecture')
++    if manifest_file is not None:
++        if not manifest_sha256 or not SHA256.fullmatch(manifest_sha256):
++            raise ValueError('--manifest-file requires an independently supplied --manifest-sha256')
++        data = Path(manifest_file).read_bytes()
++        expected = manifest_sha256
++    else:
++        base = 'https://github.com/goodrain/rainbond/releases/download/' + release
++        expected = manifest_sha256 or parse_checksum(read_https(base + '/cnb-release.json.sha256', 512))
++        data = read_https(base + '/cnb-release.json', 4 * 1024 * 1024)
++    if hashlib.sha256(data).hexdigest() != expected:
++        raise ValueError('manifest SHA256 mismatch')
++    manifest = json.loads(data)
++    selected = validate_manifest(manifest, release, architecture)
++    output_dir = Path(output_dir)
++    output_dir.mkdir(parents=True, exist_ok=True)
++    if output_dir.is_symlink():
++        raise ValueError('output directory cannot be a symlink')
++    current = output_dir / 'cnb-release.json'
++    if current.exists() and current.read_bytes() != data:
++        raise ValueError('output directory already contains a different release; choose a new directory')
++    with tempfile.TemporaryDirectory(prefix='.cnb-release-', dir=output_dir) as temp:
++        staging = Path(temp)
++        downloaded = []
++        for package in selected:
++            destination = output_dir / package['name']
++            if destination.is_symlink():
++                raise ValueError('package destination cannot be a symlink')
++            if destination.is_file() and file_sha256(destination) == package['sha256']:
++                if package['kind'] == 'dependencies':
++                    validate_dependency_archive(destination)
++                continue
++            temporary = staging / package['name']
++            copy_url(package['url'], temporary)
++            if file_sha256(temporary) != package['sha256']:
++                raise ValueError('package SHA256 mismatch: ' + package['name'])
++            if package['kind'] == 'dependencies':
++                validate_dependency_archive(temporary)
++            downloaded.append((temporary, destination))
++        for temporary, destination in downloaded:
++            os.replace(temporary, destination)
++        # The manifest is the commit marker. No partial download gets a manifest.
++        atomic_write(output_dir / 'cnb-release.json.sha256', (expected + '  cnb-release.json\n').encode())
++        atomic_write(current, data)
++    return manifest
++
++
++
++def check_https_size(url, expected_size):
++    request = Request(checked_url(url), method='HEAD', headers={'User-Agent': 'rainbond-cnb-release-downloader/1'})
++    with build_opener(ProxyHandler({}), PublicHTTPSHandler(), HTTPSRedirects()).open(request, timeout=120) as response:
++        if int(response.headers.get('Content-Length', '-1')) != expected_size:
++            raise ValueError('CNB package is unavailable or has the wrong size')
++
++
++def check_release_availability(release, architecture='all', *, head=check_https_size):
++    """Lightweight watcher check; content hashes are still checked on download."""
++    if not RELEASE.fullmatch(release):
++        raise ValueError('expected a fixed release tag vX.Y.Z-release')
++    base = 'https://github.com/goodrain/rainbond/releases/download/' + release
++    expected = parse_checksum(read_https(base + '/cnb-release.json.sha256', 512))
++    data = read_https(base + '/cnb-release.json', 4 * 1024 * 1024)
++    if hashlib.sha256(data).hexdigest() != expected:
++        raise ValueError('manifest SHA256 mismatch')
++    manifest = json.loads(data)
++    selected = validate_manifest(manifest, release, architecture)
++    for package in selected:
++        size = package.get('size')
++        if type(size) is not int or size <= 0:
++            raise ValueError('package availability requires a positive release size')
++        head(package['url'], size)
++    return manifest
++
++def main():
++    parser = argparse.ArgumentParser(description=__doc__)
++    parser.add_argument('--release', required=True)
++    parser.add_argument('--output-dir', default='offline-packages')
++    parser.add_argument('--architecture', choices=(*ARCHITECTURES, 'all'), default='all')
++    parser.add_argument('--manifest-file', type=Path)
++    parser.add_argument('--manifest-sha256')
++    parser.add_argument('--metadata-output', type=Path, help='Optional metadata-only JSON output for a CI availability summary')
++    parser.add_argument('--check-availability', action='store_true', help='Verify fixed release metadata and package HTTP sizes without downloading full archives')
++    args = parser.parse_args()
++    try:
++        if args.check_availability:
++            if args.manifest_file or args.manifest_sha256:
++                raise ValueError('--check-availability uses fixed release attachments')
++            manifest = check_release_availability(args.release, args.architecture)
++            if args.metadata_output:
++                atomic_write(args.metadata_output, (json.dumps(manifest, sort_keys=True, indent=2) + '\n').encode())
++        else:
++            if args.metadata_output:
++                raise ValueError('--metadata-output is only supported with --check-availability')
++            manifest = download_release(args.release, args.output_dir, args.architecture,
++                                        manifest_file=args.manifest_file, manifest_sha256=args.manifest_sha256)
++    except (OSError, ValueError, tarfile.TarError) as error:
++        parser.exit(1, 'CNB release download failed: %s\n' % error)
++    action = 'CNB package availability checked' if args.check_availability else 'Verified CNB release'
++    print('%s %s (%s)' % (action, manifest['release'], args.architecture))
++
++
++if __name__ == '__main__':
++    main()
+diff --git a/scripts/download_cnb_release_test.py b/scripts/download_cnb_release_test.py
+new file mode 100644
+index 0000000..ed40991
+--- /dev/null
++++ b/scripts/download_cnb_release_test.py
+@@ -0,0 +1,167 @@
++import copy
++import hashlib
++import importlib.util
++import io
++import json
++from pathlib import Path
++import tarfile
++import tempfile
++import unittest
++
++spec = importlib.util.spec_from_file_location('download_cnb_release', Path(__file__).with_name('download-cnb-release.py'))
++module = importlib.util.module_from_spec(spec)
++
++
++class DownloadReleaseTests(unittest.TestCase):
++    @classmethod
++    def setUpClass(cls):
++        spec.loader.exec_module(module)
++
++    def setUp(self):
++        self.temp = tempfile.TemporaryDirectory()
++        self.addCleanup(self.temp.cleanup)
++        self.root = Path(self.temp.name)
++        self.output = self.root / 'offline-packages'
++        archive = io.BytesIO()
++        with tarfile.open(fileobj=archive, mode='w:gz') as tar:
++            member = tarfile.TarInfo('dist/runtime.tgz')
++            member.size = 7
++            tar.addfile(member, io.BytesIO(b'runtime'))
++        self.payload = archive.getvalue()
++        self.requests = []
++        self.manifest = {
++            'schema_version': 1, 'release': 'v6.12.0-release',
++            'images': {
++                name: 'registry.example.invalid/cnb/%s:v1@sha256:%s' % (name, 'a' * 64)
++                for name in ('builder', 'run', 'php_builder', 'php_run', 'buildkit')
++            },
++            'packages': [
++                {'name': 'cnb-%s-%s.tar.gz' % (kind, arch), 'kind': kind, 'architecture': arch,
++                 'url': 'https://packages.example.invalid/releases/snapshot/%s/%s.tar.gz' % (kind, arch),
++                 'sha256': hashlib.sha256(self.payload).hexdigest()}
++                for kind, arch in (('images', 'all'), ('dependencies', 'amd64'), ('dependencies', 'arm64'))
++            ],
++        }
++
++    def invoke(self, manifest=None, expected=None, copier=None):
++        data = json.dumps(manifest or self.manifest).encode()
++        path = self.root / 'manifest.json'
++        path.write_bytes(data)
++        return module.download_release('v6.12.0-release', self.output, 'all',
++            manifest_file=path, manifest_sha256=expected or hashlib.sha256(data).hexdigest(),
++            copy_url=copier or self.copy_url)
++
++    def copy_url(self, url, destination):
++        self.requests.append(url)
++        destination.write_bytes(self.payload)
++
++    def test_downloads_both_architectures_and_preserves_fixed_images(self):
++        self.invoke()
++        self.assertEqual(len(self.requests), 3)
++        self.assertEqual(json.loads((self.output / 'cnb-release.json').read_text()), self.manifest)
++        self.assertTrue((self.output / 'cnb-release.json.sha256').is_file())
++        self.assertTrue(all((self.output / p['name']).is_file() for p in self.manifest['packages']))
++        self.invoke()
++        self.assertEqual(len(self.requests), 3, 'verified cached packages should not redownload')
++
++    def test_corrupt_package_never_becomes_installed_manifest(self):
++        def corrupt(url, destination):
++            destination.write_bytes(b'corrupt')
++        with self.assertRaisesRegex(ValueError, 'SHA256 mismatch'):
++            self.invoke(copier=corrupt)
++        self.assertFalse((self.output / 'cnb-release.json').exists())
++        self.assertFalse(list(self.output.glob('*.tar.gz')))
++
++    def test_rejects_manifest_digest_mismatch_before_downloading(self):
++        with self.assertRaisesRegex(ValueError, 'manifest SHA256 mismatch'):
++            self.invoke(expected='b' * 64)
++        self.assertEqual(self.requests, [])
++
++    def test_rejects_missing_arch_and_duplicate_or_traversal_packages(self):
++        for change in ('missing', 'duplicate', 'traversal'):
++            with self.subTest(change=change):
++                manifest = copy.deepcopy(self.manifest)
++                if change == 'missing':
++                    manifest['packages'].pop()
++                elif change == 'duplicate':
++                    manifest['packages'].append(dict(manifest['packages'][0]))
++                else:
++                    manifest['packages'][0]['name'] = '../escaped.tar.gz'
++                with self.assertRaises(ValueError):
++                    self.invoke(manifest)
++        self.assertEqual(self.requests, [])
++
++    def test_rejects_unpinned_images_http_urls_and_wrong_release(self):
++        for field in ('image', 'url', 'release'):
++            with self.subTest(field=field):
++                manifest = copy.deepcopy(self.manifest)
++                if field == 'image':
++                    manifest['images']['builder'] = 'registry.example.invalid/builder:latest'
++                elif field == 'url':
++                    manifest['packages'][0]['url'] = 'http://packages.example.invalid/archive.tar.gz'
++                else:
++                    manifest['release'] = 'v6.11.0-release'
++                with self.assertRaises(ValueError):
++                    self.invoke(manifest)
++        self.assertEqual(self.requests, [])
++
++    def test_rejects_dependency_archive_traversal_even_with_correct_digest(self):
++        buf = io.BytesIO()
++        with tarfile.open(fileobj=buf, mode='w:gz') as tar:
++            member = tarfile.TarInfo('../escape')
++            member.size = 1
++            tar.addfile(member, io.BytesIO(b'x'))
++        self.payload = buf.getvalue()
++        for item in self.manifest['packages']:
++            item['sha256'] = hashlib.sha256(self.payload).hexdigest()
++        with self.assertRaisesRegex(ValueError, 'unsafe archive'):
++            self.invoke()
++        self.assertFalse((self.output / 'cnb-release.json').exists())
++
++    def test_rejects_different_release_in_existing_directory(self):
++        self.output.mkdir()
++        (self.output / 'cnb-release.json').write_text(json.dumps({'release': 'v6.11.0-release'}))
++        with self.assertRaisesRegex(ValueError, 'different release'):
++            self.invoke()
++
++
++class CNBNetworkTests(unittest.TestCase):
++    @classmethod
++    def setUpClass(cls):
++        spec.loader.exec_module(module)
++
++    def test_rejects_private_https_urls_and_dns_answers(self):
++        from unittest import mock
++        for url in ('https://127.0.0.1/archive', 'https://10.0.0.1/archive',
++                    'https://169.254.169.254/archive', 'https://[::1]/archive'):
++            with self.subTest(url=url), self.assertRaises(ValueError):
++                module.checked_url(url)
++        connection = module.PublicHTTPSConnection('packages.example.invalid')
++        with mock.patch.object(module.socket, 'getaddrinfo', return_value=[
++                (2, 1, 6, '', ('127.0.0.1', 443))]), self.assertRaises(ValueError):
++            connection.connect()
++
++    def test_availability_checks_exact_manifest_and_all_package_sizes(self):
++        from unittest import mock
++        fixture = DownloadReleaseTests()
++        fixture.setUp()
++        self.addCleanup(fixture.doCleanups)
++        for package in fixture.manifest['packages']:
++            package['size'] = len(fixture.payload)
++        raw = json.dumps(fixture.manifest).encode()
++        checksum = hashlib.sha256(raw).hexdigest().encode()
++        checked = []
++        def metadata(url, limit):
++            return checksum if url.endswith('.sha256') else raw
++        def head(url, size):
++            checked.append((url, size))
++        with mock.patch.object(module, 'read_https', side_effect=metadata):
++            module.check_release_availability('v6.12.0-release', head=head)
++        self.assertEqual(len(checked), 3)
++        with mock.patch.object(module, 'read_https', side_effect=metadata):
++            with self.assertRaisesRegex(ValueError, 'unavailable'):
++                module.check_release_availability('v6.12.0-release', head=lambda *_: (_ for _ in ()).throw(ValueError('unavailable')))
++
++
++if __name__ == '__main__':
++    unittest.main()
+diff --git a/scripts/offline_release_watch_test.py b/scripts/offline_release_watch_test.py
+new file mode 100644
+index 0000000..7cf0fcf
+--- /dev/null
++++ b/scripts/offline_release_watch_test.py
+@@ -0,0 +1,46 @@
++import json
++import os
++from pathlib import Path
++import subprocess
++import sys
++import tempfile
++import unittest
++
++
++class OfflineWatcherTests(unittest.TestCase):
++    def run_watcher(self, helper_fails=False):
++        with tempfile.TemporaryDirectory() as directory:
++            root = Path(directory)
++            bindir = root / 'bin'
++            bindir.mkdir()
++            calls = root / 'helper-calls.json'
++            helper = 'import json,os,sys\nfrom pathlib import Path\nPath(os.environ["HELPER_CALLS"]).write_text(json.dumps(sys.argv[1:]))\nsys.exit(' + str(1 if helper_fails else 0) + ')\n'
++            fakecurl = '#!' + sys.executable + '\n' + '''import sys, json, os
++args=sys.argv[1:]; url=args[-1]
++if "releases/latest" in url: print(json.dumps({"tag_name":"v6.12.0-release"}))
++elif "/commits/main" in url: print(json.dumps({"sha":"a"*40}))
++elif "/contents/scripts/download-cnb-release.py?ref=" in url: print(os.environ["HELPER_SOURCE"])
++elif "-sI" in args: print("HTTP/1.1 200 OK\\r\\nContent-Length: 42\\r\\n")
++else: sys.exit(90)
++'''
++            for name, code in [('curl', fakecurl), ('date', '#!/bin/sh\necho 2026-12-02T00:00:00Z\n')]:
++                path = bindir / name
++                path.write_text(code)
++                path.chmod(0o755)
++            script = Path(__file__).parents[1] / 'package-scripts/offline-release-watch.sh'
++            env = {**os.environ, 'PATH': str(bindir) + os.pathsep + os.environ['PATH'],
++                   'ENV_FILE': str(root / 'absent.env'), 'STATE_DIR': str(root / 'state'),
++                   'HELPER_SOURCE': helper, 'HELPER_CALLS': str(calls)}
++            result = subprocess.run(['bash', str(script)], env=env, capture_output=True, text=True)
++            return result, json.loads(calls.read_text()) if calls.exists() else None
++
++    def test_existing_platform_packages_still_check_fixed_cnb_snapshot(self):
++        result, arguments = self.run_watcher()
++        self.assertEqual(result.returncode, 0, result.stderr)
++        self.assertEqual(arguments, ['--release', 'v6.12.0-release', '--architecture', 'all', '--check-availability'])
++
++    def test_missing_cnb_snapshot_blocks_success_even_if_platform_packages_exist(self):
++        result, arguments = self.run_watcher(helper_fails=True)
++        self.assertNotEqual(result.returncode, 0)
++        self.assertIsNotNone(arguments)
++        self.assertIn('CNB', result.stderr)
+-- 
+2.39.5 (Apple Git-154)
+
