@@ -3,7 +3,7 @@
 # image packages for the latest Rainbond release if any are missing. Tells the
 # progress group when they are up, when a failure has lasted an hour, and when
 # it recovers. See package-scripts/systemd/README.md.
-set -u
+set -uo pipefail
 ENV_FILE=${ENV_FILE:-/etc/rainbond-offline/env}
 # shellcheck disable=SC1090
 [ -r "$ENV_FILE" ] && . "$ENV_FILE"
@@ -58,12 +58,22 @@ package_name() {
 
 tag=$(github "repos/$RAINBOND_REPO/releases/latest" application/vnd.github+json 2>"$TMP/err" | jq -r .tag_name) \
   || fail "$(cat "$TMP/err")"
-case "$tag" in
-  v[0-9]*-release) ;;
-  *) fail "unexpected release tag: ${tag:-$(cat "$TMP/err")}" ;;
-esac
+[[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+-release$ ]] || fail "unexpected release tag"
 short=${tag#v}
 short=${short%-release}
+
+# Resolve ROI packaging code once so all scripts in this run come from the
+# same immutable commit rather than reading mutable main independently.
+roi_sha=$(github "repos/$ROI_REPO/commits/main" application/vnd.github+json 2>"$TMP/err" | jq -er .sha) \
+  || fail "could not resolve ROI packaging commit"
+[[ "$roi_sha" =~ ^[0-9a-f]{40}$ ]] || fail "invalid ROI packaging commit"
+raw=application/vnd.github.raw
+github "repos/$ROI_REPO/contents/scripts/download-cnb-release.py?ref=$roi_sha" "$raw" >"$TMP/download-cnb-release.py" 2>"$TMP/err" \
+  || fail "could not load fixed CNB availability checker"
+# This check runs even when all platform image archives already exist. The
+# installer still downloads the exact URLs and checks every byte with SHA256.
+GH_TOKEN= python3 "$TMP/download-cnb-release.py" --release "$tag" --architecture all --check-availability >"$TMP/cnb.log" 2>&1 \
+  || fail "CNB release attachments or immutable packages are unavailable"
 
 missing=()
 for arch in amd64 arm64 all; do
@@ -75,9 +85,9 @@ if [ "${#missing[@]}" -eq 0 ]; then
 fi
 
 raw=application/vnd.github.raw
-github "repos/$ROI_REPO/contents/package-scripts/package-rainbond-images-multiarch.sh" "$raw" >"$TMP/package.sh" 2>"$TMP/err" \
+github "repos/$ROI_REPO/contents/package-scripts/package-rainbond-images-multiarch.sh?ref=$roi_sha" "$raw" >"$TMP/package.sh" 2>"$TMP/err" \
   || fail "$(cat "$TMP/err")"
-github "repos/$ROI_REPO/contents/package-scripts/offline-release-watch.sh" "$raw" >"$TMP/watch.sh" 2>"$TMP/err" \
+github "repos/$ROI_REPO/contents/package-scripts/offline-release-watch.sh?ref=$roi_sha" "$raw" >"$TMP/watch.sh" 2>"$TMP/err" \
   || fail "$(cat "$TMP/err")"
 
 echo "$(date -Is) $tag: building ${missing[*]}"

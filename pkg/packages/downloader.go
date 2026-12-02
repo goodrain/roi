@@ -29,8 +29,8 @@ type DownloadResult struct {
 func NewDownloader(outputDir string) *Downloader {
 	return &Downloader{
 		outputDir: outputDir,
-		retries:   3,                 // 默认重试3次
-		timeout:   30 * time.Minute,  // 默认超时30分钟
+		retries:   3,                // 默认重试3次
+		timeout:   30 * time.Minute, // 默认超时30分钟
 	}
 }
 
@@ -79,7 +79,7 @@ func (d *Downloader) DownloadPackage(pkg *Package) error {
 	for _, url := range pkg.URLs {
 		fmt.Printf("%s\n", pkg.Name)
 
-		err := d.downloadWithRetry(url, destPath)
+		err := d.downloadWithRetry(url, destPath, pkg.Component == "sourcebuild" && pkg.SHA256 != "")
 		if err == nil {
 			// 下载成功，验证文件
 			if pkg.SHA256 != "" {
@@ -111,7 +111,7 @@ func (d *Downloader) DownloadPackage(pkg *Package) error {
 }
 
 // downloadWithRetry 带重试的下载
-func (d *Downloader) downloadWithRetry(url, dest string) error {
+func (d *Downloader) downloadWithRetry(url, dest string, fixedCNB ...bool) error {
 	var lastErr error
 
 	for i := 0; i < d.retries; i++ {
@@ -120,7 +120,7 @@ func (d *Downloader) downloadWithRetry(url, dest string) error {
 			time.Sleep(time.Second * time.Duration(i)) // 退避重试
 		}
 
-		err := d.download(url, dest)
+		err := d.download(url, dest, fixedCNB...)
 		if err == nil {
 			return nil
 		}
@@ -132,15 +132,15 @@ func (d *Downloader) downloadWithRetry(url, dest string) error {
 }
 
 // download 执行实际下载
-func (d *Downloader) download(url, dest string) error {
+func (d *Downloader) download(url, dest string, fixedCNB ...bool) error {
 	// 先尝试使用 HTTP/2（默认行为）
-	err := d.downloadWithHTTPVersion(url, dest, false)
+	err := d.downloadWithHTTPVersion(url, dest, false, fixedCNB...)
 	if err != nil {
 		// 如果是 stream error，尝试降级到 HTTP/1.1
 		errStr := err.Error()
 		if strings.Contains(errStr, "stream error") || strings.Contains(errStr, "INTERNAL_ERROR") {
 			logger.Log.Warnf("HTTP/2 stream error detected, falling back to HTTP/1.1")
-			return d.downloadWithHTTPVersion(url, dest, true)
+			return d.downloadWithHTTPVersion(url, dest, true, fixedCNB...)
 		}
 		return err
 	}
@@ -148,7 +148,7 @@ func (d *Downloader) download(url, dest string) error {
 }
 
 // downloadWithHTTPVersion 使用指定 HTTP 版本执行下载（支持断点续传）
-func (d *Downloader) downloadWithHTTPVersion(url, dest string, forceHTTP1 bool) error {
+func (d *Downloader) downloadWithHTTPVersion(url, dest string, forceHTTP1 bool, fixedCNB ...bool) error {
 	tmpFile := dest + ".tmp"
 
 	// 检查是否有未完成的下载，获取已下载的字节数
@@ -167,6 +167,16 @@ func (d *Downloader) downloadWithHTTPVersion(url, dest string, forceHTTP1 bool) 
 		client.Transport = &http.Transport{
 			ForceAttemptHTTP2: false,
 			DisableKeepAlives: false,
+		}
+	}
+
+	if len(fixedCNB) > 0 && fixedCNB[0] {
+		if err := validateCNBDownloadURL(url); err != nil {
+			return err
+		}
+		client = newCNBHTTPClient(d.timeout)
+		if forceHTTP1 {
+			client.Transport.(*http.Transport).ForceAttemptHTTP2 = false
 		}
 	}
 
@@ -339,8 +349,19 @@ func humanizeBytes(bytes int64) string {
 
 // GetRemoteFileSize 获取远程文件大小（优先 HEAD 请求，失败则尝试 GET）
 func (d *Downloader) GetRemoteFileSize(url string) (int64, error) {
+	return d.getRemoteFileSize(url, false)
+}
+
+func (d *Downloader) getRemoteFileSize(url string, fixedCNB bool) (int64, error) {
 	client := &http.Client{
 		Timeout: 10 * time.Second,
+	}
+
+	if fixedCNB {
+		if err := validateCNBDownloadURL(url); err != nil {
+			return 0, err
+		}
+		client = newCNBHTTPClient(10 * time.Second)
 	}
 
 	// 先尝试 HEAD 请求
@@ -391,7 +412,7 @@ func (d *Downloader) FetchPackageSizes(packages []Package) {
 
 		// 否则获取远程文件大小
 		if len(pkg.URLs) > 0 {
-			if size, err := d.GetRemoteFileSize(pkg.URLs[0]); err == nil && size > 0 {
+			if size, err := d.getRemoteFileSize(pkg.URLs[0], pkg.Component == "sourcebuild" && pkg.SHA256 != ""); err == nil && size > 0 {
 				pkg.Size = size
 			}
 		}
