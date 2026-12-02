@@ -1,0 +1,29 @@
+name: import-reviewed-cnb-changes
+on:
+  push:
+    branches: [codex/cnb-browser-import-roi]
+    paths: [.github/workflows/cnb-browser-import.yml]
+permissions:
+  contents: write
+jobs:
+  import:
+    if: github.repository == 'goodrain/roi'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Verify and apply the reviewed patch on a clean branch
+        env:
+          PATCH_SHA256: 09daca5ce5c9949b20ee670694e8a4843e0be5f742c9a863da252048251751fd
+        run: |
+          set -euo pipefail
+          cp cnb-reviewed-changes.patch "$RUNNER_TEMP/cnb-reviewed.patch"
+          echo "${PATCH_SHA256}  $RUNNER_TEMP/cnb-reviewed.patch" | sha256sum -c -
+          git checkout -b codex/cnb-offline-release-automation origin/main
+          git config user.name "ZhangSetSail"
+          git config user.email "ZhangSetSail@users.noreply.github.com"
+          git am "$RUNNER_TEMP/cnb-reviewed.patch"
+          git push origin HEAD:codex/cnb-offline-release-automation
+          echo "Review branch: https://github.com/goodrain/roi/compare/main...codex/cnb-offline-release-automation" >> "$GITHUB_STEP_SUMMARY"
