@@ -13,6 +13,10 @@ if [ -z "${VERSION}" ]; then
   echo "cannot determine Rainbond version; set VERSION=<vX.Y.Z-release>" >&2
   exit 1
 fi
+if ! [[ "$VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+-release$ ]]; then
+  echo "expected fixed VERSION=vX.Y.Z-release" >&2
+  exit 1
+fi
 IMAGE_DOMAIN=registry.cn-hangzhou.aliyuncs.com
 IMAGE_NAMESPACE=goodrain
 
@@ -53,12 +57,37 @@ download_image() {
 
 upload_tos() {
   local tosutil_bin=${TOSUTIL_BIN:-./tosutil}
+  local archive="rainbond-images-${SHORT_VERSION}-$1.tar.zst"
+  local destination="tos://rainbond-pkg/roi/$archive"
+  local public_url="https://pkg.rainbond.com/roi/$archive"
+  local expected actual
   if [ ! -x "$tosutil_bin" ]; then
     echo "tosutil is not executable; install a checksum-verified TOSUTIL_BIN first" >&2
     return 1
   fi
-  "$tosutil_bin" config -i "$TOS_ACCESS_KEY" -k "$TOS_SECRET_KEY" -e "${TOS_ENDPOINT:-tos-cn-beijing.volces.com}" -re "${TOS_REGION:-cn-beijing}"
-  "$tosutil_bin" cp rainbond-images-"${SHORT_VERSION}"-"$1".tar.zst tos://rainbond-pkg/roi/rainbond-images-"${SHORT_VERSION}"-"$1".tar.zst
+  "$tosutil_bin" config -i "$TOS_ACCESS_KEY" -k "$TOS_SECRET_KEY" -e "${TOS_ENDPOINT:-tos-cn-beijing.volces.com}" -re "${TOS_REGION:-cn-beijing}" >/dev/null
+  sha256sum "$archive" > "$archive.sha256"
+  expected=$(cut -d ' ' -f 1 "$archive.sha256")
+  "$tosutil_bin" cp "$archive" "$destination" -vchecksum
+  # Stream the public download instead of keeping a second multi-gigabyte copy.
+  # pipefail makes an HTTP or truncated-transfer error fail the release too.
+  actual=$(curl --proto '=https' --proto-redir '=https' --fail --silent --show-error \
+    --location --retry 2 --max-time 1800 -H 'Cache-Control: no-cache' "$public_url" | sha256sum | cut -d ' ' -f 1)
+  if [ "$actual" != "$expected" ]; then
+    echo "public offline package checksum mismatch: $archive" >&2
+    return 1
+  fi
+  "$tosutil_bin" cp "$archive.sha256" "$destination.sha256" -vchecksum
+  if ! curl --proto '=https' --proto-redir '=https' --fail --silent --show-error \
+    --location --retry 2 --max-time 120 -H 'Cache-Control: no-cache' "$public_url.sha256" | cmp -s "$archive.sha256" -; then
+    echo "public offline package checksum file mismatch or unavailable: $archive" >&2
+    return 1
+  fi
+  echo "Verified offline package: $archive ($expected)"
+  if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+    printf '\nVerified offline package (%s): [%s](%s)\n\nSHA256: `%s`\n\n[Checksum file](%s.sha256)\n' \
+      "$1" "$archive" "$public_url" "$expected" "$public_url" >> "$GITHUB_STEP_SUMMARY"
+  fi
 }
 
 amd64(){

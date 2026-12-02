@@ -9,6 +9,74 @@ import (
 )
 
 func TestReleaseSavesPulledPlatformVariant(t *testing.T) {
+	log, _, err := runReleaseScript(t)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, platform := range []string{"linux/amd64", "linux/arm64"} {
+		if !strings.Contains(log, "pull --platform "+platform+" ") {
+			t.Fatalf("docker pull did not target %s:\n%s", platform, log)
+		}
+	}
+	for _, command := range strings.Split(strings.TrimSpace(log), "\n") {
+		if strings.HasPrefix(command, "save ") && strings.Contains(command, "--platform") {
+			t.Fatalf("docker save must not include --platform:\n%s", command)
+		}
+	}
+}
+
+func TestReleaseVerifiesPublishedArchiveForEachArchitecture(t *testing.T) {
+	for _, arch := range []string{"amd64", "arm64"} {
+		t.Run(arch, func(t *testing.T) {
+			log, output, err := runReleaseScript(t, "ARCH="+arch)
+			if err != nil {
+				t.Fatalf("release failed: %v\n%s", err, output)
+			}
+			name := "rainbond-images-6.12.0-" + arch + ".tar.zst"
+			for _, want := range []string{
+				"tos cp " + name + " tos://rainbond-pkg/roi/" + name,
+				"https://pkg.rainbond.com/roi/" + name,
+				"tos cp " + name + ".sha256 tos://rainbond-pkg/roi/" + name + ".sha256",
+				"https://pkg.rainbond.com/roi/" + name + ".sha256",
+			} {
+				if !strings.Contains(log, want) {
+					t.Fatalf("missing verified delivery operation %q:\n%s", want, log)
+				}
+			}
+			if !strings.Contains(output, "Verified offline package: "+name) {
+				t.Fatalf("verified completion missing: %s", output)
+			}
+		})
+	}
+}
+
+func TestReleaseRejectsBadPublicReadback(t *testing.T) {
+	for _, failure := range []string{"archive-mismatch", "checksum-mismatch", "network"} {
+		t.Run(failure, func(t *testing.T) {
+			_, output, err := runReleaseScript(t, "ARCH=arm64", "READBACK_FAILURE="+failure)
+			if err == nil {
+				t.Fatalf("release accepted %s", failure)
+			}
+			if strings.Contains(output, "Verified offline package:") {
+				t.Fatalf("failed delivery reported success: %s", output)
+			}
+		})
+	}
+}
+
+func TestReleaseRejectsFailedUploads(t *testing.T) {
+	for _, failure := range []string{"archive", "checksum"} {
+		t.Run(failure, func(t *testing.T) {
+			_, output, err := runReleaseScript(t, "ARCH=amd64", "UPLOAD_FAILURE="+failure)
+			if err == nil || strings.Contains(output, "Verified offline package:") {
+				t.Fatalf("failed %s upload accepted: %v\n%s", failure, err, output)
+			}
+		})
+	}
+}
+
+func runReleaseScript(t *testing.T, extraEnv ...string) (string, string, error) {
+	t.Helper()
 	script, err := filepath.Abs("release.sh")
 	if err != nil {
 		t.Fatalf("resolve release.sh: %v", err)
@@ -85,12 +153,32 @@ if [ -z "$out" ]; then
   echo "zstd missing -o" >&2
   exit 44
 fi
-cat >/dev/null
-: > "$out"
+cat > "$out"
 `)
 	writeExecutable(t, filepath.Join(tmp, "tosutil"), `#!/usr/bin/env bash
 set -euo pipefail
+if [ "$1" = cp ]; then
+  printf 'tos %s\n' "$*" >> "$DOCKER_LOG"
+  case "${UPLOAD_FAILURE:-}:$2" in
+    archive:*.tar.zst|checksum:*.sha256) exit 6 ;;
+  esac
+fi
 exit 0
+`)
+	writeExecutable(t, filepath.Join(binDir, "curl"), `#!/usr/bin/env bash
+set -euo pipefail
+printf 'curl %s\n' "$*" >> "$DOCKER_LOG"
+url="${!#}"
+case "${READBACK_FAILURE:-}:$url" in
+  network:*) exit 22 ;;
+  archive-mismatch:*.tar.zst) printf 'corrupt archive'; exit 0 ;;
+  checksum-mismatch:*.sha256) printf 'wrong checksum'; exit 0 ;;
+esac
+case "$url" in
+  *.sha256) cat "${url##*/}" ;;
+  *.tar.zst) printf 'fake image archive' ;;
+  *) exit 50 ;;
+esac
 `)
 
 	cmd := exec.Command("bash", script)
@@ -100,28 +188,17 @@ exit 0
 		"DOCKER_LOG="+dockerLog,
 		"TOS_ACCESS_KEY=test-access-key",
 		"TOS_SECRET_KEY=test-secret-key",
+		"VERSION=v6.12.0-release",
+		"ARCH=all",
 	)
-	output, err := cmd.CombinedOutput()
-	if err != nil {
-		t.Fatalf("release.sh failed: %v\n%s", err, output)
-	}
+	cmd.Env = append(cmd.Env, extraEnv...)
+	output, releaseErr := cmd.CombinedOutput()
 
 	logData, err := os.ReadFile(dockerLog)
 	if err != nil {
 		t.Fatalf("read docker log: %v", err)
 	}
-	log := string(logData)
-	for _, platform := range []string{"linux/amd64", "linux/arm64"} {
-		if !strings.Contains(log, "pull --platform "+platform+" ") {
-			t.Fatalf("docker pull did not target %s:\n%s", platform, log)
-		}
-	}
-
-	for _, command := range strings.Split(strings.TrimSpace(log), "\n") {
-		if strings.HasPrefix(command, "save ") && strings.Contains(command, "--platform") {
-			t.Fatalf("docker save must not include --platform:\n%s", command)
-		}
-	}
+	return string(logData), string(output), releaseErr
 }
 
 func writeExecutable(t *testing.T, path, content string) {
