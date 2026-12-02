@@ -1,33 +1,90 @@
-name: "roi-package"
+name: roi-package
 on:
+  workflow_call:
+    inputs:
+      version:
+        required: true
+        type: string
+      arch:
+        required: true
+        type: string
   workflow_dispatch:
     inputs:
       version:
-        description: 'version'
+        description: 'Fixed Rainbond release tag, e.g. v6.12.0-release'
         required: true
-        default: 'v6.4.0-release'
+        type: string
       arch:
-        description: 'arch'
+        description: 'Platform package architecture'
         required: true
-        default: 'amd64'
+        default: amd64
         type: choice
         options:
           - amd64
           - arm64
 
+permissions:
+  contents: read
+
+concurrency:
+  group: roi-package-${{ inputs.version }}-${{ inputs.arch }}
+  cancel-in-progress: false
+
 jobs:
   build:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    env:
+      VERSION: ${{ inputs.version }}
+      ARCH: ${{ inputs.arch }}
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v3
-        with:
-          ref: main
-      
-      - name: zstd
+      - name: Checkout packaging source
+        uses: actions/checkout@v4
+
+      - name: Validate fixed release
+        run: |
+          [[ "$VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+-release$ ]] || exit 1
+
+      - name: Install zstd
         run: sudo apt-get update && sudo apt-get -y install zstd
 
-      - name: build package
-        run: |
-          TOS_ACCESS_KEY=${{ secrets.TOS_ACCESS_KEY }} TOS_SECRET_KEY=${{ secrets.TOS_SECRET_KEY }} ARCH=${{ github.event.inputs.arch }} VERSION=${{ github.event.inputs.version }} bash ./release.sh
+      - name: Free unused preinstalled SDK disk on the disposable runner
+        if: runner.environment == 'github-hosted'
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/share/boost
 
+      - name: Check fixed CNB release and package availability
+        # Avoid downloading multi-gigabyte packages already published by the
+        # platform release. Installers verify every byte when downloading them.
+        run: python3 scripts/download-cnb-release.py --release "$VERSION" --architecture all --check-availability --metadata-output "$RUNNER_TEMP/cnb-availability.json"
+
+      - name: Install checksum-verified upload client
+        env:
+          TOSUTIL_URL: ${{ vars.TOSUTIL_URL }}
+          TOSUTIL_SHA256: ${{ vars.TOSUTIL_SHA256 }}
+        run: |
+          set -euo pipefail
+          : "${TOSUTIL_URL:?configure TOSUTIL_URL}"
+          : "${TOSUTIL_SHA256:?configure TOSUTIL_SHA256}"
+          [[ "$TOSUTIL_URL" == https://* ]] || exit 1
+          [[ "$TOSUTIL_SHA256" =~ ^[0-9a-f]{64}$ ]] || exit 1
+          curl --proto '=https' --proto-redir '=https' --fail --silent --show-error --location "$TOSUTIL_URL" -o tosutil
+          printf '%s  tosutil\n' "$TOSUTIL_SHA256" | sha256sum -c -
+          chmod +x tosutil
+
+      - name: Build platform image packages
+        env:
+          TOS_ACCESS_KEY: ${{ secrets.TOS_ACCESS_KEY }}
+          TOS_SECRET_KEY: ${{ secrets.TOS_SECRET_KEY }}
+        # The former root ./release.sh does not exist. Use the real entry point.
+        run: bash package-scripts/release.sh
+
+      - name: Record verified CNB snapshot
+        run: |
+          python3 - <<'PY_SUMMARY'
+          import json, os
+          from pathlib import Path
+          release = json.loads((Path(os.environ['RUNNER_TEMP']) / 'cnb-availability.json').read_text())
+          with open(os.environ['GITHUB_STEP_SUMMARY'], 'a') as output:
+              output.write('CNB release availability checked: `' + release['release'] + '`\n\n')
+              output.write('The immutable CNB packages remain at the URLs in the platform release manifest. `roi download` verifies these same packages; this workflow does not overwrite legacy TOS paths or duplicate large packages in Actions artifact storage.\n')
+          PY_SUMMARY

@@ -34,6 +34,19 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  offline:
+    name: Package offline images (${{ matrix.arch }})
+    needs: release
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [amd64, arm64]
+    uses: ./.github/workflows/roi-package.yaml
+    with:
+      version: ${{ inputs.tag }}
+      arch: ${{ matrix.arch }}
+    secrets: inherit
+
   release:
     name: Build and publish
     runs-on: ubuntu-latest
