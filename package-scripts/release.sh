@@ -52,12 +52,13 @@ download_image() {
 }
 
 upload_tos() {
-  if [ ! -f tosutil ]; then
-    wget -q https://m645b3e1bb36e-mrap.mrap.accesspoint.tos-global.volces.com/linux/amd64/tosutil  -O tosutil
-    chmod +x tosutil
+  local tosutil_bin=${TOSUTIL_BIN:-./tosutil}
+  if [ ! -x "$tosutil_bin" ]; then
+    echo "tosutil is not executable; install a checksum-verified TOSUTIL_BIN first" >&2
+    return 1
   fi
-  ./tosutil config -i "$TOS_ACCESS_KEY" -k "$TOS_SECRET_KEY" -e tos-cn-beijing.volces.com -re cn-beijing
-  ./tosutil cp rainbond-images-"${SHORT_VERSION}"-"$1".tar.zst tos://rainbond-pkg/roi/rainbond-images-"${SHORT_VERSION}"-"$1".tar.zst
+  "$tosutil_bin" config -i "$TOS_ACCESS_KEY" -k "$TOS_SECRET_KEY" -e "${TOS_ENDPOINT:-tos-cn-beijing.volces.com}" -re "${TOS_REGION:-cn-beijing}"
+  "$tosutil_bin" cp rainbond-images-"${SHORT_VERSION}"-"$1".tar.zst tos://rainbond-pkg/roi/rainbond-images-"${SHORT_VERSION}"-"$1".tar.zst
 }
 
 amd64(){
@@ -71,8 +72,12 @@ arm64(){
 }
 
 main() {
-  amd64
-  arm64
+  case "${ARCH:-all}" in
+    amd64) amd64 ;;
+    arm64) arm64 ;;
+    all) amd64; arm64 ;;
+    *) echo "unsupported ARCH: ${ARCH}; expected amd64, arm64 or all" >&2; exit 1 ;;
+  esac
 }
 
 main "$@"

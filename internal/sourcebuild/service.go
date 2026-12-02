@@ -43,6 +43,8 @@ type Service struct {
 	cnbImagePackagePath      string
 	cnbImagePackageMultiArch bool
 	progressOutput           io.Writer
+	cnbRelease               *packages.CNBRelease
+	cnbReleaseDir            string
 }
 
 type cnbRegistryTarget struct {
@@ -74,6 +76,9 @@ func NewService(config *Config) *Service {
 
 // Setup performs the complete source build setup
 func (s *Service) Setup() error {
+	if err := s.loadCNBRelease(); err != nil {
+		return err
+	}
 	logger.Log.Info("🔧 Rainbond Source Build Setup")
 	logger.Log.Info(strings.Repeat("=", 50))
 
@@ -86,6 +91,10 @@ func (s *Service) Setup() error {
 		return fmt.Errorf("cluster check failed: %w", err)
 	}
 	logger.Log.Info(renderStepSuccess(1, totalSteps, "check-cluster"))
+
+	if s.cnbRelease != nil {
+		return s.installCNBRelease(chaosNodes)
+	}
 
 	logger.Log.Info(renderStepHeader(2, totalSteps, "setup-cnb"))
 	if err := s.setupCNB(chaosNodes); err != nil {
@@ -235,6 +244,9 @@ func formatChaosArchitectureGroups(groups map[string][]*v1alpha1.HostConfig) str
 }
 
 func (s *Service) resolveCNBAssets() error {
+	if s.cnbRelease != nil {
+		return s.resolveReleaseAssets()
+	}
 	for arch := range s.chaosNodesByArch {
 		path, err := s.ensureCNBPackageForArch(arch)
 		if err != nil {
@@ -271,6 +283,12 @@ func (s *Service) checkChaosNodePrerequisites(chaosNodes []*v1alpha1.HostConfig)
 			return fmt.Errorf("failed to connect to %s: %w", node.Name, err)
 		}
 
+		if s.cnbRelease != nil {
+			if _, _, err := conn.RunCommand("command -v gzip >/dev/null && command -v tar >/dev/null && command -v sha256sum >/dev/null"); err != nil {
+				return fmt.Errorf("gzip, tar and sha256sum are required on chaos node %s", node.Name)
+			}
+			continue
+		}
 		if _, stderr, err := conn.RunCommand("command -v zstd >/dev/null 2>&1"); err != nil {
 			if strings.TrimSpace(stderr) != "" {
 				return fmt.Errorf("zstd is required on chaos node %s: %s", node.Name, strings.TrimSpace(stderr))

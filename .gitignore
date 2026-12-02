@@ -64,3 +64,7 @@ registry-data/
 
 .gocache/
 test-results/
+
+# Python tooling caches
+__pycache__/
+*.py[cod]

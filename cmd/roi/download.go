@@ -2,6 +2,9 @@ package roi
 
 import (
 	"fmt"
+	"os"
+	"path/filepath"
+	"runtime"
 	"strings"
 
 	"github.com/rainbond/rainbond-offline-installer/pkg/config/v1alpha1"
@@ -21,6 +24,7 @@ func NewDownloadCommand() *cobra.Command {
 		rbdVersion  string
 		arch        string
 		details     bool
+		legacyCNB   bool
 	)
 
 	cmd := &cobra.Command{
@@ -55,7 +59,7 @@ Examples:
   # Show download URLs
   roi download --details`,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return runDownload(outputDir, components, dryRun, autoConfirm, rke2Version, rbdVersion, arch, details, false)
+			return runDownload(outputDir, components, dryRun, autoConfirm, rke2Version, rbdVersion, arch, details, false, legacyCNB)
 		},
 	}
 
@@ -67,6 +71,7 @@ Examples:
 	cmd.Flags().StringVar(&rbdVersion, "rbd-version", "", "Rainbond version to download (default: from cluster defaults)")
 	cmd.Flags().StringVar(&arch, "arch", "", "Architecture (amd64, arm64, or all; default: auto-detect)")
 	cmd.Flags().BoolVar(&details, "details", false, "Show download URLs for each package")
+	cmd.Flags().BoolVar(&legacyCNB, "legacy-cnb", false, "Explicitly use historical mutable CNB packages for old releases without a CNB manifest (no snapshot consistency guarantee)")
 
 	cmd.Flags().MarkHidden("dry-run")
 	cmd.Flags().MarkHidden("rke2-version")
@@ -77,7 +82,7 @@ Examples:
 	return cmd
 }
 
-func runDownload(outputDir string, components []string, dryRun, autoConfirm bool, rke2Version, rbdVersion, arch string, details bool, excludeSourceBuild bool) error {
+func runDownload(outputDir string, components []string, dryRun, autoConfirm bool, rke2Version, rbdVersion, arch string, details bool, excludeSourceBuild bool, legacyCNB bool) error {
 	logger.Log.Info("🚀 Rainbond Offline Package Downloader")
 	logger.Log.Info("=" + strings.Repeat("=", 50))
 	fmt.Println()
@@ -133,6 +138,11 @@ func runDownload(outputDir string, components []string, dryRun, autoConfirm bool
 	if len(manifest.Packages) == 0 {
 		logger.Log.Warn("No packages to download")
 		return nil
+	}
+
+	cnbRelease, err := resolveDownloadCNB(manifest, cluster.Rainbond.Version, arch, outputDir, legacyCNB, packages.FetchCNBRelease)
+	if err != nil {
+		return err
 	}
 
 	// 3. Fetch real package sizes from remote servers
@@ -206,6 +216,12 @@ func runDownload(outputDir string, components []string, dryRun, autoConfirm bool
 		return fmt.Errorf("download failed: %w", err)
 	}
 
+	if cnbRelease != nil {
+		if err := cnbRelease.Save(outputDir); err != nil {
+			return fmt.Errorf("save fixed CNB release: %w", err)
+		}
+	}
+
 	// 6. Save manifest
 	manifestPath := fmt.Sprintf("%s/manifest.yaml", outputDir)
 	if err := manifest.Save(manifestPath); err != nil {
@@ -222,6 +238,47 @@ func runDownload(outputDir string, components []string, dryRun, autoConfirm bool
 	fmt.Println()
 
 	return nil
+}
+
+// resolveDownloadCNB is kept separate so fail-closed behavior can be verified
+// without a network server or downloading multi-gigabyte image packages.
+func resolveDownloadCNB(manifest *packages.PackageManifest, release, arch, outputDir string, legacy bool, fetch func(string) (*packages.CNBRelease, error)) (*packages.CNBRelease, error) {
+	for _, pkg := range manifest.Packages {
+		if pkg.Component != "sourcebuild" {
+			continue
+		}
+		if legacy {
+			if _, err := os.Lstat(filepath.Join(outputDir, "cnb-release.json")); err == nil || !os.IsNotExist(err) {
+				return nil, fmt.Errorf("cannot mix legacy CNB assets with a fixed release directory")
+			}
+			logger.Log.Warn("Legacy CNB mode: historical URLs are mutable and do not guarantee consistency with the selected platform release")
+			return nil, nil
+		}
+		cnbRelease, err := fetch(release)
+		if err != nil {
+			return nil, fmt.Errorf("resolve fixed CNB release (no legacy fallback): %w", err)
+		}
+		if err := cnbRelease.CheckDestination(outputDir); err != nil {
+			return nil, err
+		}
+		selectedArch := arch
+		if selectedArch == "" {
+			selectedArch = runtime.GOARCH
+		}
+		fixed, err := cnbRelease.DownloadPackages(selectedArch)
+		if err != nil {
+			return nil, err
+		}
+		filtered := make([]packages.Package, 0, len(manifest.Packages))
+		for _, existing := range manifest.Packages {
+			if existing.Component != "sourcebuild" {
+				filtered = append(filtered, existing)
+			}
+		}
+		manifest.Packages = append(filtered, fixed...)
+		return cnbRelease, nil
+	}
+	return nil, nil
 }
 
 // humanizeBytes converts bytes to human-readable format
