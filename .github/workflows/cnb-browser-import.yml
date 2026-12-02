@@ -25,5 +25,7 @@ jobs:
           git config user.name "ZhangSetSail"
           git config user.email "ZhangSetSail@users.noreply.github.com"
           git am "$RUNNER_TEMP/cnb-reviewed.patch"
+          git restore --source=origin/main --staged --worktree .github/workflows
+          git commit --amend --no-edit
           git push origin HEAD:codex/cnb-offline-release-automation
           echo "Review branch: https://github.com/goodrain/roi/compare/main...codex/cnb-offline-release-automation" >> "$GITHUB_STEP_SUMMARY"
