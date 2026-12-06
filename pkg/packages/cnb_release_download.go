@@ -50,7 +50,7 @@ func fetchCNBRelease(client *http.Client, base, release string) (*CNBRelease, er
 	if len(parts) < 1 || len(parts) > 2 || !cnbSHA256Pattern.MatchString(parts[0]) || (len(parts) == 2 && strings.TrimPrefix(parts[1], "*") != "cnb-release.json") {
 		return nil, fmt.Errorf("invalid CNB release checksum")
 	}
-	data, err := read("cnb-release.json", 4*1024*1024)
+	data, err := read("cnb-release.json", maxCNBReleaseManifestSize)
 	if err != nil {
 		return nil, err
 	}
