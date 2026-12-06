@@ -1,0 +1,36 @@
+name: ROI isolated descriptor regression
+on:
+  push:
+    branches: [codex/cnb-descriptor-8mib-ci-20261206]
+    paths: [.github/workflows/cnb-isolated-linux.yml]
+permissions:
+  contents: read
+jobs:
+  isolated-linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Guard isolated repository and hosted runner
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY" = goodrain/roi
+          test "$GITHUB_REF" = refs/heads/codex/cnb-descriptor-8mib-ci-20261206
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+      - uses: actions/checkout@v5
+        with:
+          ref: d5b7ed5962960cf91c20b118b219767ddde98266
+          persist-credentials: false
+      - name: Verify exact reviewed source tree
+        run: |
+          test "$(git rev-parse HEAD^{tree})" = 4ef6248033f2026ddc6a4d2fde72973c82de49f5
+          test "$(git rev-parse HEAD)" = d5b7ed5962960cf91c20b118b219767ddde98266
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.25.0'
+          cache: false
+      - name: Descriptor and source build regression tests
+        run: go test ./pkg/packages ./internal/sourcebuild -count=1 -p 2
+      - name: Build all packages
+        run: go build -p 2 ./...
+      - name: Vet all packages
+        run: go vet -p 2 ./...
