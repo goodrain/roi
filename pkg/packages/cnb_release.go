@@ -11,6 +11,8 @@ import (
 	"strings"
 )
 
+const maxCNBReleaseManifestSize = 8 * 1024 * 1024
+
 var cnbReleasePattern = regexp.MustCompile(`^v[0-9]+\.[0-9]+\.[0-9]+-release$`)
 var cnbSHA256Pattern = regexp.MustCompile(`^[0-9a-f]{64}$`)
 var cnbImagePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9.:-]*/[a-z0-9._/-]+:[A-Za-z0-9_][A-Za-z0-9_.-]*@sha256:[0-9a-f]{64}$`)
@@ -44,7 +46,7 @@ func LoadCNBRelease(dir, expectedRelease string) (*CNBRelease, error) {
 	if err != nil {
 		return nil, err
 	}
-	if len(data) > 4*1024*1024 {
+	if len(data) > maxCNBReleaseManifestSize {
 		return nil, fmt.Errorf("CNB release manifest is too large")
 	}
 	checksum, err := os.ReadFile(path + ".sha256")
