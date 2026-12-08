@@ -10,7 +10,7 @@ IMAGE_NAMESPACE=goodrain
 
 download_image() {
   image_list=(
-  "${IMAGE_DOMAIN}/${IMAGE_NAMESPACE}/buildkit:v0.12.0"
+  "${IMAGE_DOMAIN}/${IMAGE_NAMESPACE}/buildkit:v0.35.1-rainbond.1"
   "${IMAGE_DOMAIN}/${IMAGE_NAMESPACE}/ubuntu-noble-builder:0.0.98-security.1"
   "${IMAGE_DOMAIN}/${IMAGE_NAMESPACE}/ubuntu-noble-run:0.0.73"
 )

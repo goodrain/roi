@@ -5,7 +5,7 @@ import "fmt"
 // CNB image constants.
 const (
 	SourceBuildImageRegistry = "registry.cn-hangzhou.aliyuncs.com/goodrain"
-	CNBBuildKitTag           = "v0.12.0"
+	CNBBuildKitTag           = "v0.35.1-rainbond.1"
 	CNBBuilderTag            = "0.0.98-security.1"
 	CNBRunTag                = "0.0.73"
 	CNBPHPBuilderTag         = "0.3.613"

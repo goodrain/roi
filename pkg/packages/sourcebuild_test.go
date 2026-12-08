@@ -141,7 +141,7 @@ func TestGetCNBImagesAMD64(t *testing.T) {
 
 	gotImages := GetCNBImages("amd64")
 	wantImages := []string{
-		"registry.cn-hangzhou.aliyuncs.com/goodrain/buildkit:v0.12.0",
+		"registry.cn-hangzhou.aliyuncs.com/goodrain/buildkit:v0.35.1-rainbond.1",
 		"registry.cn-hangzhou.aliyuncs.com/goodrain/ubuntu-noble-builder:0.0.98-security.1",
 		"registry.cn-hangzhou.aliyuncs.com/goodrain/ubuntu-noble-run:0.0.73",
 		"registry.cn-hangzhou.aliyuncs.com/goodrain/builder-jammy-full:0.3.613",
@@ -157,7 +157,7 @@ func TestGetCNBImagesARM64(t *testing.T) {
 
 	gotImages := GetCNBImages("arm64")
 	wantImages := []string{
-		"registry.cn-hangzhou.aliyuncs.com/goodrain/buildkit:v0.12.0",
+		"registry.cn-hangzhou.aliyuncs.com/goodrain/buildkit:v0.35.1-rainbond.1",
 		"registry.cn-hangzhou.aliyuncs.com/goodrain/ubuntu-noble-builder:0.0.98-security.1",
 		"registry.cn-hangzhou.aliyuncs.com/goodrain/ubuntu-noble-run:0.0.73",
 	}
