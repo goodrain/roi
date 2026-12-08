@@ -6,7 +6,7 @@ ARCH=${ARCH:-amd64}
 
 download_image() {
   image_list=(
-    "${IMAGE_DOMAIN}/${IMAGE_NAMESPACE}/buildkit:v0.12.0"
+    "${IMAGE_DOMAIN}/${IMAGE_NAMESPACE}/buildkit:v0.35.1-rainbond.1"
     "${IMAGE_DOMAIN}/${IMAGE_NAMESPACE}/builder:stable-$ARCH"
     "${IMAGE_DOMAIN}/${IMAGE_NAMESPACE}/runner:stable-$ARCH"
     "${IMAGE_DOMAIN}/${IMAGE_NAMESPACE}/rbd-resource-proxy:offline-latest"
