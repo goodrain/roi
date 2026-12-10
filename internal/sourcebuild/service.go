@@ -82,7 +82,7 @@ func (s *Service) Setup() error {
 	logger.Log.Info("🔧 Rainbond Source Build Setup")
 	logger.Log.Info(strings.Repeat("=", 50))
 
-	totalSteps := 5
+	totalSteps := 2
 
 	logger.Log.Info(renderStepHeader(1, totalSteps, "check-cluster"))
 	chaosNodes, err := s.checkCluster()
@@ -92,40 +92,12 @@ func (s *Service) Setup() error {
 	}
 	logger.Log.Info(renderStepSuccess(1, totalSteps, "check-cluster"))
 
-	if s.cnbRelease != nil {
-		return s.installCNBRelease(chaosNodes)
+	logger.Log.Info(renderStepHeader(2, totalSteps, "prepare-cnb-release"))
+	if err := s.installCNBRelease(chaosNodes); err != nil {
+		logger.Log.Error(renderStepFailure(2, totalSteps, "prepare-cnb-release", err.Error()))
+		return err
 	}
-
-	logger.Log.Info(renderStepHeader(2, totalSteps, "setup-cnb"))
-	if err := s.setupCNB(chaosNodes); err != nil {
-		logger.Log.Error(renderStepFailure(2, totalSteps, "setup-cnb", err.Error()))
-		return fmt.Errorf("failed to setup CNB packages: %w", err)
-	}
-	logger.Log.Info(renderStepSuccess(2, totalSteps, "setup-cnb"))
-
-	logger.Log.Info(renderStepHeader(3, totalSteps, "distribute-cnb-images"))
-	if err := s.distributeCNBImages(chaosNodes); err != nil {
-		logger.Log.Error(renderStepFailure(3, totalSteps, "distribute-cnb-images", err.Error()))
-		return fmt.Errorf("failed to distribute CNB images: %w", err)
-	}
-	logger.Log.Info(renderStepSuccess(3, totalSteps, "distribute-cnb-images"))
-
-	logger.Log.Info(renderStepHeader(4, totalSteps, "load-cnb-images"))
-	if err := s.loadCNBImages(chaosNodes); err != nil {
-		logger.Log.Error(renderStepFailure(4, totalSteps, "load-cnb-images", err.Error()))
-		return fmt.Errorf("failed to load CNB images: %w", err)
-	}
-	logger.Log.Info(renderStepSuccess(4, totalSteps, "load-cnb-images"))
-
-	logger.Log.Info(renderStepHeader(5, totalSteps, "verify-cnb"))
-	s.verifyCNB(chaosNodes)
-	logger.Log.Info(renderStepSuccess(5, totalSteps, "verify-cnb"))
-
-	// Success summary
-	logger.Log.Info(strings.Repeat("=", 50))
-	logger.Log.Info("✅ Source build service installed successfully!")
-	logger.Log.Info("You can now use source code build in Rainbond.")
-
+	logger.Log.Info(renderStepSuccess(2, totalSteps, "prepare-cnb-release"))
 	return nil
 }
 
@@ -137,12 +109,20 @@ func (s *Service) checkCluster() ([]*v1alpha1.HostConfig, error) {
 	}
 	logger.Log.Info("  ✓ Kubernetes cluster is ready")
 
-	// Check Rainbond deployment
-	podCount, err := s.checker.CheckRainbond()
-	if err != nil {
-		return nil, fmt.Errorf("rainbond check failed: %w", err)
+	// Fixed-release resources must be preparable even while CNB initialization
+	// is unavailable. Only require the installed API workload, never its catalog
+	// or chaos readiness. The historical path retains its existing check.
+	if s.cnbRelease != nil {
+		if err := s.checker.CheckRainbondInstalled(); err != nil {
+			return nil, fmt.Errorf("rainbond installation check failed: %w", err)
+		}
+	} else {
+		podCount, err := s.checker.CheckRainbond()
+		if err != nil {
+			return nil, fmt.Errorf("rainbond check failed: %w", err)
+		}
+		logger.Log.Infof("  ✓ Rainbond is running (%d pods ready)", podCount)
 	}
-	logger.Log.Infof("  ✓ Rainbond is running (%d pods ready)", podCount)
 
 	// Get chaos nodes
 	chaosNodes := s.getChaosNodes()

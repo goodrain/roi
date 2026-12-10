@@ -14,6 +14,7 @@ import (
 const maxCNBReleaseManifestSize = 8 * 1024 * 1024
 
 var cnbReleasePattern = regexp.MustCompile(`^v[0-9]+\.[0-9]+\.[0-9]+-release$`)
+var cnbSnapshotPattern = regexp.MustCompile(`^[0-9a-f]{16}$`)
 var cnbSHA256Pattern = regexp.MustCompile(`^[0-9a-f]{64}$`)
 var cnbImagePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9.:-]*/[a-z0-9._/-]+:[A-Za-z0-9_][A-Za-z0-9_.-]*@sha256:[0-9a-f]{64}$`)
 var cnbPackageNamePattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,199}$`)
@@ -24,6 +25,7 @@ var cnbPackageNamePattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,199
 type CNBRelease struct {
 	SchemaVersion  int                          `json:"schema_version"`
 	Release        string                       `json:"release"`
+	Snapshot       string                       `json:"snapshot,omitempty"`
 	Images         map[string]string            `json:"images"`
 	ImagesByArch   map[string]map[string]string `json:"images_by_arch,omitempty"`
 	Packages       []CNBReleasePackage          `json:"packages"`
@@ -77,6 +79,9 @@ func (r *CNBRelease) Validate(expectedRelease string) error {
 	if r.SchemaVersion != 1 || !cnbReleasePattern.MatchString(r.Release) || r.Release != expectedRelease {
 		return fmt.Errorf("CNB release does not match expected schema/release %s", expectedRelease)
 	}
+	if r.Snapshot != "" && !cnbSnapshotPattern.MatchString(r.Snapshot) {
+		return fmt.Errorf("invalid CNB release snapshot identity")
+	}
 	if r.Images["builder"] == "" || r.Images["run"] == "" {
 		return fmt.Errorf("CNB release requires builder and run images")
 	}
@@ -106,14 +111,14 @@ func (r *CNBRelease) Validate(expectedRelease string) error {
 			return fmt.Errorf("CNB architecture requires builder/run images")
 		}
 		for role, ref := range images {
-			if _, ok := r.Images[role]; !ok || !cnbImagePattern.MatchString(ref) {
-				return fmt.Errorf("invalid CNB architecture image %s", role)
+			if parent, ok := r.Images[role]; !ok || !cnbImagePattern.MatchString(ref) || strings.SplitN(ref, "@", 2)[0] != strings.SplitN(parent, "@", 2)[0] {
+				return fmt.Errorf("CNB architecture image %s must preserve the frozen repository and tag", role)
 			}
 		}
 	}
 	names, selectors := map[string]bool{}, map[string]bool{}
 	for _, p := range r.Packages {
-		if !cnbPackageNamePattern.MatchString(p.Name) || strings.Contains(p.Name, "..") || (!strings.HasSuffix(p.Name, ".tar.gz") && !strings.HasSuffix(p.Name, ".tar.zst")) {
+		if !cnbPackageNamePattern.MatchString(p.Name) || strings.Contains(p.Name, "..") || !strings.HasSuffix(p.Name, ".tar.gz") {
 			return fmt.Errorf("unsafe CNB package filename")
 		}
 		if names[p.Name] {
@@ -125,6 +130,9 @@ func (r *CNBRelease) Validate(expectedRelease string) error {
 		}
 		if p.Architecture != "amd64" && p.Architecture != "arm64" && p.Architecture != "all" {
 			return fmt.Errorf("unsupported CNB package architecture")
+		}
+		if (p.Kind == "images" && p.Architecture != "all") || (p.Kind == "dependencies" && p.Architecture == "all") {
+			return fmt.Errorf("CNB release requires complete image indices and architecture-specific dependencies")
 		}
 		selector := p.Kind + "/" + p.Architecture
 		if selectors[selector] {
@@ -138,8 +146,8 @@ func (r *CNBRelease) Validate(expectedRelease string) error {
 			return err
 		}
 	}
-	if len(r.Packages) == 0 {
-		return fmt.Errorf("CNB release has no offline packages")
+	if !selectors["images/all"] || (!selectors["dependencies/amd64"] && !selectors["dependencies/arm64"]) {
+		return fmt.Errorf("CNB release requires complete image indices and native dependency packages")
 	}
 	return nil
 }

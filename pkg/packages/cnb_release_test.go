@@ -16,14 +16,13 @@ func releaseFixture(t *testing.T) (string, map[string]interface{}) {
 	payload := []byte("archive")
 	digest := sha256.Sum256(payload)
 	entries := []map[string]string{}
-	for _, arch := range []string{"amd64", "arm64"} {
-		for _, kind := range []string{"images", "dependencies"} {
-			name := "cnb-" + kind + "-" + arch + ".tar.gz"
-			if err := os.WriteFile(filepath.Join(dir, name), payload, 0600); err != nil {
-				t.Fatal(err)
-			}
-			entries = append(entries, map[string]string{"name": name, "kind": kind, "architecture": arch, "url": "https://example.invalid/releases/snapshot/" + name, "sha256": hex.EncodeToString(digest[:])})
+	for _, selector := range [][2]string{{"images", "all"}, {"dependencies", "amd64"}, {"dependencies", "arm64"}} {
+		kind, arch := selector[0], selector[1]
+		name := "cnb-" + kind + "-" + arch + ".tar.gz"
+		if err := os.WriteFile(filepath.Join(dir, name), payload, 0600); err != nil {
+			t.Fatal(err)
 		}
+		entries = append(entries, map[string]string{"name": name, "kind": kind, "architecture": arch, "url": "https://example.invalid/releases/snapshot/" + name, "sha256": hex.EncodeToString(digest[:])})
 	}
 	return dir, map[string]interface{}{"schema_version": 1, "release": "v6.12.0-release", "images": map[string]string{"builder": "registry.example.invalid/builder:v1@sha256:" + strings.Repeat("a", 64), "run": "registry.example.invalid/run:v1@sha256:" + strings.Repeat("b", 64), "buildkit": "registry.example.invalid/buildkit:v1@sha256:" + strings.Repeat("c", 64)}, "packages": entries}
 }
@@ -63,7 +62,7 @@ func TestLoadCNBReleaseSelectsVerifiedArchitecturePackages(t *testing.T) {
 	}
 }
 func TestLoadCNBReleaseRejectsInvalidMetadata(t *testing.T) {
-	for _, field := range []string{"release", "schema", "image", "traversal", "sha", "duplicate"} {
+	for _, field := range []string{"release", "schema", "image", "traversal", "sha", "duplicate", "kind", "architecture", "no-images", "no-dependencies"} {
 		t.Run(field, func(t *testing.T) {
 			dir, data := releaseFixture(t)
 			switch field {
@@ -77,6 +76,14 @@ func TestLoadCNBReleaseRejectsInvalidMetadata(t *testing.T) {
 				data["packages"].([]map[string]string)[0]["name"] = "../escape.tar.gz"
 			case "sha":
 				data["packages"].([]map[string]string)[0]["sha256"] = ""
+			case "kind":
+				data["packages"].([]map[string]string)[0]["kind"] = "other"
+			case "architecture":
+				data["packages"].([]map[string]string)[1]["architecture"] = "riscv64"
+			case "no-images":
+				data["packages"] = data["packages"].([]map[string]string)[1:]
+			case "no-dependencies":
+				data["packages"] = data["packages"].([]map[string]string)[:1]
 			case "duplicate":
 				entries := data["packages"].([]map[string]string)
 				data["packages"] = append(entries, entries[0])
@@ -102,7 +109,7 @@ func TestLoadCNBReleaseRejectsTamperedManifestAndPackage(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	pkg, _ := release.Package("images", "amd64")
+	pkg, _ := release.Package("images", "all")
 	if err := os.WriteFile(filepath.Join(dir, pkg.Name), []byte("tampered"), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -116,6 +123,7 @@ func TestCNBReleaseDownloadPackagesRequiresOneCompleteIndex(t *testing.T) {
 	raw, _ := json.Marshal(data)
 	var release CNBRelease
 	json.Unmarshal(raw, &release)
+	release.Packages[0].Architecture = "amd64"
 	if _, err := release.DownloadPackages("all"); err == nil {
 		t.Fatal("single-platform images accepted")
 	}
@@ -132,6 +140,92 @@ func TestCNBReleaseDownloadPackagesRequiresOneCompleteIndex(t *testing.T) {
 	for _, p := range pkgs {
 		if !p.Required || p.SHA256 == "" || p.Version != "v6.12.0-release" {
 			t.Fatalf("unverified package %+v", p)
+		}
+	}
+}
+
+func TestCNBReleaseRejectsIncompleteOrNonNativePackages(t *testing.T) {
+	for _, field := range []string{"images", "dependencies"} {
+		t.Run(field, func(t *testing.T) {
+			dir, data := releaseFixture(t)
+			entries := data["packages"].([]map[string]string)
+			if field == "images" {
+				entries[0]["architecture"] = "amd64"
+			} else {
+				entries[1]["architecture"] = "all"
+			}
+			writeReleaseFixture(t, dir, data)
+			if _, err := LoadCNBRelease(dir, "v6.12.0-release"); err == nil {
+				t.Fatal("non-native or incomplete fixed package accepted")
+			}
+		})
+	}
+}
+
+func TestCNBReleaseChildReferencesPreserveFrozenTag(t *testing.T) {
+	for _, tag := range []string{"latest", "v2"} {
+		t.Run(tag, func(t *testing.T) {
+			dir, data := releaseFixture(t)
+			images := data["images"].(map[string]string)
+			data["images_by_arch"] = map[string]map[string]string{"amd64": {
+				"builder": strings.Replace(images["builder"], ":v1@", ":"+tag+"@", 1),
+				"run":     images["run"],
+			}}
+			writeReleaseFixture(t, dir, data)
+			if _, err := LoadCNBRelease(dir, "v6.12.0-release"); err == nil {
+				t.Fatal("child ref drifted from frozen parent tag")
+			}
+		})
+	}
+}
+
+func TestCNBReleaseKeepsIndependentImageVersionsAndNativeChildren(t *testing.T) {
+	dir, data := releaseFixture(t)
+	images := data["images"].(map[string]string)
+	images["builder"] = strings.Replace(images["builder"], ":v1@", ":0.0.119@", 1)
+	images["run"] = strings.Replace(images["run"], ":v1@", ":0.0.85@", 1)
+	childBuilder := strings.Replace(images["builder"], strings.Repeat("a", 64), strings.Repeat("d", 64), 1)
+	childRun := strings.Replace(images["run"], strings.Repeat("b", 64), strings.Repeat("e", 64), 1)
+	data["images_by_arch"] = map[string]map[string]string{"amd64": {"builder": childBuilder, "run": childRun}}
+	writeReleaseFixture(t, dir, data)
+	release, err := LoadCNBRelease(dir, "v6.12.0-release")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if release.Images["builder"] != images["builder"] || release.Images["run"] != images["run"] {
+		t.Fatal("platform version changed the frozen CNB pair")
+	}
+	if release.ImagesForArch("amd64")["builder"] != childBuilder || release.ImagesForArch("arm64")["run"] != images["run"] {
+		t.Fatal("architecture image identities changed")
+	}
+}
+
+func TestCNBReleaseSnapshotIdentity(t *testing.T) {
+	dir, data := releaseFixture(t)
+	data["snapshot"] = "0123456789abcdef"
+	writeReleaseFixture(t, dir, data)
+	release, err := LoadCNBRelease(dir, "v6.12.0-release")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if release.Snapshot != "0123456789abcdef" {
+		t.Fatal("snapshot identity discarded")
+	}
+	data["snapshot"] = "unfixed"
+	writeReleaseFixture(t, dir, data)
+	if _, err := LoadCNBRelease(dir, "v6.12.0-release"); err == nil {
+		t.Fatal("invalid snapshot accepted")
+	}
+}
+
+func TestCNBReleaseFixedPackagesRequireGzipArchives(t *testing.T) {
+	for _, index := range []int{0, 1} {
+		dir, data := releaseFixture(t)
+		pkg := data["packages"].([]map[string]string)[index]
+		pkg["name"] = strings.TrimSuffix(pkg["name"], ".tar.gz") + ".tar.zst"
+		writeReleaseFixture(t, dir, data)
+		if _, err := LoadCNBRelease(dir, "v6.12.0-release"); err == nil {
+			t.Fatalf("fixed %s tar.zst package accepted", pkg["kind"])
 		}
 	}
 }

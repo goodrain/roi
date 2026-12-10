@@ -13,7 +13,7 @@ import (
 )
 
 func TestCNBDescriptorEightMiBBoundary(t *testing.T) {
-	base := `{"schema_version":1,"release":"v0.0.0-release","images":{"builder":"docker.io/example/builder:test@sha256:` + strings.Repeat("1", 64) + `","run":"docker.io/example/run:test@sha256:` + strings.Repeat("2", 64) + `"},"packages":[{"name":"fixture.tar.gz","kind":"dependencies","architecture":"amd64","sha256":"` + strings.Repeat("3", 64) + `","url":"https://public.example/fixture.tar.gz"}]}`
+	base := `{"schema_version":1,"release":"v0.0.0-release","images":{"builder":"docker.io/example/builder:test@sha256:` + strings.Repeat("1", 64) + `","run":"docker.io/example/run:test@sha256:` + strings.Repeat("2", 64) + `"},"packages":[{"name":"images.tar.gz","kind":"images","architecture":"all","sha256":"` + strings.Repeat("4", 64) + `","url":"https://public.example/images.tar.gz"},{"name":"fixture.tar.gz","kind":"dependencies","architecture":"amd64","sha256":"` + strings.Repeat("3", 64) + `","url":"https://public.example/fixture.tar.gz"}]}`
 	for _, n := range []int{4*1024*1024 + 1, 8 * 1024 * 1024, 8*1024*1024 + 1} {
 		dir := t.TempDir()
 		body := []byte(base + strings.Repeat(" ", n-len(base)))
