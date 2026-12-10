@@ -172,3 +172,79 @@ func TestCNBDependencyInventoryRejectsBrokenGzipAndOversizedMetadata(t *testing.
 		t.Fatal("accepted oversized manifest")
 	}
 }
+
+func TestCNBDependencyInventoryRetainsOriginalBytesAcrossFormalImageAliases(t *testing.T) {
+	for _, mode := range []string{"same-digests", "builder-drift", "run-drift", "source-not-pinned", "source-invalid-digest", "source-empty-name"} {
+		t.Run(mode, func(t *testing.T) {
+			release, manifest, files := dependencyInventoryFixture()
+			original := map[string]string{}
+			for role, ref := range release.Images {
+				original[role] = ref
+			}
+			manifest["images"] = original
+			// SDK source names and producer release stay immutable. A newer
+			// platform descriptor selects formal aliases of those same roots.
+			release.Release = "v6.14.0-release"
+			release.Images = map[string]string{
+				"builder": "mirror.example.invalid/formal/ubuntu-noble-builder:0.2.0@sha256:" + strings.Repeat("a", 64),
+				"run":     "mirror.example.invalid/formal/ubuntu-noble-run:0.2.1@sha256:" + strings.Repeat("b", 64),
+			}
+			switch mode {
+			case "builder-drift":
+				release.Images["builder"] = strings.ReplaceAll(release.Images["builder"], strings.Repeat("a", 64), strings.Repeat("c", 64))
+			case "run-drift":
+				release.Images["run"] = strings.ReplaceAll(release.Images["run"], strings.Repeat("b", 64), strings.Repeat("c", 64))
+			case "source-not-pinned":
+				original["builder"] = "registry.example.invalid/cnb/builder:candidate"
+			case "source-invalid-digest":
+				original["run"] = "registry.example.invalid/cnb/run:candidate@sha256:not-a-sha"
+			case "source-empty-name":
+				original["builder"] = "@sha256:" + strings.Repeat("a", 64)
+			}
+			archive := writeDependencyInventory(t, manifest, files, nil)
+			err := validateCNBDependencyInventory(archive, release, "amd64")
+			if (err == nil) != (mode == "same-digests") {
+				t.Fatalf("mode %s: %v", mode, err)
+			}
+		})
+	}
+}
+
+func TestCNBDependencyInventorySharedNoblePHPAliases(t *testing.T) {
+	for _, mode := range []string{"explicit-php-aliases", "shared-noble-omitted-php-roles", "php-builder-drift-when-omitted", "php-run-drift-when-explicit"} {
+		t.Run(mode, func(t *testing.T) {
+			release, manifest, files := dependencyInventoryFixture()
+			builderDigest := strings.Repeat("a", 64)
+			runDigest := strings.Repeat("b", 64)
+			original := map[string]string{
+				"builder": "registry.example.invalid/cnb/ubuntu-noble-builder:0.0.238@sha256:" + builderDigest,
+				"run":     "registry.example.invalid/cnb/ubuntu-noble-run:0.0.238@sha256:" + runDigest,
+			}
+			release.Images = map[string]string{
+				"builder":     "mirror.example.invalid/formal/ubuntu-noble-builder:0.0.238@sha256:" + builderDigest,
+				"run":         "mirror.example.invalid/formal/ubuntu-noble-run:0.0.238@sha256:" + runDigest,
+				"php_builder": "mirror.example.invalid/formal/ubuntu-noble-builder:0.0.238@sha256:" + builderDigest,
+				"php_run":     "mirror.example.invalid/formal/ubuntu-noble-run:0.0.238@sha256:" + runDigest,
+			}
+			switch mode {
+			case "explicit-php-aliases":
+				original["php_builder"] = "registry.example.invalid/cnb/ubuntu-noble-php-builder:0.0.238@sha256:" + builderDigest
+				original["php_run"] = "registry.example.invalid/cnb/ubuntu-noble-php-run:0.0.238@sha256:" + runDigest
+			case "shared-noble-omitted-php-roles":
+				// manifest only lists physical builder/run; release maps php_* to same digests.
+			case "php-builder-drift-when-omitted":
+				release.Images["php_builder"] = "mirror.example.invalid/formal/ubuntu-noble-php-builder:0.0.238@sha256:" + strings.Repeat("d", 64)
+			case "php-run-drift-when-explicit":
+				original["php_builder"] = original["builder"]
+				original["php_run"] = "registry.example.invalid/cnb/ubuntu-noble-php-run:0.0.238@sha256:" + strings.Repeat("e", 64)
+			}
+			manifest["images"] = original
+			archive := writeDependencyInventory(t, manifest, files, nil)
+			err := validateCNBDependencyInventory(archive, release, "amd64")
+			wantOK := mode == "explicit-php-aliases" || mode == "shared-noble-omitted-php-roles"
+			if (err == nil) != wantOK {
+				t.Fatalf("mode %s: %v", mode, err)
+			}
+		})
+	}
+}

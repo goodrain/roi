@@ -11,6 +11,8 @@ import (
 	"io"
 	"os"
 	"path"
+	"regexp"
+	"sort"
 	"strings"
 
 	"github.com/rainbond/rainbond-offline-installer/pkg/packages"
@@ -18,6 +20,8 @@ import (
 
 const cnbCapabilitiesLabel = "io.rainbond.cnb.capabilities"
 const maxCNBImageMetadata = 16 * 1024 * 1024
+
+var cnbCapabilitySnapshotPattern = regexp.MustCompile(`^[0-9a-f]{16}$`)
 
 // Only metadata is retained in memory. Layers are streamed through SHA256 and
 // never unpacked or changed, so the original image identity includes its Labels.
@@ -142,46 +146,63 @@ func verifyCNBImageArchiveForArchitectures(filename string, release *packages.CN
 	if json.Unmarshal(files["oci-layout"], &layout) != nil || layout.Version != "1.0.0" {
 		return fmt.Errorf("CNB images require OCI layout version 1.0.0")
 	}
-	var root cnbOCIManifest
-	if json.Unmarshal(files["index.json"], &root) != nil || root.SchemaVersion != 2 || len(root.Manifests) != len(release.Images) {
+	if release == nil || len(release.Images) == 0 {
 		return fmt.Errorf("CNB OCI root must identify the complete fixed image set")
 	}
+	uniqueRefs := map[string]bool{}
+	for _, ref := range release.Images {
+		uniqueRefs[ref] = true
+	}
+	var root cnbOCIManifest
+	if json.Unmarshal(files["index.json"], &root) != nil || root.SchemaVersion != 2 || (len(root.Manifests) != len(release.Images) && len(root.Manifests) != len(uniqueRefs)) {
+		return fmt.Errorf("CNB OCI root must identify the complete fixed image set")
+	}
+	deduplicated := len(root.Manifests) == len(uniqueRefs) && len(uniqueRefs) < len(release.Images)
 	used := map[string]bool{}
 	remaining := map[string]bool{}
 	for role := range release.Images {
 		remaining[role] = true
 	}
 	for _, descriptor := range root.Manifests {
-		role := ""
+		candidates := make([]string, 0, len(remaining))
 		for candidate := range remaining {
+			candidates = append(candidates, candidate)
+		}
+		sort.Strings(candidates)
+		matched := []string{}
+		for _, candidate := range candidates {
 			parts := strings.SplitN(release.Images[candidate], "@", 2)
 			if len(parts) == 2 && parts[1] == descriptor.Digest && (descriptor.Annotations["io.containerd.image.name"] == parts[0] || descriptor.Annotations["org.opencontainers.image.ref.name"] == parts[0]) {
-				role = candidate
-				break
-			}
-		}
-		if role == "" {
-			return fmt.Errorf("CNB OCI import reference differs from fixed release")
-		}
-		delete(remaining, role)
-		arches := map[string]string{}
-		identity := ""
-		if err := verifyCNBImageGraph(descriptor, blobs, used, role, arches, &identity, 0); err != nil {
-			return fmt.Errorf("verify CNB %s OCI graph: %w", role, err)
-		}
-		if len(arches) == 0 {
-			return fmt.Errorf("CNB %s has no supported Linux image config", role)
-		}
-		if role == "builder" || role == "run" {
-			for _, arch := range requiredArchitectures {
-				if arches[arch] == "" {
-					return fmt.Errorf("CNB %s lacks the actual %s chaos-node architecture", role, arch)
+				matched = append(matched, candidate)
+				if !deduplicated {
+					break
 				}
 			}
 		}
-		for arch, images := range release.ImagesByArch {
-			if ref := images[role]; ref != "" && !strings.HasSuffix(ref, "@"+arches[arch]) {
-				return fmt.Errorf("CNB %s child digest differs for %s", role, arch)
+		if len(matched) == 0 {
+			return fmt.Errorf("CNB OCI import reference differs from fixed release")
+		}
+		for _, role := range matched {
+			delete(remaining, role)
+			arches := map[string]string{}
+			identity := ""
+			if err := verifyCNBImageGraph(descriptor, blobs, used, role, release.Snapshot, arches, &identity, 0); err != nil {
+				return fmt.Errorf("verify CNB %s OCI graph: %w", role, err)
+			}
+			if len(arches) == 0 {
+				return fmt.Errorf("CNB %s has no supported Linux image config", role)
+			}
+			if role == "builder" || role == "run" {
+				for _, arch := range requiredArchitectures {
+					if arches[arch] == "" {
+						return fmt.Errorf("CNB %s lacks the actual %s chaos-node architecture", role, arch)
+					}
+				}
+			}
+			for arch, images := range release.ImagesByArch {
+				if ref := images[role]; ref != "" && !strings.HasSuffix(ref, "@"+arches[arch]) {
+					return fmt.Errorf("CNB %s child digest differs for %s", role, arch)
+				}
 			}
 		}
 	}
@@ -200,7 +221,7 @@ func cnbArchiveDescriptor(descriptor cnbOCIDescriptor, blobs map[string]cnbArchi
 	return blob, nil
 }
 
-func verifyCNBImageGraph(descriptor cnbOCIDescriptor, blobs map[string]cnbArchiveBlob, used map[string]bool, role string, arches map[string]string, identity *string, depth int) error {
+func verifyCNBImageGraph(descriptor cnbOCIDescriptor, blobs map[string]cnbArchiveBlob, used map[string]bool, role, expectedSnapshot string, arches map[string]string, identity *string, depth int) error {
 	if depth > 64 {
 		return fmt.Errorf("OCI graph depth exceeds its bound")
 	}
@@ -218,7 +239,7 @@ func verifyCNBImageGraph(descriptor cnbOCIDescriptor, blobs map[string]cnbArchiv
 			return fmt.Errorf("empty OCI image index")
 		}
 		for _, child := range manifest.Manifests {
-			if err := verifyCNBImageGraph(child, blobs, used, role, arches, identity, depth+1); err != nil {
+			if err := verifyCNBImageGraph(child, blobs, used, role, expectedSnapshot, arches, identity, depth+1); err != nil {
 				return err
 			}
 		}
@@ -252,9 +273,12 @@ func verifyCNBImageGraph(descriptor cnbOCIDescriptor, blobs map[string]cnbArchiv
 			}
 			arches[image.Architecture] = descriptor.Digest
 			if role == "builder" || role == "php_builder" {
-				id, err := validateCNBCapabilityLabel(image.Config.Labels[cnbCapabilitiesLabel], image.Architecture, role)
+				id, snapshot, err := validateCNBCapabilityLabel(image.Config.Labels[cnbCapabilitiesLabel], image.Architecture, role)
 				if err != nil {
 					return err
+				}
+				if expectedSnapshot != "" && snapshot != expectedSnapshot {
+					return fmt.Errorf("Builder capability snapshot differs from fixed release")
 				}
 				if *identity != "" && *identity != id {
 					return fmt.Errorf("Builder capability identity differs across architectures")
@@ -278,35 +302,135 @@ func verifyCNBImageGraph(descriptor cnbOCIDescriptor, blobs map[string]cnbArchiv
 	}
 	if manifest.Subject != nil {
 		subjectIdentity := ""
-		return verifyCNBImageGraph(*manifest.Subject, blobs, used, role, map[string]string{}, &subjectIdentity, depth+1)
+		return verifyCNBImageGraph(*manifest.Subject, blobs, used, role, expectedSnapshot, map[string]string{}, &subjectIdentity, depth+1)
 	}
 	return nil
 }
 
-func validateCNBCapabilityLabel(raw, architecture, role string) (string, error) {
-	var label struct {
-		SchemaVersion int    `json:"schema_version"`
-		Release       string `json:"release"`
-		Snapshot      string `json:"snapshot"`
-		Architecture  string `json:"architecture"`
-		ImageRole     string `json:"image_role"`
-		Languages     map[string][]struct {
-			Version string `json:"version"`
-			Default *bool  `json:"default"`
-		} `json:"languages"`
+type cnbCapabilityVersion struct {
+	Version string `json:"version"`
+	Default *bool  `json:"default"`
+}
+
+func validateJSONNoDuplicateKeys(raw []byte) error {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	if err := checkJSONValueNoDuplicateKeys(dec, 0); err != nil {
+		return err
 	}
-	if len(raw) == 0 || len(raw) > 64*1024 || json.Unmarshal([]byte(raw), &label) != nil || (label.SchemaVersion != 1 && label.SchemaVersion != 2) || label.Release == "" || label.Snapshot == "" || label.Architecture != architecture || (label.ImageRole != "" && label.ImageRole != role) || len(label.Languages) == 0 {
-		return "", fmt.Errorf("missing or invalid Builder capability Labels")
+	if _, err := dec.Token(); err != io.EOF {
+		return fmt.Errorf("unexpected trailing JSON token")
+	}
+	return nil
+}
+
+func checkJSONValueNoDuplicateKeys(dec *json.Decoder, depth int) error {
+	if depth > 32 {
+		return fmt.Errorf("JSON nesting depth exceeds limit")
+	}
+	tok, err := dec.Token()
+	if err != nil {
+		return err
+	}
+	delim, ok := tok.(json.Delim)
+	if !ok {
+		return nil
+	}
+	switch delim {
+	case '{':
+		seen := map[string]bool{}
+		for dec.More() {
+			keyTok, err := dec.Token()
+			if err != nil {
+				return err
+			}
+			key, ok := keyTok.(string)
+			if !ok {
+				return fmt.Errorf("expected JSON object key")
+			}
+			if seen[key] {
+				return fmt.Errorf("duplicate JSON key %q", key)
+			}
+			seen[key] = true
+			if err := checkJSONValueNoDuplicateKeys(dec, depth+1); err != nil {
+				return err
+			}
+		}
+		endTok, err := dec.Token()
+		if err != nil || endTok != json.Delim('}') {
+			return fmt.Errorf("unterminated JSON object")
+		}
+	case '[':
+		for dec.More() {
+			if err := checkJSONValueNoDuplicateKeys(dec, depth+1); err != nil {
+				return err
+			}
+		}
+		endTok, err := dec.Token()
+		if err != nil || endTok != json.Delim(']') {
+			return fmt.Errorf("unterminated JSON array")
+		}
+	default:
+		return fmt.Errorf("unexpected JSON delimiter %v", delim)
+	}
+	return nil
+}
+
+func validateCNBCapabilityLabel(raw, architecture, role string) (string, string, error) {
+	if len(raw) == 0 || len(raw) > 64*1024 {
+		return "", "", fmt.Errorf("missing or invalid Builder capability Labels")
+	}
+	if err := validateJSONNoDuplicateKeys([]byte(raw)); err != nil {
+		return "", "", fmt.Errorf("missing or invalid Builder capability Labels")
+	}
+	var label struct {
+		SchemaVersion int                               `json:"schema_version"`
+		Release       string                            `json:"release"`
+		Snapshot      string                            `json:"snapshot"`
+		Architecture  string                            `json:"architecture"`
+		ImageRole     string                            `json:"image_role"`
+		Languages     map[string][]cnbCapabilityVersion `json:"languages"`
+	}
+	if json.Unmarshal([]byte(raw), &label) != nil || label.Architecture != architecture || len(label.Languages) == 0 {
+		return "", "", fmt.Errorf("missing or invalid Builder capability Labels")
+	}
+	var identity string
+	switch label.SchemaVersion {
+	case 1, 2:
+		if label.Release == "" || label.Snapshot == "" {
+			return "", "", fmt.Errorf("missing or invalid Builder capability Labels")
+		}
+		if label.ImageRole != "" && label.ImageRole != role && !(role == "php_builder" && label.ImageRole == "builder") {
+			return "", "", fmt.Errorf("missing or invalid Builder capability Labels")
+		}
+		identity = label.Release + "/" + label.Snapshot
+	case 3:
+		var strict struct {
+			SchemaVersion int                               `json:"schema_version"`
+			Snapshot      string                            `json:"snapshot"`
+			Architecture  string                            `json:"architecture"`
+			Languages     map[string][]cnbCapabilityVersion `json:"languages"`
+		}
+		dec := json.NewDecoder(bytes.NewReader([]byte(raw)))
+		dec.DisallowUnknownFields()
+		if err := dec.Decode(&strict); err != nil {
+			return "", "", fmt.Errorf("missing or invalid Builder capability Labels")
+		}
+		if !cnbCapabilitySnapshotPattern.MatchString(strict.Snapshot) {
+			return "", "", fmt.Errorf("missing or invalid Builder capability Labels")
+		}
+		identity = strict.Snapshot
+	default:
+		return "", "", fmt.Errorf("missing or invalid Builder capability Labels")
 	}
 	for language, versions := range label.Languages {
 		if language == "" || len(versions) == 0 || len(versions) > 2048 {
-			return "", fmt.Errorf("invalid Builder capability language")
+			return "", "", fmt.Errorf("invalid Builder capability language")
 		}
 		seen := map[string]bool{}
 		defaults := 0
 		for _, entry := range versions {
 			if entry.Version == "" || len(entry.Version) > 128 || entry.Default == nil || seen[entry.Version] {
-				return "", fmt.Errorf("invalid Builder capability version")
+				return "", "", fmt.Errorf("invalid Builder capability version")
 			}
 			seen[entry.Version] = true
 			if *entry.Default {
@@ -314,8 +438,8 @@ func validateCNBCapabilityLabel(raw, architecture, role string) (string, error) 
 			}
 		}
 		if defaults != 1 {
-			return "", fmt.Errorf("Builder capability language requires exactly one default")
+			return "", "", fmt.Errorf("Builder capability language requires exactly one default")
 		}
 	}
-	return label.Release + "/" + label.Snapshot, nil
+	return identity, label.Snapshot, nil
 }

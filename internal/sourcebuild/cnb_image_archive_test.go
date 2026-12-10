@@ -51,6 +51,18 @@ func newImageArchiveFixture(t *testing.T, broken string) imageArchiveFixture {
 		platforms := []map[string]any{}
 		for _, arch := range []string{"amd64", "arm64"} {
 			caps := map[string]any{"schema_version": 1, "release": "0.0.172", "snapshot": "0123456789abcdef", "architecture": arch, "languages": map[string]any{"nodejs": []map[string]any{{"version": "24.13.0", "default": true}}}}
+			// Approved schema 3 contract: language capabilities and SDK snapshot;
+			// platform/upstream image versions belong to other image metadata.
+			if strings.HasPrefix(broken, "schema3") {
+				caps["schema_version"] = 3
+				delete(caps, "release")
+				if broken == "schema3-crossarch" && arch == "arm64" {
+					caps["snapshot"] = "fedcba9876543210"
+				}
+				if broken == "schema3-missing-snapshot" {
+					delete(caps, "snapshot")
+				}
+			}
 			if broken == "label-arch" && arch == "arm64" {
 				caps["architecture"] = "amd64"
 			}
@@ -286,6 +298,271 @@ func TestReleaseImagesPublishBothCompleteCustomerIndicesAndFailAsPair(t *testing
 						t.Fatalf("missing authenticated %s remote digest verification", ref.Role)
 					}
 				}
+			}
+		})
+	}
+}
+
+func TestCNBImageArchiveReadsSnapshotOnlySchema3(t *testing.T) {
+	for _, mode := range []string{"schema3", "schema3-crossarch", "schema3-missing-snapshot", "schema3-descriptor-mismatch"} {
+		t.Run(mode, func(t *testing.T) {
+			f := newImageArchiveFixture(t, mode)
+			file := filepath.Join(t.TempDir(), "images.tar.gz")
+			if err := os.WriteFile(file, f.archive(t), 0600); err != nil {
+				t.Fatal(err)
+			}
+			release := &packages.CNBRelease{Images: f.images, Snapshot: "0123456789abcdef"}
+			if mode == "schema3-descriptor-mismatch" {
+				release.Snapshot = "fedcba9876543210"
+			}
+			err := verifyCNBImageArchive(file, release)
+			if (err == nil) != (mode == "schema3") {
+				t.Fatalf("snapshot-only schema 3 %s: %v", mode, err)
+			}
+		})
+	}
+}
+
+func TestValidateCNBCapabilityLabelSchemaVersionsAndDuplicates(t *testing.T) {
+	cases := []struct {
+		name     string
+		raw      string
+		arch     string
+		role     string
+		wantID   string
+		wantSnap string
+		wantErr  bool
+	}{
+		{
+			name:     "schema1-valid",
+			raw:      `{"schema_version":1,"release":"0.0.172","snapshot":"0123456789abcdef","architecture":"amd64","languages":{"nodejs":[{"version":"24.13.0","default":true}]}}`,
+			arch:     "amd64",
+			role:     "builder",
+			wantID:   "0.0.172/0123456789abcdef",
+			wantSnap: "0123456789abcdef",
+		},
+		{
+			name:    "schema1-missing-release",
+			raw:     `{"schema_version":1,"snapshot":"0123456789abcdef","architecture":"amd64","languages":{"nodejs":[{"version":"24.13.0","default":true}]}}`,
+			arch:    "amd64",
+			role:    "builder",
+			wantErr: true,
+		},
+		{
+			name:     "schema2-valid-with-legacy-metadata",
+			raw:      `{"schema_version":2,"release":"0.0.238","snapshot":"0123456789abcdef","architecture":"arm64","image_role":"builder","paired_run":"registry.example.invalid/cnb/ubuntu-noble-run:0.0.238","languages":{"java":[{"version":"21","default":true}],"php":[{"version":"8.3","default":true}]}}`,
+			arch:     "arm64",
+			role:     "builder",
+			wantID:   "0.0.238/0123456789abcdef",
+			wantSnap: "0123456789abcdef",
+		},
+		{
+			name:     "schema2-shared-noble-php-role",
+			raw:      `{"schema_version":2,"release":"0.0.238","snapshot":"0123456789abcdef","architecture":"amd64","image_role":"builder","languages":{"nodejs":[{"version":"24.13.0","default":true}],"php":[{"version":"8.3","default":true}]}}`,
+			arch:     "amd64",
+			role:     "php_builder",
+			wantID:   "0.0.238/0123456789abcdef",
+			wantSnap: "0123456789abcdef",
+		},
+		{
+			name:    "schema2-builder-cannot-use-php-role",
+			raw:     `{"schema_version":2,"release":"0.0.238","snapshot":"0123456789abcdef","architecture":"amd64","image_role":"php_builder","languages":{"php":[{"version":"8.3","default":true}]}}`,
+			arch:    "amd64",
+			role:    "builder",
+			wantErr: true,
+		},
+		{
+			name:     "schema3-shared-noble-all-languages-builder",
+			raw:      `{"architecture":"amd64","languages":{"dotnet":[{"default":true,"version":"8.0"}],"golang":[{"default":true,"version":"1.24"}],"java":[{"default":true,"version":"21"}],"nodejs":[{"default":true,"version":"24.13.0"}],"php":[{"default":true,"version":"8.3"}],"python":[{"default":true,"version":"3.12"}]},"schema_version":3,"snapshot":"0123456789abcdef"}`,
+			arch:     "amd64",
+			role:     "builder",
+			wantID:   "0123456789abcdef",
+			wantSnap: "0123456789abcdef",
+		},
+		{
+			name:     "schema3-shared-noble-php-builder-role",
+			raw:      `{"architecture":"amd64","languages":{"nodejs":[{"default":true,"version":"24.13.0"}],"php":[{"default":true,"version":"8.3"}]},"schema_version":3,"snapshot":"0123456789abcdef"}`,
+			arch:     "amd64",
+			role:     "php_builder",
+			wantID:   "0123456789abcdef",
+			wantSnap: "0123456789abcdef",
+		},
+		{
+			name:    "schema3-bad-snapshot-uppercase",
+			raw:     `{"architecture":"amd64","languages":{"nodejs":[{"default":true,"version":"24.13.0"}]},"schema_version":3,"snapshot":"0123456789ABCDEF"}`,
+			arch:    "amd64",
+			role:    "builder",
+			wantErr: true,
+		},
+		{
+			name:    "schema3-bad-snapshot-length",
+			raw:     `{"architecture":"amd64","languages":{"nodejs":[{"default":true,"version":"24.13.0"}]},"schema_version":3,"snapshot":"0123456789abcde"}`,
+			arch:    "amd64",
+			role:    "builder",
+			wantErr: true,
+		},
+		{
+			name:    "schema3-rejects-release",
+			raw:     `{"architecture":"amd64","languages":{"nodejs":[{"default":true,"version":"24.13.0"}]},"release":"0.0.238","schema_version":3,"snapshot":"0123456789abcdef"}`,
+			arch:    "amd64",
+			role:    "builder",
+			wantErr: true,
+		},
+		{
+			name:    "schema3-rejects-paired-run",
+			raw:     `{"architecture":"amd64","languages":{"nodejs":[{"default":true,"version":"24.13.0"}]},"paired_run":"registry.example.invalid/cnb/run:0.0.238","schema_version":3,"snapshot":"0123456789abcdef"}`,
+			arch:    "amd64",
+			role:    "builder",
+			wantErr: true,
+		},
+		{
+			name:    "schema3-rejects-image-role",
+			raw:     `{"architecture":"amd64","image_role":"builder","languages":{"nodejs":[{"default":true,"version":"24.13.0"}]},"schema_version":3,"snapshot":"0123456789abcdef"}`,
+			arch:    "amd64",
+			role:    "builder",
+			wantErr: true,
+		},
+		{
+			name:    "schema3-rejects-upstream",
+			raw:     `{"architecture":"amd64","languages":{"nodejs":[{"default":true,"version":"24.13.0"}]},"schema_version":3,"snapshot":"0123456789abcdef","upstream":"paketobuildpacks/builder-jammy-base"}`,
+			arch:    "amd64",
+			role:    "builder",
+			wantErr: true,
+		},
+		{
+			name:    "schema3-rejects-extra-version-field",
+			raw:     `{"architecture":"amd64","languages":{"nodejs":[{"default":true,"extra":"nope","version":"24.13.0"}]},"schema_version":3,"snapshot":"0123456789abcdef"}`,
+			arch:    "amd64",
+			role:    "builder",
+			wantErr: true,
+		},
+		{
+			name:    "duplicate-top-level-key",
+			raw:     `{"schema_version":3,"schema_version":3,"snapshot":"0123456789abcdef","architecture":"amd64","languages":{"nodejs":[{"version":"24.13.0","default":true}]}}`,
+			arch:    "amd64",
+			role:    "builder",
+			wantErr: true,
+		},
+		{
+			name:    "duplicate-language-key",
+			raw:     `{"schema_version":3,"snapshot":"0123456789abcdef","architecture":"amd64","languages":{"nodejs":[{"version":"24.13.0","default":true}],"nodejs":[{"version":"22.0.0","default":true}]}}`,
+			arch:    "amd64",
+			role:    "builder",
+			wantErr: true,
+		},
+		{
+			name:    "duplicate-version-field-key",
+			raw:     `{"schema_version":3,"snapshot":"0123456789abcdef","architecture":"amd64","languages":{"nodejs":[{"version":"24.13.0","default":false,"default":true}]}}`,
+			arch:    "amd64",
+			role:    "builder",
+			wantErr: true,
+		},
+		{
+			name:    "trailing-json-token",
+			raw:     `{"schema_version":3,"snapshot":"0123456789abcdef","architecture":"amd64","languages":{"nodejs":[{"version":"24.13.0","default":true}]}}{}`,
+			arch:    "amd64",
+			role:    "builder",
+			wantErr: true,
+		},
+		{
+			name:    "unsupported-schema-version-4",
+			raw:     `{"schema_version":4,"snapshot":"0123456789abcdef","architecture":"amd64","languages":{"nodejs":[{"version":"24.13.0","default":true}]}}`,
+			arch:    "amd64",
+			role:    "builder",
+			wantErr: true,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			id, snap, err := validateCNBCapabilityLabel(tc.raw, tc.arch, tc.role)
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("case %s: err=%v wantErr=%v", tc.name, err, tc.wantErr)
+			}
+			if !tc.wantErr && (id != tc.wantID || snap != tc.wantSnap) {
+				t.Fatalf("case %s: got (%q, %q), want (%q, %q)", tc.name, id, snap, tc.wantID, tc.wantSnap)
+			}
+		})
+	}
+}
+
+func TestCNBImageArchiveSharedNoblePHPAlias(t *testing.T) {
+	for _, mode := range []string{"deduplicated-index", "aliased-index", "drifted-php-digest"} {
+		t.Run(mode, func(t *testing.T) {
+			shared := imageArchiveFixture{
+				files:    map[string][]byte{"oci-layout": []byte(`{"imageLayoutVersion":"1.0.0"}`)},
+				images:   map[string]string{},
+				children: map[string]map[string]string{},
+			}
+			blob := func(body any, media string) map[string]any {
+				data, ok := body.([]byte)
+				if !ok {
+					var err error
+					data, err = json.Marshal(body)
+					if err != nil {
+						t.Fatal(err)
+					}
+				}
+				hash := sha256.Sum256(data)
+				digest := "sha256:" + hex.EncodeToString(hash[:])
+				shared.files["blobs/sha256/"+digest[7:]] = data
+				return map[string]any{"mediaType": media, "digest": digest, "size": len(data)}
+			}
+			roots := []map[string]any{}
+			for _, role := range []string{"builder", "run"} {
+				platforms := []map[string]any{}
+				for _, arch := range []string{"amd64", "arm64"} {
+					caps := map[string]any{
+						"schema_version": 3,
+						"snapshot":       "0123456789abcdef",
+						"architecture":   arch,
+						"languages": map[string]any{
+							"nodejs": []map[string]any{{"version": "24.13.0", "default": true}},
+							"php":    []map[string]any{{"version": "8.3", "default": true}},
+						},
+					}
+					label, _ := json.Marshal(caps)
+					config := blob(map[string]any{
+						"os":           "linux",
+						"architecture": arch,
+						"config":       map[string]any{"Labels": map[string]string{cnbCapabilitiesLabel: string(label)}},
+					}, fixtureConfigType)
+					layer := blob([]byte("shared-noble-"+role+"-"+arch), "application/vnd.oci.image.layer.v1.tar+gzip")
+					child := blob(map[string]any{"schemaVersion": 2, "mediaType": fixtureManifestType, "config": config, "layers": []map[string]any{layer}}, fixtureManifestType)
+					child["platform"] = map[string]any{"os": "linux", "architecture": arch}
+					platforms = append(platforms, child)
+				}
+				root := blob(map[string]any{"schemaVersion": 2, "mediaType": fixtureIndexType, "manifests": platforms}, fixtureIndexType)
+				source := "registry.example.invalid/cnb/ubuntu-noble-" + role + ":0.0.238"
+				shared.images[role] = source + "@" + root["digest"].(string)
+				root["annotations"] = map[string]string{"io.containerd.image.name": source, "org.opencontainers.image.ref.name": source}
+				roots = append(roots, root)
+				if mode == "aliased-index" {
+					phpSource := "registry.example.invalid/cnb/ubuntu-noble-php-" + role + ":0.0.238"
+					shared.images["php_"+role] = phpSource + "@" + root["digest"].(string)
+					alias := map[string]any{
+						"mediaType":   root["mediaType"],
+						"digest":      root["digest"],
+						"size":        root["size"],
+						"annotations": map[string]string{"io.containerd.image.name": phpSource, "org.opencontainers.image.ref.name": phpSource},
+					}
+					roots = append(roots, alias)
+				} else {
+					shared.images["php_"+role] = shared.images[role]
+				}
+			}
+			if mode == "drifted-php-digest" {
+				shared.images["php_builder"] = "registry.example.invalid/cnb/ubuntu-noble-builder:0.0.238@sha256:" + strings.Repeat("f", 64)
+			}
+			indexData, _ := json.Marshal(map[string]any{"schemaVersion": 2, "manifests": roots})
+			shared.files["index.json"] = indexData
+			file := filepath.Join(t.TempDir(), "images.tar.gz")
+			if err := os.WriteFile(file, shared.archive(t), 0600); err != nil {
+				t.Fatal(err)
+			}
+			release := &packages.CNBRelease{Images: shared.images, Snapshot: "0123456789abcdef"}
+			err := verifyCNBImageArchive(file, release)
+			if (err == nil) != (mode != "drifted-php-digest") {
+				t.Fatalf("shared noble mode %s: %v", mode, err)
 			}
 		})
 	}

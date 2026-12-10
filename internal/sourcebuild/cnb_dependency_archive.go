@@ -123,7 +123,23 @@ func validateCNBDependencyInventory(archivePath string, release *packages.CNBRel
 	// packaging release string or an unrelated BuildKit image.
 	for _, role := range []string{"builder", "run", "php_builder", "php_run"} {
 		ref := release.Images[role]
-		if ref != "" && manifest.Images[role] != ref {
+		if ref == "" {
+			continue
+		}
+		fixedDigest, validFixed := dependencyImageDigest(ref)
+		manifestRef := manifest.Images[role]
+		if manifestRef == "" {
+			// A shared Noble SDK manifest may omit php_builder/php_run when
+			// those legacy roles alias the exact same physical Noble image root.
+			switch role {
+			case "php_builder":
+				manifestRef = manifest.Images["builder"]
+			case "php_run":
+				manifestRef = manifest.Images["run"]
+			}
+		}
+		originalDigest, validOriginal := dependencyImageDigest(manifestRef)
+		if !validFixed || !validOriginal || originalDigest != fixedDigest {
 			return fmt.Errorf("CNB dependency inventory image %s differs from fixed release", role)
 		}
 	}
@@ -150,4 +166,15 @@ func validateCNBDependencyInventory(archivePath string, release *packages.CNBRel
 		}
 	}
 	return nil
+}
+
+// SDK manifests retain their original producer image references. A platform may
+// select a formal upstream tag or mirror of the same immutable image root; that
+// alias must not rewrite the archived SDK inventory or cause a new SDK bundle.
+func dependencyImageDigest(reference string) (string, bool) {
+	parts := strings.Split(reference, "@")
+	if len(reference) > 1024 || len(parts) != 2 || parts[0] == "" || strings.ContainsAny(parts[0], " \t\r\n") || !strings.HasPrefix(parts[1], "sha256:") || !dependencySHA256Pattern.MatchString(strings.TrimPrefix(parts[1], "sha256:")) {
+		return "", false
+	}
+	return parts[1], true
 }
