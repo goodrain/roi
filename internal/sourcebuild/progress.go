@@ -18,6 +18,8 @@ func describeStep(step string) stepDescriptor {
 	switch step {
 	case "check-cluster":
 		return stepDescriptor{Module: "CheckCluster", Title: "Check cluster status"}
+	case "prepare-cnb-release":
+		return stepDescriptor{Module: "PrepareCNBRelease", Title: "Prepare fixed CNB resources and restart API"}
 	case "setup-cnb":
 		return stepDescriptor{Module: "SetupCNBPackages", Title: "Set up CNB offline packages"}
 	case "distribute-cnb-images":

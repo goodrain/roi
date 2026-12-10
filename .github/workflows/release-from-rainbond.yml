@@ -26,6 +26,19 @@ on:
         required: true
         type: string
 
+      cnb_manifest_sha256:
+        description: 'Independent CNB descriptor SHA256 frozen by the platform publisher'
+        required: false
+        type: string
+      cnb_expected_builder:
+        description: 'Exact Builder tag@digest frozen into platform source'
+        required: false
+        type: string
+      cnb_expected_run:
+        description: 'Exact paired Run tag@digest frozen into platform source'
+        required: false
+        type: string
+
 permissions:
   contents: read
 
@@ -45,6 +58,9 @@ jobs:
     with:
       version: ${{ inputs.tag }}
       arch: ${{ matrix.arch }}
+      cnb_manifest_sha256: ${{ inputs.cnb_manifest_sha256 }}
+      cnb_expected_builder: ${{ inputs.cnb_expected_builder }}
+      cnb_expected_run: ${{ inputs.cnb_expected_run }}
     secrets: inherit
 
   release:
@@ -55,6 +71,9 @@ jobs:
       contents: write
     env:
       TAG: ${{ inputs.tag }}
+      CNB_MANIFEST_SHA256: ${{ inputs.cnb_manifest_sha256 }}
+      CNB_EXPECTED_BUILDER: ${{ inputs.cnb_expected_builder }}
+      CNB_EXPECTED_RUN: ${{ inputs.cnb_expected_run }}
       TOS_BUCKET: ${{ vars.TOS_BUCKET }}
       TOS_ENDPOINT: ${{ vars.TOS_ENDPOINT }}
       TOS_REGION: ${{ vars.TOS_REGION }}
@@ -70,6 +89,16 @@ jobs:
           if ! [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+-release$ ]]; then
             echo "::error::invalid tag '$TAG', expected vX.Y.Z-release"
             exit 1
+          fi
+
+      - name: Validate publisher CNB binding
+        run: |
+          set -euo pipefail
+          if [ -n "$CNB_MANIFEST_SHA256$CNB_EXPECTED_BUILDER$CNB_EXPECTED_RUN" ]; then
+            : "${CNB_MANIFEST_SHA256:?supply the complete publisher CNB binding}"
+            : "${CNB_EXPECTED_BUILDER:?supply the complete publisher CNB binding}"
+            : "${CNB_EXPECTED_RUN:?supply the complete publisher CNB binding}"
+            [[ "$CNB_MANIFEST_SHA256" =~ ^[0-9a-f]{64}$ ]] || exit 1
           fi
 
       - name: Check configuration and mask infrastructure values
@@ -99,6 +128,12 @@ jobs:
         uses: actions/checkout@v4
         with:
           ref: main
+
+      - name: Verify frozen CNB descriptor before publishing binaries
+        if: inputs.cnb_manifest_sha256 != ''
+        run: |
+          python3 scripts/download-cnb-release.py --release "$TAG" --architecture all --check-availability \
+            --manifest-sha256 "$CNB_MANIFEST_SHA256" --expected-builder "$CNB_EXPECTED_BUILDER" --expected-run "$CNB_EXPECTED_RUN"
 
       - name: Record base commit
         id: base

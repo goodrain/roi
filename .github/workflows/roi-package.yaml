@@ -8,6 +8,18 @@ on:
       arch:
         required: true
         type: string
+      cnb_manifest_sha256:
+        description: 'Independent CNB descriptor SHA256 frozen by the platform publisher'
+        required: false
+        type: string
+      cnb_expected_builder:
+        description: 'Exact Builder tag@digest frozen into platform source'
+        required: false
+        type: string
+      cnb_expected_run:
+        description: 'Exact paired Run tag@digest frozen into platform source'
+        required: false
+        type: string
   workflow_dispatch:
     inputs:
       version:
@@ -23,6 +35,19 @@ on:
           - amd64
           - arm64
 
+      cnb_manifest_sha256:
+        description: 'Independent CNB descriptor SHA256 frozen by the platform publisher'
+        required: false
+        type: string
+      cnb_expected_builder:
+        description: 'Exact Builder tag@digest frozen into platform source'
+        required: false
+        type: string
+      cnb_expected_run:
+        description: 'Exact paired Run tag@digest frozen into platform source'
+        required: false
+        type: string
+
 permissions:
   contents: read
 
@@ -37,6 +62,9 @@ jobs:
     env:
       VERSION: ${{ inputs.version }}
       ARCH: ${{ inputs.arch }}
+      CNB_MANIFEST_SHA256: ${{ inputs.cnb_manifest_sha256 }}
+      CNB_EXPECTED_BUILDER: ${{ inputs.cnb_expected_builder }}
+      CNB_EXPECTED_RUN: ${{ inputs.cnb_expected_run }}
     steps:
       - name: Checkout packaging source
         uses: actions/checkout@v4
@@ -55,7 +83,16 @@ jobs:
       - name: Check fixed CNB release and package availability
         # Avoid downloading multi-gigabyte packages already published by the
         # platform release. Installers verify every byte when downloading them.
-        run: python3 scripts/download-cnb-release.py --release "$VERSION" --architecture all --check-availability --metadata-output "$RUNNER_TEMP/cnb-availability.json"
+        run: |
+          set -euo pipefail
+          args=(--release "$VERSION" --architecture all --check-availability --metadata-output "$RUNNER_TEMP/cnb-availability.json")
+          if [ -n "$CNB_MANIFEST_SHA256$CNB_EXPECTED_BUILDER$CNB_EXPECTED_RUN" ]; then
+            : "${CNB_MANIFEST_SHA256:?supply the complete publisher CNB binding}"
+            : "${CNB_EXPECTED_BUILDER:?supply the complete publisher CNB binding}"
+            : "${CNB_EXPECTED_RUN:?supply the complete publisher CNB binding}"
+            args+=(--manifest-sha256 "$CNB_MANIFEST_SHA256" --expected-builder "$CNB_EXPECTED_BUILDER" --expected-run "$CNB_EXPECTED_RUN")
+          fi
+          python3 scripts/download-cnb-release.py "${args[@]}"
 
       - name: Install checksum-verified upload client
         env:

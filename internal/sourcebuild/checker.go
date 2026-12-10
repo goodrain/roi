@@ -13,7 +13,7 @@ import (
 // Checker handles cluster status checks
 type Checker struct {
 	kubeconfigPath string
-	clientset      *kubernetes.Clientset
+	clientset      kubernetes.Interface
 }
 
 // NewChecker creates a new cluster checker
@@ -24,7 +24,7 @@ func NewChecker(kubeconfigPath string) *Checker {
 }
 
 // getClientset returns the kubernetes clientset, creating it if necessary
-func (c *Checker) getClientset() (*kubernetes.Clientset, error) {
+func (c *Checker) getClientset() (kubernetes.Interface, error) {
 	if c.clientset != nil {
 		return c.clientset, nil
 	}

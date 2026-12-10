@@ -41,7 +41,7 @@ func (s *Service) releasePackageDir() string {
 func (s *Service) loadCNBRelease() error {
 	_, err := os.Lstat(filepath.Join(s.releasePackageDir(), "cnb-release.json"))
 	if os.IsNotExist(err) {
-		return nil
+		return fmt.Errorf("fixed CNB resources require cnb-release.json; run roi download for this platform release: %w", err)
 	}
 	if err != nil {
 		return err
@@ -66,6 +66,13 @@ func (s *Service) resolveReleaseAssets() error {
 	if err := s.cnbRelease.VerifyPackage(s.releasePackageDir(), *images); err != nil {
 		return fmt.Errorf("verify CNB images package: %w", err)
 	}
+	architectures := make([]string, 0, len(s.chaosNodesByArch))
+	for arch := range s.chaosNodesByArch {
+		architectures = append(architectures, arch)
+	}
+	if err := verifyCNBImageArchiveForArchitectures(filepath.Join(s.releasePackageDir(), images.Name), s.cnbRelease, architectures); err != nil {
+		return err
+	}
 	for arch := range s.chaosNodesByArch {
 		p, err := s.cnbRelease.Package("dependencies", arch)
 		if err != nil {
@@ -75,6 +82,9 @@ func (s *Service) resolveReleaseAssets() error {
 			return fmt.Errorf("verify CNB %s dependencies: %w", arch, err)
 		}
 		if err := verifyCNBDependencyArchive(filepath.Join(s.releasePackageDir(), p.Name)); err != nil {
+			return err
+		}
+		if err := validateCNBDependencyInventory(filepath.Join(s.releasePackageDir(), p.Name), s.cnbRelease, arch); err != nil {
 			return err
 		}
 	}
@@ -131,10 +141,14 @@ func (s *Service) releaseImageReferences() []releaseImageReference {
 	sort.Strings(roles)
 	refs := make([]releaseImageReference, 0, len(roles))
 	target := s.cnbRegistryTarget()
+	prefix := strings.TrimSuffix(target.Domain, "/")
+	if target.Namespace != "" {
+		prefix += "/" + target.Namespace
+	}
 	for _, role := range roles {
 		parts := strings.SplitN(s.cnbRelease.Images[role], "@", 2)
 		short := parts[0][strings.LastIndex(parts[0], "/")+1:]
-		refs = append(refs, releaseImageReference{Role: role, Source: parts[0], Target: target.targetImage("goodrain.me/" + short), Digest: parts[1], PushToRegistry: role == "run" || role == "php_run"})
+		refs = append(refs, releaseImageReference{Role: role, Source: parts[0], Target: prefix + "/" + short, Digest: parts[1], PushToRegistry: role == "builder" || role == "run" || role == "php_builder" || role == "php_run"})
 	}
 	return refs
 }
@@ -195,6 +209,9 @@ func (s *Service) stageReleaseDependencies(nodes []*v1alpha1.HostConfig) error {
 		if err := verifyCNBDependencyArchive(local); err != nil {
 			return err
 		}
+		if err := validateCNBDependencyInventory(local, s.cnbRelease, arch); err != nil {
+			return err
+		}
 		remote, err := s.transferReleaseArchive(node, local, pkg.SHA256)
 		if err != nil {
 			return err
@@ -240,6 +257,17 @@ func (s *Service) loadReleaseImages(nodes []*v1alpha1.HostConfig) error {
 	if err := s.cnbRelease.VerifyPackage(s.releasePackageDir(), *pkg); err != nil {
 		return err
 	}
+	architectures := make([]string, 0, len(nodes))
+	for _, node := range nodes {
+		arch, err := s.architectureForChaosNode(node)
+		if err != nil {
+			return err
+		}
+		architectures = append(architectures, arch)
+	}
+	if err := verifyCNBImageArchiveForArchitectures(filepath.Join(s.releasePackageDir(), pkg.Name), s.cnbRelease, architectures); err != nil {
+		return err
+	}
 	references := s.releaseImageReferences()
 	for _, node := range nodes {
 		remote, err := s.transferReleaseArchive(node, filepath.Join(s.releasePackageDir(), pkg.Name), pkg.SHA256)
@@ -267,8 +295,8 @@ func (s *Service) loadReleaseImages(nodes []*v1alpha1.HostConfig) error {
 		}
 		conn.RunCommand("rm -f " + shellQuote(remote))
 	}
-	// Every imported archive is a complete original index. One push preserves
-	// both architectures instead of allowing the last single-arch push to win.
+	// Publish both complete original Builder/Run indices. No config, manifest or
+	// layer is rewritten, and each remote index must retain the original digest.
 	first, err := s.sshManager.Connect(nodes[0])
 	if err != nil {
 		return err
@@ -338,5 +366,12 @@ func (s *Service) installCNBRelease(nodes []*v1alpha1.HostConfig) error {
 	if err := s.loadReleaseImages(nodes); err != nil {
 		return err
 	}
-	return s.activateReleaseDependencies(nodes)
+	if err := s.activateReleaseDependencies(nodes); err != nil {
+		return err
+	}
+	if err := s.checker.RestartAPIForCNB(s.cnbRelease.ManifestSHA256); err != nil {
+		return err
+	}
+	logger.Log.Infof("CNB release %s prepared and API restarted", s.cnbRelease.Release)
+	return nil
 }

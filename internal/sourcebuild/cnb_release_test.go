@@ -16,6 +16,9 @@ import (
 	"github.com/rainbond/rainbond-offline-installer/pkg/config/v1alpha1"
 	"github.com/rainbond/rainbond-offline-installer/pkg/logger"
 	"github.com/rainbond/rainbond-offline-installer/pkg/packages"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/client-go/kubernetes/fake"
+	ktesting "k8s.io/client-go/testing"
 )
 
 func TestVerifyCNBDependencyArchiveRejectsTraversalAndLinks(t *testing.T) {
@@ -90,7 +93,7 @@ func TestReleaseReferencesUseIndexAndKeepFixedTag(t *testing.T) {
 
 func TestFixedCNBReleaseInstallsBothArchitecturesAndRetainsIndex(t *testing.T) {
 	logger.InitForTest()
-	for _, broken := range []string{"none", "imported-index", "registry-index", "registry-fetch"} {
+	for _, broken := range []string{"none", "imported-index", "registry-index", "registry-fetch", "api-restart"} {
 		t.Run(broken, func(t *testing.T) {
 			service, nodes, manager := newMultiArchTestService(t, true)
 			service.config.Cluster.Registry.External.Enabled = true
@@ -100,41 +103,63 @@ func TestFixedCNBReleaseInstallsBothArchitecturesAndRetainsIndex(t *testing.T) {
 			service.cnbReleaseDir = t.TempDir()
 			service.chaosNodeArch = map[string]string{"chaos-amd": "amd64", "chaos-arm": "arm64"}
 			service.chaosNodesByArch = map[string][]*v1alpha1.HostConfig{"amd64": {nodes[0]}, "arm64": {nodes[1]}}
-			var dep bytes.Buffer
-			gz := gzip.NewWriter(&dep)
-			tw := tar.NewWriter(gz)
-			if err := tw.WriteHeader(&tar.Header{Name: "dist/runtime.tar.gz", Typeflag: tar.TypeReg, Mode: 0600, Size: 1}); err != nil {
-				t.Fatal(err)
-			}
-			tw.Write([]byte("x"))
-			tw.Close()
-			gz.Close()
-			image := []byte("fake complete OCI index archive")
-			depSum := sha256.Sum256(dep.Bytes())
+			service.checker = readyAPIChecker(t)
+			apiClient := service.checker.clientset.(*fake.Clientset)
+			restarts := 0
+			apiClient.PrependReactor("delete", "pods", func(a ktesting.Action) (bool, runtime.Object, error) {
+				restarts++
+				for _, node := range nodes {
+					if !containsCommandSubstring(manager.connections[node.Name].commands, "BP_DEPENDENCY_MIRROR.new") {
+						t.Fatal("API restarted before all node dependencies were activated")
+					}
+				}
+				first := manager.connections[nodes[0].Name].commands
+				for _, ref := range service.releaseImageReferences() {
+					if ref.PushToRegistry && !containsCommandSubstring(first, releaseRegistryFetchCommand(ref, service.cnbRegistryTarget())) {
+						t.Fatal("API restarted before pair registry verification")
+					}
+				}
+				if broken == "api-restart" {
+					return true, nil, fmt.Errorf("API restart rejected")
+				}
+				return false, nil, nil
+			})
+			oci := newImageArchiveFixture(t, "none")
+			image := oci.archive(t)
 			imgSum := sha256.Sum256(image)
-			depHash := hex.EncodeToString(depSum[:])
 			imgHash := hex.EncodeToString(imgSum[:])
-			release := &packages.CNBRelease{ManifestSHA256: strings.Repeat("a", 64), Release: "v6.12.0-release", Images: map[string]string{
-				"builder": "registry.example.invalid/upstream/builder:release-1@sha256:" + strings.Repeat("b", 64),
-				"run":     "registry.example.invalid/upstream/run:release-1@sha256:" + strings.Repeat("c", 64),
-			}, Packages: []packages.CNBReleasePackage{
+			release := &packages.CNBRelease{ManifestSHA256: strings.Repeat("a", 64), Release: "v6.12.0-release", Images: oci.images, Packages: []packages.CNBReleasePackage{
 				{Name: "cnb-images-all.tar.gz", Kind: "images", Architecture: "all", SHA256: imgHash},
-				{Name: "cnb-packages-amd64.tar.gz", Kind: "dependencies", Architecture: "amd64", SHA256: depHash},
-				{Name: "cnb-packages-arm64.tar.gz", Kind: "dependencies", Architecture: "arm64", SHA256: depHash},
 			}}
 			service.cnbRelease = release
-			for _, p := range release.Packages {
-				payload := dep.Bytes()
-				if p.Kind == "images" {
-					payload = image
+			if err := os.WriteFile(filepath.Join(service.cnbReleaseDir, "cnb-images-all.tar.gz"), image, 0600); err != nil {
+				t.Fatal(err)
+			}
+			for _, arch := range []string{"amd64", "arm64"} {
+				_, manifest, files := dependencyInventoryFixture()
+				manifest["release"] = release.Release
+				manifest["images"] = release.Images
+				manifest["artifacts"].([]interface{})[0].(map[string]interface{})["architectures"] = []interface{}{arch}
+				manifest["buildpacks"] = []interface{}{map[string]interface{}{"arch": arch}}
+				dependencyPath := writeDependencyInventory(t, manifest, files, nil)
+				payload, err := os.ReadFile(dependencyPath)
+				if err != nil {
+					t.Fatal(err)
 				}
+				depSum := sha256.Sum256(payload)
+				p := packages.CNBReleasePackage{Name: "cnb-packages-" + arch + ".tar.gz", Kind: "dependencies", Architecture: arch, SHA256: hex.EncodeToString(depSum[:])}
+				release.Packages = append(release.Packages, p)
 				if err := os.WriteFile(filepath.Join(service.cnbReleaseDir, p.Name), payload, 0600); err != nil {
 					t.Fatal(err)
 				}
 			}
 			for _, node := range nodes {
 				conn := manager.connections[node.Name]
-				for _, hash := range []string{depHash, imgHash} {
+				dependency, err := release.Package("dependencies", service.chaosNodeArch[node.Name])
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, hash := range []string{dependency.SHA256, imgHash} {
 					cmd := "sha256sum " + shellQuote("/tmp/roi-cnb-"+hash+".tar.gz") + " 2>/dev/null | cut -d ' ' -f1"
 					conn.results[cmd] = commandResult{stdout: hash}
 				}
@@ -163,6 +188,15 @@ func TestFixedCNBReleaseInstallsBothArchitecturesAndRetainsIndex(t *testing.T) {
 			}
 			err := service.installCNBRelease(nodes)
 			if broken != "none" {
+				if broken == "api-restart" {
+					if err == nil || restarts != 1 {
+						t.Fatalf("API failure falsely succeeded: restarts=%d error=%v", restarts, err)
+					}
+					return
+				}
+				if restarts != 0 {
+					t.Fatal("failed resources restarted API")
+				}
 				if err == nil {
 					t.Fatal("bad index digest accepted")
 				}
@@ -175,6 +209,9 @@ func TestFixedCNBReleaseInstallsBothArchitecturesAndRetainsIndex(t *testing.T) {
 			}
 			if err != nil {
 				t.Fatal(err)
+			}
+			if restarts != 1 {
+				t.Fatalf("successful preparation API restarts=%d", restarts)
 			}
 			for _, node := range nodes {
 				commands := manager.connections[node.Name].commands
