@@ -271,12 +271,13 @@ func TestReleaseImagesPublishBothCompleteCustomerIndicesAndFailAsPair(t *testing
 			for _, ref := range service.releaseImageReferences() {
 				for _, alias := range []string{ref.Source, ref.Target} {
 					cmd := releaseCTR + " images ls " + shellQuote("name=="+alias) + " | awk 'NR == 2 {print $3}'"
-					digest := ref.Digest
-					if broken == "builder-digest" && ref.Role == "builder" && alias == ref.Target {
-						digest = "sha256:" + strings.Repeat("0", 64)
-					}
-					conn.results[cmd] = commandResult{stdout: digest}
+					conn.results[cmd] = commandResult{stdout: ref.Digest}
 				}
+				remoteSum := strings.TrimPrefix(ref.Digest, "sha256:")
+				if broken == "builder-digest" && ref.Role == "builder" {
+					remoteSum = strings.Repeat("0", 64)
+				}
+				conn.results[releaseRegistryDigestCommand(ref, service.cnbRegistryTarget())] = commandResult{stdout: remoteSum}
 				push := releaseCTR + " images push " + ctrRegistryFlags(service.cnbRegistryTarget()) + "--user " + shellQuote(":") + " " + shellQuote(ref.Target)
 				if broken == ref.Role+"-push" {
 					conn.results[push] = commandResult{err: os.ErrPermission}
@@ -296,6 +297,9 @@ func TestReleaseImagesPublishBothCompleteCustomerIndicesAndFailAsPair(t *testing
 					}
 					if !containsCommand(conn.commands, releaseRegistryFetchCommand(ref, service.cnbRegistryTarget())) {
 						t.Fatalf("missing authenticated %s remote digest verification", ref.Role)
+					}
+					if !containsCommand(conn.commands, releaseRegistryDigestCommand(ref, service.cnbRegistryTarget())) {
+						t.Fatalf("missing remote fetch-object %s digest verification", ref.Role)
 					}
 				}
 			}

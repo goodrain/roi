@@ -217,6 +217,11 @@ func runDownload(outputDir string, components []string, dryRun, autoConfirm bool
 	}
 
 	if cnbRelease != nil {
+		if !cnbRelease.HasImagesArchive() {
+			if _, err := cnbRelease.ResolveLocalPackage(outputDir, "images", "all"); err != nil {
+				return fmt.Errorf("CNB release %s uses direct OCI images without a pre-built images archive; run scripts/download-cnb-release.py --release %s --output-dir %s to pack cnb-images-all.tar.gz: %w", cnbRelease.Release, cnbRelease.Release, outputDir, err)
+			}
+		}
 		if err := cnbRelease.Save(outputDir); err != nil {
 			return fmt.Errorf("save fixed CNB release: %w", err)
 		}

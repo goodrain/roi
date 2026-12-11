@@ -229,3 +229,95 @@ func TestCNBReleaseFixedPackagesRequireGzipArchives(t *testing.T) {
 		}
 	}
 }
+
+func TestLoadCNBReleaseSupportsFormalOnlineDeliveryWithoutImagesAll(t *testing.T) {
+	for _, variant := range []string{"deps-and-mirror", "sdk-binding", "artifacts-mirror", "online-flag-with-deps"} {
+		t.Run(variant, func(t *testing.T) {
+			dir, data := releaseFixture(t)
+			// Remove pre-built images/all package entry.
+			depsOnly := data["packages"].([]map[string]string)[1:]
+			switch variant {
+			case "deps-and-mirror":
+				data["packages"] = depsOnly
+				data["dependency_mirror"] = "https://buildpack.rainbond.com/cnb/releases/0123456789abcdef/dependencies"
+			case "sdk-binding":
+				data["packages"] = []map[string]string{}
+				data["dependency_mirror"] = "https://buildpack.rainbond.com/cnb/releases/0123456789abcdef/dependencies"
+				data["sdk_binding"] = map[string]interface{}{
+					"index_url":       "https://buildpack.rainbond.com/cnb/images/sha256/" + strings.Repeat("a", 64) + "/sdk.json",
+					"index_sha256":    strings.Repeat("1", 64),
+					"manifest_url":    "https://buildpack.rainbond.com/cnb/releases/0123456789abcdef/manifests/" + strings.Repeat("2", 64) + "/cnb-release.json",
+					"manifest_sha256": strings.Repeat("2", 64),
+					"manifest_size":   1024,
+				}
+			case "artifacts-mirror":
+				data["packages"] = []map[string]string{}
+				data["dependency_mirror"] = "https://buildpack.rainbond.com/cnb/releases/0123456789abcdef/dependencies"
+				data["artifacts"] = []map[string]interface{}{
+					{"path": "dist/runtime.tgz", "sha256": strings.Repeat("3", 64), "architectures": []string{"amd64", "arm64"}},
+				}
+			case "online-flag-with-deps":
+				data["packages"] = depsOnly
+				data["online_readiness"] = map[string]interface{}{"offline_archive_required": false}
+			}
+			writeReleaseFixture(t, dir, data)
+			release, err := LoadCNBRelease(dir, "v6.12.0-release")
+			if err != nil {
+				t.Fatalf("variant %s rejected: %v", variant, err)
+			}
+			if release.HasImagesArchive() || !release.IsOnlineDelivery() {
+				t.Fatalf("variant %s delivery flags wrong: HasImagesArchive=%v IsOnlineDelivery=%v", variant, release.HasImagesArchive(), release.IsOnlineDelivery())
+			}
+
+			// Verify ResolveLocalPackage resolves locally packed cnb-images-all.tar.gz with sidecar verification.
+			imgPayload := []byte("packed-oci-images")
+			imgSum := sha256.Sum256(imgPayload)
+			imgHex := hex.EncodeToString(imgSum[:])
+			if err := os.WriteFile(filepath.Join(dir, "cnb-images-all.tar.gz"), imgPayload, 0600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(dir, "cnb-images-all.tar.gz.sha256"), []byte(imgHex+"  cnb-images-all.tar.gz\n"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			resolved, err := release.ResolveLocalPackage(dir, "images", "all")
+			if err != nil {
+				t.Fatalf("ResolveLocalPackage images/all failed: %v", err)
+			}
+			if resolved.Name != "cnb-images-all.tar.gz" || resolved.SHA256 != imgHex {
+				t.Fatalf("unexpected resolved images package: %+v", resolved)
+			}
+
+			// Tampered sidecar must be rejected.
+			if err := os.WriteFile(filepath.Join(dir, "cnb-images-all.tar.gz.sha256"), []byte(strings.Repeat("0", 64)+"  cnb-images-all.tar.gz\n"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := release.ResolveLocalPackage(dir, "images", "all"); err == nil {
+				t.Fatal("tampered local images sidecar accepted")
+			}
+		})
+	}
+}
+
+func TestCNBReleaseDownloadPackagesHandlesOnlineDelivery(t *testing.T) {
+	_, data := releaseFixture(t)
+	data["packages"] = data["packages"].([]map[string]string)[1:]
+	data["dependency_mirror"] = "https://buildpack.rainbond.com/cnb/releases/0123456789abcdef/dependencies"
+	raw, _ := json.Marshal(data)
+	var release CNBRelease
+	if err := json.Unmarshal(raw, &release); err != nil {
+		t.Fatal(err)
+	}
+	pkgs, err := release.DownloadPackages("all")
+	if err != nil {
+		t.Fatalf("online release with dependency tarballs failed DownloadPackages: %v", err)
+	}
+	if len(pkgs) != 2 || pkgs[0].Arch != "amd64" || pkgs[1].Arch != "arm64" {
+		t.Fatalf("unexpected online packages: %+v", pkgs)
+	}
+
+	release.Packages = nil
+	release.Artifacts = []CNBReleaseArtifact{{Path: "dist/runtime.tgz", SHA256: strings.Repeat("3", 64), Architectures: []string{"amd64"}}}
+	if _, err := release.DownloadPackages("amd64"); err == nil || !strings.Contains(err.Error(), "download-cnb-release.py") {
+		t.Fatalf("expected actionable error for artifact-only online release, got: %v", err)
+	}
+}
