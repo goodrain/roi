@@ -165,6 +165,25 @@ func validateCNBDependencyInventory(archivePath string, release *packages.CNBRel
 			return fmt.Errorf("CNB buildpack inventory architecture differs from build node")
 		}
 	}
+	if len(release.Artifacts) > 0 {
+		expectedArtifacts := map[string]string{}
+		for _, a := range release.Artifacts {
+			for _, candidate := range a.Architectures {
+				if candidate == arch {
+					expectedArtifacts[a.Path] = a.SHA256
+					break
+				}
+			}
+		}
+		if len(expectedArtifacts) != len(files) {
+			return fmt.Errorf("CNB dependency archive differs from fixed release artifact inventory")
+		}
+		for rel, wantSHA := range expectedArtifacts {
+			if files[rel] != wantSHA {
+				return fmt.Errorf("CNB dependency archive resource differs from fixed release artifact SHA256")
+			}
+		}
+	}
 	return nil
 }
 

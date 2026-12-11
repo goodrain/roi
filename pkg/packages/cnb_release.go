@@ -5,7 +5,9 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -19,18 +21,43 @@ var cnbSHA256Pattern = regexp.MustCompile(`^[0-9a-f]{64}$`)
 var cnbImagePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9.:-]*/[a-z0-9._/-]+:[A-Za-z0-9_][A-Za-z0-9_.-]*@sha256:[0-9a-f]{64}$`)
 var cnbPackageNamePattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,199}$`)
 
+// CNBSDKBinding links a formal online release manifest to its immutable TOS sdk.json index.
+type CNBSDKBinding struct {
+	IndexURL       string `json:"index_url"`
+	IndexSHA256    string `json:"index_sha256"`
+	ManifestURL    string `json:"manifest_url"`
+	ManifestSHA256 string `json:"manifest_sha256"`
+	ManifestSize   int64  `json:"manifest_size"`
+}
+
+// CNBReleaseArtifact describes one immutable runtime SDK artifact on the TOS dependency mirror.
+type CNBReleaseArtifact struct {
+	Path          string   `json:"path"`
+	SHA256        string   `json:"sha256"`
+	Architectures []string `json:"architectures"`
+}
+
+// CNBOnlineReadiness records online delivery flags from formal Rainbond CNB preparation.
+type CNBOnlineReadiness struct {
+	OfflineArchiveRequired *bool `json:"offline_archive_required,omitempty"`
+}
+
 // CNBRelease is the immutable release manifest shipped next to offline packages.
 // Its checksum protects integrity; publisher authenticity depends on the trusted
 // source used to acquire the manifest (or an externally pinned checksum).
 type CNBRelease struct {
-	SchemaVersion  int                          `json:"schema_version"`
-	Release        string                       `json:"release"`
-	Snapshot       string                       `json:"snapshot,omitempty"`
-	Images         map[string]string            `json:"images"`
-	ImagesByArch   map[string]map[string]string `json:"images_by_arch,omitempty"`
-	Packages       []CNBReleasePackage          `json:"packages"`
-	rawManifest    []byte
-	ManifestSHA256 string `json:"-"`
+	SchemaVersion    int                          `json:"schema_version"`
+	Release          string                       `json:"release"`
+	Snapshot         string                       `json:"snapshot,omitempty"`
+	Images           map[string]string            `json:"images"`
+	ImagesByArch     map[string]map[string]string `json:"images_by_arch,omitempty"`
+	Packages         []CNBReleasePackage          `json:"packages"`
+	DependencyMirror string                       `json:"dependency_mirror,omitempty"`
+	SDKBinding       *CNBSDKBinding               `json:"sdk_binding,omitempty"`
+	Artifacts        []CNBReleaseArtifact         `json:"artifacts,omitempty"`
+	OnlineReadiness  *CNBOnlineReadiness          `json:"online_readiness,omitempty"`
+	rawManifest      []byte
+	ManifestSHA256   string `json:"-"`
 }
 
 type CNBReleasePackage struct {
@@ -116,6 +143,46 @@ func (r *CNBRelease) Validate(expectedRelease string) error {
 			}
 		}
 	}
+	if r.DependencyMirror != "" {
+		if err := validateCNBDownloadURL(r.DependencyMirror); err != nil {
+			return fmt.Errorf("CNB dependency_mirror: %w", err)
+		}
+	}
+	if r.SDKBinding != nil {
+		if err := validateCNBDownloadURL(r.SDKBinding.IndexURL); err != nil {
+			return fmt.Errorf("CNB sdk_binding index_url: %w", err)
+		}
+		if !cnbSHA256Pattern.MatchString(r.SDKBinding.IndexSHA256) {
+			return fmt.Errorf("CNB sdk_binding requires valid index_sha256")
+		}
+		if err := validateCNBDownloadURL(r.SDKBinding.ManifestURL); err != nil {
+			return fmt.Errorf("CNB sdk_binding manifest_url: %w", err)
+		}
+		if !cnbSHA256Pattern.MatchString(r.SDKBinding.ManifestSHA256) || r.SDKBinding.ManifestSize <= 0 {
+			return fmt.Errorf("CNB sdk_binding requires valid manifest_sha256 and positive manifest_size")
+		}
+	}
+	seenArtifacts := map[string]bool{}
+	for _, a := range r.Artifacts {
+		clean := path.Clean(a.Path)
+		if a.Path == "" || clean != a.Path || clean == "." || clean == ".." || path.IsAbs(clean) || strings.HasPrefix(clean, "../") || strings.Contains(a.Path, "\\") || clean == "manifest.json" || seenArtifacts[clean] {
+			return fmt.Errorf("unsafe or duplicate CNB artifact path")
+		}
+		seenArtifacts[clean] = true
+		if !cnbSHA256Pattern.MatchString(a.SHA256) {
+			return fmt.Errorf("CNB artifact requires SHA256")
+		}
+		if len(a.Architectures) == 0 {
+			return fmt.Errorf("CNB artifact requires architectures")
+		}
+		seenArch := map[string]bool{}
+		for _, arch := range a.Architectures {
+			if (arch != "amd64" && arch != "arm64") || seenArch[arch] {
+				return fmt.Errorf("invalid CNB artifact architecture")
+			}
+			seenArch[arch] = true
+		}
+	}
 	names, selectors := map[string]bool{}, map[string]bool{}
 	for _, p := range r.Packages {
 		if !cnbPackageNamePattern.MatchString(p.Name) || strings.Contains(p.Name, "..") || !strings.HasSuffix(p.Name, ".tar.gz") {
@@ -146,10 +213,35 @@ func (r *CNBRelease) Validate(expectedRelease string) error {
 			return err
 		}
 	}
-	if !selectors["images/all"] || (!selectors["dependencies/amd64"] && !selectors["dependencies/arm64"]) {
+	hasImagesArchive := selectors["images/all"]
+	hasDepPackages := selectors["dependencies/amd64"] || selectors["dependencies/arm64"]
+	hasOnlineSDKMetadata := r.SDKBinding != nil || (r.DependencyMirror != "" && len(r.Artifacts) > 0)
+	if (!hasImagesArchive && !r.IsOnlineDelivery()) || (!hasDepPackages && !hasOnlineSDKMetadata) {
 		return fmt.Errorf("CNB release requires complete image indices and native dependency packages")
 	}
 	return nil
+}
+
+// HasImagesArchive reports whether the manifest ships a pre-built images/all archive URL.
+func (r *CNBRelease) HasImagesArchive() bool {
+	for _, p := range r.Packages {
+		if p.Kind == "images" && p.Architecture == "all" {
+			return true
+		}
+	}
+	return false
+}
+
+// IsOnlineDelivery reports whether the manifest uses direct formal OCI images
+// and TOS SDK sources without requiring a pre-built images/all archive on TOS.
+func (r *CNBRelease) IsOnlineDelivery() bool {
+	if r.HasImagesArchive() {
+		return false
+	}
+	if r.SDKBinding != nil || r.DependencyMirror != "" {
+		return true
+	}
+	return r.OnlineReadiness != nil && r.OnlineReadiness.OfflineArchiveRequired != nil && !*r.OnlineReadiness.OfflineArchiveRequired
 }
 
 func (r *CNBRelease) Package(kind, arch string) (*CNBReleasePackage, error) {
@@ -167,6 +259,79 @@ func (r *CNBRelease) Package(kind, arch string) (*CNBReleasePackage, error) {
 		return nil, fmt.Errorf("CNB %s package for %s is absent from fixed release", kind, arch)
 	}
 	return found, nil
+}
+
+// ResolveLocalPackage returns the manifest package entry when present, or resolves
+// a locally packed archive produced by download-cnb-release.py for an online-delivery
+// manifest (verifying its .sha256 sidecar when present and computing its real SHA256).
+// Callers still verify full OCI digest / dependency inventory bindings inside the archive.
+func (r *CNBRelease) ResolveLocalPackage(dir, kind, arch string) (*CNBReleasePackage, error) {
+	pkg, err := r.Package(kind, arch)
+	if err == nil {
+		return pkg, nil
+	}
+	if !r.IsOnlineDelivery() {
+		return nil, err
+	}
+	var name string
+	switch {
+	case kind == "images" && arch == "all":
+		name = "cnb-images-all.tar.gz"
+	case kind == "dependencies" && (arch == "amd64" || arch == "arm64"):
+		name = "cnb-packages-" + arch + ".tar.gz"
+	default:
+		return nil, err
+	}
+	fullPath := filepath.Join(dir, name)
+	info, statErr := os.Lstat(fullPath)
+	if statErr != nil {
+		return nil, fmt.Errorf("CNB %s package %s is missing from %s (run scripts/download-cnb-release.py to pack direct OCI/TOS assets): %w", kind, name, dir, statErr)
+	}
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("CNB package %s is not a regular file", name)
+	}
+	computed, hashErr := computeFileSHA256(fullPath)
+	if hashErr != nil {
+		return nil, hashErr
+	}
+	sidecarPath := fullPath + ".sha256"
+	if sidecarInfo, sidecarStatErr := os.Lstat(sidecarPath); sidecarStatErr == nil {
+		if !sidecarInfo.Mode().IsRegular() {
+			return nil, fmt.Errorf("CNB package checksum sidecar %s is not a regular file", name+".sha256")
+		}
+		raw, readErr := os.ReadFile(sidecarPath)
+		if readErr != nil {
+			return nil, readErr
+		}
+		parts := strings.Fields(string(raw))
+		if len(parts) < 1 || len(parts) > 2 || !cnbSHA256Pattern.MatchString(parts[0]) || (len(parts) == 2 && strings.TrimPrefix(parts[1], "*") != name) {
+			return nil, fmt.Errorf("invalid CNB package checksum sidecar for %s", name)
+		}
+		if parts[0] != computed {
+			return nil, fmt.Errorf("CNB package %s SHA256 differs from sidecar", name)
+		}
+	} else if !os.IsNotExist(sidecarStatErr) {
+		return nil, sidecarStatErr
+	}
+	return &CNBReleasePackage{
+		Name:         name,
+		SHA256:       computed,
+		Architecture: arch,
+		Kind:         kind,
+	}, nil
+}
+
+func computeFileSHA256(filePath string) (string, error) {
+	f, err := os.Open(filePath)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
 func (r *CNBRelease) VerifyPackage(dir string, p CNBReleasePackage) error {

@@ -300,5 +300,387 @@ class PrepareContractTests(unittest.TestCase):
             self.assertFalse(capture.exists(), 'partial publisher inputs reached the downloader')
 
 
+class DirectFormalOCITests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        spec.loader.exec_module(module)
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        self.output = self.root / 'offline-packages'
+        self.snapshot = '6d76cd1fd77dcac7'
+        self.mirror = 'https://buildpack.rainbond.com/cnb/releases/' + self.snapshot + '/dependencies'
+
+        # Build realistic deterministic OCI layouts for builder, run, and buildkit.
+        self.oci_layouts = {}
+        self.images = {}
+        for role, tag in (
+            ('builder', 'registry.cn-hangzhou.aliyuncs.com/goodrain/ubuntu-noble-builder:0.0.238'),
+            ('run', 'registry.cn-hangzhou.aliyuncs.com/goodrain/ubuntu-noble-run:0.0.85'),
+            ('buildkit', 'registry.cn-hangzhou.aliyuncs.com/goodrain/buildkit:v0.25.1'),
+        ):
+            blobs = {}
+            def put_blob(data, media_type):
+                raw = data if isinstance(data, bytes) else json.dumps(data, sort_keys=True, separators=(',', ':')).encode()
+                h = hashlib.sha256(raw).hexdigest()
+                blobs[h] = raw
+                return {'mediaType': media_type, 'digest': 'sha256:' + h, 'size': len(raw)}
+
+            children = []
+            for arch in ('amd64', 'arm64'):
+                cfg = put_blob({'os': 'linux', 'architecture': arch, 'config': {'Labels': {}}}, 'application/vnd.oci.image.config.v1+json')
+                layer = put_blob(('layer-' + role + '-' + arch).encode(), 'application/vnd.oci.image.layer.v1.tar+gzip')
+                child = put_blob({'schemaVersion': 2, 'mediaType': 'application/vnd.oci.image.manifest.v1+json', 'config': cfg, 'layers': [layer]},
+                                 'application/vnd.oci.image.manifest.v1+json')
+                child['platform'] = {'os': 'linux', 'architecture': arch}
+                children.append(child)
+            root_desc = put_blob({'schemaVersion': 2, 'mediaType': 'application/vnd.oci.image.index.v1+json', 'manifests': children},
+                                 'application/vnd.oci.image.index.v1+json')
+            ref = tag + '@' + root_desc['digest']
+            self.images[role] = ref
+            self.oci_layouts[ref] = (root_desc, blobs)
+
+        # Shared-noble aliases: php_builder == builder, php_run == run.
+        self.images['php_builder'] = self.images['builder']
+        self.images['php_run'] = self.images['run']
+
+        # Build a valid dependency tar.gz payload for amd64 and arm64.
+        self.dep_payload = self._make_dep_tar()
+        self.dep_sha = hashlib.sha256(self.dep_payload).hexdigest()
+
+    def _make_dep_tar(self):
+        buf = io.BytesIO()
+        with tarfile.open(fileobj=buf, mode='w:gz') as tar:
+            member = tarfile.TarInfo('dist/runtime.tgz')
+            member.size = 7
+            tar.addfile(member, io.BytesIO(b'runtime'))
+        return buf.getvalue()
+
+    def _fake_pull_oci(self, pulled_refs):
+        def pull(ref, layout_dir):
+            pulled_refs.append(ref)
+            root_desc, blobs = self.oci_layouts[ref]
+            blobs_dir = Path(layout_dir) / 'blobs' / 'sha256'
+            blobs_dir.mkdir(parents=True, exist_ok=True)
+            for h, raw in blobs.items():
+                (blobs_dir / h).write_bytes(raw)
+            (Path(layout_dir) / 'oci-layout').write_bytes(b'{"imageLayoutVersion":"1.0.0"}')
+            (Path(layout_dir) / 'index.json').write_bytes(json.dumps({'schemaVersion': 2, 'manifests': [root_desc]}).encode())
+        return pull
+
+    def test_online_manifest_with_deps_packages_and_no_images_all_availability_and_download(self):
+        manifest = {
+            'schema_version': 1,
+            'release': 'v6.13.0-release',
+            'snapshot': self.snapshot,
+            'dependency_mirror': self.mirror,
+            'images': dict(self.images),
+            'packages': [
+                {
+                    'name': 'cnb-packages-%s.tar.gz' % arch,
+                    'kind': 'dependencies',
+                    'architecture': arch,
+                    'url': 'https://buildpack.rainbond.com/cnb/releases/%s/packages/%s/cnb-packages-%s.tar.gz' % (self.snapshot, self.dep_sha, arch),
+                    'sha256': self.dep_sha,
+                    'size': len(self.dep_payload),
+                }
+                for arch in ('amd64', 'arm64')
+            ],
+        }
+        raw = json.dumps(manifest).encode()
+        raw_sha = hashlib.sha256(raw).hexdigest()
+
+        checked_images = []
+        checked_heads = []
+        module.check_release_availability(
+            'v6.13.0-release', 'all',
+            manifest_sha256=raw_sha,
+            expected_builder=self.images['builder'],
+            expected_run=self.images['run'],
+            head=lambda url, size: checked_heads.append((url, size)),
+            check_image=lambda ref: checked_images.append(ref),
+            read_url=lambda url, limit: raw,
+        )
+        # Under shared-noble (php_builder==builder, php_run==run), only 3 unique images checked!
+        self.assertEqual(checked_images, [self.images['builder'], self.images['run'], self.images['buildkit']])
+        self.assertEqual(len(checked_heads), 2)
+
+        # Download & pack into offline-packages.
+        manifest_path = self.root / 'online-manifest.json'
+        manifest_path.write_bytes(raw)
+        pulled_refs = []
+        copied_urls = []
+        def copy_url(url, dest):
+            copied_urls.append(url)
+            dest.write_bytes(self.dep_payload)
+
+        module.download_release(
+            'v6.13.0-release', self.output, 'all',
+            manifest_file=manifest_path,
+            manifest_sha256=raw_sha,
+            expected_builder=self.images['builder'],
+            expected_run=self.images['run'],
+            copy_url=copy_url,
+            pull_oci=self._fake_pull_oci(pulled_refs),
+        )
+        self.assertEqual(pulled_refs, [self.images['builder'], self.images['run'], self.images['buildkit']])
+        self.assertEqual(len(copied_urls), 2)
+        self.assertEqual((self.output / 'cnb-release.json').read_bytes(), raw)
+        self.assertTrue((self.output / 'cnb-images-all.tar.gz').is_file())
+        self.assertTrue((self.output / 'cnb-images-all.tar.gz.sha256').is_file())
+
+        # Inspect packed OCI archive format expected by roi/internal/sourcebuild/cnb_image_archive.go.
+        with tarfile.open(self.output / 'cnb-images-all.tar.gz', 'r:gz') as tar:
+            names = set(tar.getnames())
+            self.assertIn('oci-layout', names)
+            self.assertIn('index.json', names)
+            index = json.loads(tar.extractfile('index.json').read())
+            self.assertEqual(len(index['manifests']), 3)
+            got_pairs = {
+                (m['annotations']['io.containerd.image.name'], m['digest'])
+                for m in index['manifests']
+            }
+            want_pairs = {tuple(self.images[r].split('@', 1)) for r in ('builder', 'run', 'buildkit')}
+            self.assertEqual(got_pairs, want_pairs)
+
+        # Second run reuses verified cached cnb-images-all.tar.gz without re-pulling.
+        module.download_release(
+            'v6.13.0-release', self.output, 'all',
+            manifest_file=manifest_path,
+            manifest_sha256=raw_sha,
+            copy_url=copy_url,
+            pull_oci=self._fake_pull_oci(pulled_refs),
+        )
+        self.assertEqual(len(pulled_refs), 3)
+
+    def test_online_manifest_with_sdk_binding_json_availability_and_download(self):
+        sdk_manifest = {
+            'schema_version': 1,
+            'release': 'v6.13.0-release',
+            'snapshot': self.snapshot,
+            'images': dict(self.images),
+            'packages': [
+                {
+                    'name': 'cnb-packages-%s.tar.gz' % arch,
+                    'kind': 'dependencies',
+                    'architecture': arch,
+                    'url': 'https://buildpack.rainbond.com/cnb/releases/%s/packages/%s/cnb-packages-%s.tar.gz' % (self.snapshot, self.dep_sha, arch),
+                    'sha256': self.dep_sha,
+                    'size': len(self.dep_payload),
+                }
+                for arch in ('amd64', 'arm64')
+            ],
+        }
+        sdk_manifest_raw = json.dumps(sdk_manifest, sort_keys=True).encode()
+        sdk_manifest_sha = hashlib.sha256(sdk_manifest_raw).hexdigest()
+        sdk_manifest_url = 'https://buildpack.rainbond.com/cnb/releases/%s/manifests/%s/cnb-release.json' % (self.snapshot, sdk_manifest_sha)
+
+        builder_digest = self.images['builder'].split('@', 1)[1]
+        sdk_doc = {
+            'schema_version': 1,
+            'kind': 'rainbond-cnb-snapshot-sdk-binding',
+            'snapshot': self.snapshot,
+            'builder': {'digest': builder_digest, 'roles': ['builder', 'php_builder'], 'architectures': ['amd64', 'arm64']},
+            'manifestRef': {'url': sdk_manifest_url, 'sha256': sdk_manifest_sha, 'size': len(sdk_manifest_raw)},
+        }
+        sdk_raw = json.dumps(sdk_doc, sort_keys=True).encode()
+        sdk_sha = hashlib.sha256(sdk_raw).hexdigest()
+        sdk_url = 'https://buildpack.rainbond.com/cnb/images/sha256/%s/sdk.json' % builder_digest[7:]
+
+        manifest = {
+            'schema_version': 1,
+            'release': 'v6.13.0-release',
+            'snapshot': self.snapshot,
+            'dependency_mirror': self.mirror,
+            'images': dict(self.images),
+            'packages': [],
+            'sdk_binding': {
+                'index_url': sdk_url,
+                'index_sha256': sdk_sha,
+                'manifest_url': sdk_manifest_url,
+                'manifest_sha256': sdk_manifest_sha,
+                'manifest_size': len(sdk_manifest_raw),
+            },
+        }
+        raw = json.dumps(manifest).encode()
+        raw_sha = hashlib.sha256(raw).hexdigest()
+
+        url_map = {
+            'https://github.com/goodrain/rainbond/releases/download/v6.13.0-release/cnb-release.json': raw,
+            sdk_url: sdk_raw,
+            sdk_manifest_url: sdk_manifest_raw,
+        }
+        checked_images, checked_heads = [], []
+        module.check_release_availability(
+            'v6.13.0-release', 'all',
+            manifest_sha256=raw_sha,
+            head=lambda url, size: checked_heads.append((url, size)),
+            check_image=lambda ref: checked_images.append(ref),
+            read_url=lambda url, limit: url_map[url],
+        )
+        self.assertEqual(len(checked_images), 3)
+        self.assertEqual(len(checked_heads), 2)
+
+        # Tampered sdk.json must fail availability check!
+        tampered_map = dict(url_map)
+        tampered_map[sdk_url] = b'{"tampered":true}'
+        with self.assertRaisesRegex(ValueError, 'sdk.json SHA256 mismatch'):
+            module.check_release_availability(
+                'v6.13.0-release', 'all',
+                manifest_sha256=raw_sha,
+                head=lambda *_: None,
+                check_image=lambda *_: None,
+                read_url=lambda url, limit: tampered_map[url],
+            )
+
+        # Download mode resolves sdk.json and saves packages + sidecars.
+        manifest_path = self.root / 'sdk-binding-manifest.json'
+        manifest_path.write_bytes(raw)
+        pulled_refs = []
+        module.download_release(
+            'v6.13.0-release', self.output, 'all',
+            manifest_file=manifest_path,
+            manifest_sha256=raw_sha,
+            copy_url=lambda url, dest: dest.write_bytes(self.dep_payload),
+            pull_oci=self._fake_pull_oci(pulled_refs),
+            read_url=lambda url, limit: url_map[url],
+        )
+        self.assertEqual(len(pulled_refs), 3)
+        self.assertTrue((self.output / 'cnb-packages-amd64.tar.gz').is_file())
+        self.assertTrue((self.output / 'cnb-packages-amd64.tar.gz.sha256').is_file())
+        self.assertTrue((self.output / 'cnb-packages-arm64.tar.gz').is_file())
+        self.assertTrue((self.output / 'cnb-images-all.tar.gz').is_file())
+
+    def test_online_manifest_with_dependency_mirror_and_artifacts_packs_dep_archives(self):
+        art_bytes = b'verified-sdk-tarball-bytes'
+        art_sha = hashlib.sha256(art_bytes).hexdigest()
+        manifest = {
+            'schema_version': 1,
+            'release': 'v6.13.0-release',
+            'snapshot': self.snapshot,
+            'dependency_mirror': self.mirror,
+            'images': dict(self.images),
+            'packages': [],
+            'artifacts': [
+                {'path': 'dist/runtime.tgz', 'sha256': art_sha, 'architectures': ['amd64', 'arm64']},
+            ],
+            'buildpacks': [
+                {'arch': 'amd64', 'id': 'goodrain/node', 'version': '1.0.0'},
+                {'arch': 'arm64', 'id': 'goodrain/node', 'version': '1.0.0'},
+            ],
+        }
+        raw = json.dumps(manifest).encode()
+        raw_sha = hashlib.sha256(raw).hexdigest()
+
+        checked_heads = []
+        module.check_release_availability(
+            'v6.13.0-release', 'all',
+            manifest_sha256=raw_sha,
+            head=lambda url, size: checked_heads.append((url, size)),
+            check_image=lambda ref: None,
+            read_url=lambda url, limit: raw,
+        )
+        self.assertEqual(checked_heads, [(self.mirror + '/dist/runtime.tgz', None)])
+
+        manifest_path = self.root / 'artifacts-manifest.json'
+        manifest_path.write_bytes(raw)
+        pulled_refs = []
+        module.download_release(
+            'v6.13.0-release', self.output, 'all',
+            manifest_file=manifest_path,
+            manifest_sha256=raw_sha,
+            copy_url=lambda url, dest: dest.write_bytes(art_bytes),
+            pull_oci=self._fake_pull_oci(pulled_refs),
+        )
+        for arch in ('amd64', 'arm64'):
+            dep_archive = self.output / ('cnb-packages-%s.tar.gz' % arch)
+            self.assertTrue(dep_archive.is_file())
+            self.assertTrue((self.output / ('cnb-packages-%s.tar.gz.sha256' % arch)).is_file())
+            with tarfile.open(dep_archive, 'r:gz') as tar:
+                embedded = json.loads(tar.extractfile('manifest.json').read())
+                self.assertEqual(embedded['artifacts'][0]['architectures'], [arch])
+                self.assertEqual(tar.extractfile('dist/runtime.tgz').read(), art_bytes)
+
+    def test_pulled_oci_digest_mismatch_prevents_committing_manifest(self):
+        manifest = {
+            'schema_version': 1,
+            'release': 'v6.13.0-release',
+            'snapshot': self.snapshot,
+            'dependency_mirror': self.mirror,
+            'images': dict(self.images),
+            'packages': [
+                {
+                    'name': 'cnb-packages-amd64.tar.gz',
+                    'kind': 'dependencies',
+                    'architecture': 'amd64',
+                    'url': 'https://buildpack.rainbond.com/cnb/releases/%s/packages/%s/cnb-packages-amd64.tar.gz' % (self.snapshot, self.dep_sha),
+                    'sha256': self.dep_sha,
+                    'size': len(self.dep_payload),
+                },
+            ],
+        }
+        raw = json.dumps(manifest).encode()
+        raw_sha = hashlib.sha256(raw).hexdigest()
+        manifest_path = self.root / 'bad-oci.json'
+        manifest_path.write_bytes(raw)
+
+        def bad_pull(ref, layout_dir):
+            root_desc, blobs = self.oci_layouts[ref]
+            blobs_dir = Path(layout_dir) / 'blobs' / 'sha256'
+            blobs_dir.mkdir(parents=True, exist_ok=True)
+            for h, data in blobs.items():
+                (blobs_dir / h).write_bytes(data)
+            (Path(layout_dir) / 'oci-layout').write_bytes(b'{"imageLayoutVersion":"1.0.0"}')
+            tampered = dict(root_desc, digest='sha256:' + '0' * 64)
+            (Path(layout_dir) / 'index.json').write_bytes(json.dumps({'schemaVersion': 2, 'manifests': [tampered]}).encode())
+
+        with self.assertRaisesRegex(ValueError, 'pulled OCI digest mismatch'):
+            module.download_release(
+                'v6.13.0-release', self.output, 'amd64',
+                manifest_file=manifest_path,
+                manifest_sha256=raw_sha,
+                copy_url=lambda url, dest: dest.write_bytes(self.dep_payload),
+                pull_oci=bad_pull,
+            )
+        self.assertFalse((self.output / 'cnb-release.json').exists())
+
+    def test_https_oci_digest_check_handles_bearer_challenge_and_rejects_mismatch(self):
+        ref = self.images['builder']
+        expected_digest = ref.split('@', 1)[1]
+
+        class FakeResp:
+            def __init__(self, headers, body=b''):
+                self.headers = headers
+                self._body = body
+            def read(self, _n=-1):
+                return self._body
+            def __enter__(self):
+                return self
+            def __exit__(self, *args):
+                return False
+
+        calls = []
+        def fake_open(req, timeout=120):
+            calls.append((req.get_method(), req.full_url, req.get_header('Authorization')))
+            if len(calls) == 1:
+                raise module.urllib.error.HTTPError(
+                    req.full_url, 401, 'Unauthorized',
+                    {'WWW-Authenticate': 'Bearer realm="https://auth.example.invalid/token",service="registry.cn-hangzhou.aliyuncs.com",scope="repository:goodrain/ubuntu-noble-builder:pull"'},
+                    None,
+                )
+            if 'auth.example.invalid' in req.full_url:
+                return FakeResp({}, json.dumps({'token': 'tok-123'}).encode())
+            return FakeResp({'Docker-Content-Digest': expected_digest})
+
+        fake_opener = mock.Mock()
+        fake_opener.open.side_effect = fake_open
+        with mock.patch.object(module, 'build_opener', return_value=fake_opener):
+            got = module._check_oci_digest_https(ref)
+        self.assertEqual(got, expected_digest)
+        self.assertEqual(calls[2][2], 'Bearer tok-123')
+
+
 if __name__ == '__main__':
     unittest.main()

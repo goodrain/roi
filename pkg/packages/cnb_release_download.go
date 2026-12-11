@@ -70,25 +70,32 @@ func fetchCNBRelease(client *http.Client, base, release string) (*CNBRelease, er
 	return &r, nil
 }
 
-// DownloadPackages requires one complete index archive plus native dependency
-// archives. Mixed-arch nodes must never race to overwrite the same image tag.
+// DownloadPackages returns the fixed HTTP archives declared in the release.
+// Legacy offline releases provide one complete index archive plus native
+// dependency archives; direct online-delivery releases provide native
+// dependency archives here while OCI images are packed via download-cnb-release.py.
 func (r *CNBRelease) DownloadPackages(arch string) ([]Package, error) {
 	if arch != "amd64" && arch != "arm64" && arch != "all" {
 		return nil, fmt.Errorf("invalid CNB download architecture")
 	}
-	images, err := r.Package("images", "all")
-	if err != nil {
+	selected := []CNBReleasePackage{}
+	names := map[string]bool{}
+	if images, err := r.Package("images", "all"); err == nil {
+		selected = append(selected, *images)
+		names[images.Name] = true
+	} else if !r.IsOnlineDelivery() {
 		return nil, err
 	}
-	selected := []CNBReleasePackage{*images}
 	arches := []string{arch}
 	if arch == "all" {
 		arches = []string{"amd64", "arm64"}
 	}
-	names := map[string]bool{images.Name: true}
 	for _, a := range arches {
 		p, err := r.Package("dependencies", a)
 		if err != nil {
+			if r.IsOnlineDelivery() {
+				return nil, fmt.Errorf("CNB release %s uses direct OCI/TOS SDK delivery without pre-built HTTP tarballs for %s; run scripts/download-cnb-release.py --release %s --architecture %s", r.Release, a, r.Release, arch)
+			}
 			return nil, err
 		}
 		if !names[p.Name] {

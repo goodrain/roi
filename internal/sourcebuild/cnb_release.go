@@ -59,7 +59,7 @@ func (s *Service) loadCNBRelease() error {
 }
 
 func (s *Service) resolveReleaseAssets() error {
-	images, err := s.cnbRelease.Package("images", "all")
+	images, err := s.cnbRelease.ResolveLocalPackage(s.releasePackageDir(), "images", "all")
 	if err != nil || images.Architecture != "all" {
 		return fmt.Errorf("CNB snapshot requires a complete all-platform images archive")
 	}
@@ -74,7 +74,7 @@ func (s *Service) resolveReleaseAssets() error {
 		return err
 	}
 	for arch := range s.chaosNodesByArch {
-		p, err := s.cnbRelease.Package("dependencies", arch)
+		p, err := s.cnbRelease.ResolveLocalPackage(s.releasePackageDir(), "dependencies", arch)
 		if err != nil {
 			return err
 		}
@@ -133,13 +133,32 @@ func verifyCNBDependencyArchive(archivePath string) error {
 	return nil
 }
 
+var canonicalCNBRolePriority = map[string]int{
+	"builder":     0,
+	"run":         1,
+	"buildkit":    2,
+	"php_builder": 3,
+	"php_run":     4,
+}
+
 func (s *Service) releaseImageReferences() []releaseImageReference {
 	roles := make([]string, 0, len(s.cnbRelease.Images))
 	for role := range s.cnbRelease.Images {
 		roles = append(roles, role)
 	}
-	sort.Strings(roles)
+	sort.Slice(roles, func(i, j int) bool {
+		pi, oki := canonicalCNBRolePriority[roles[i]]
+		pj, okj := canonicalCNBRolePriority[roles[j]]
+		if oki && okj {
+			return pi < pj
+		}
+		if oki != okj {
+			return oki
+		}
+		return roles[i] < roles[j]
+	})
 	refs := make([]releaseImageReference, 0, len(roles))
+	seen := make(map[string]int, len(roles))
 	target := s.cnbRegistryTarget()
 	prefix := strings.TrimSuffix(target.Domain, "/")
 	if target.Namespace != "" {
@@ -148,7 +167,18 @@ func (s *Service) releaseImageReferences() []releaseImageReference {
 	for _, role := range roles {
 		parts := strings.SplitN(s.cnbRelease.Images[role], "@", 2)
 		short := parts[0][strings.LastIndex(parts[0], "/")+1:]
-		refs = append(refs, releaseImageReference{Role: role, Source: parts[0], Target: prefix + "/" + short, Digest: parts[1], PushToRegistry: role == "builder" || role == "run" || role == "php_builder" || role == "php_run"})
+		targetRef := prefix + "/" + short
+		push := role == "builder" || role == "run" || role == "php_builder" || role == "php_run"
+		key := targetRef + "@" + parts[1]
+		if existingIdx, ok := seen[key]; ok {
+			// Under shared-noble, php_builder == builder and php_run == run;
+			// deduplicate identical target+digest entries so multi-GB images are
+			// verified, tagged, pushed, and remote-checked only once.
+			refs[existingIdx].PushToRegistry = refs[existingIdx].PushToRegistry || push
+			continue
+		}
+		seen[key] = len(refs)
+		refs = append(refs, releaseImageReference{Role: role, Source: parts[0], Target: targetRef, Digest: parts[1], PushToRegistry: push})
 	}
 	return refs
 }
@@ -198,7 +228,7 @@ func (s *Service) stageReleaseDependencies(nodes []*v1alpha1.HostConfig) error {
 		if err != nil {
 			return err
 		}
-		pkg, err := s.cnbRelease.Package("dependencies", arch)
+		pkg, err := s.cnbRelease.ResolveLocalPackage(s.releasePackageDir(), "dependencies", arch)
 		if err != nil {
 			return err
 		}
@@ -250,7 +280,7 @@ func imageDigestOnNode(conn scope.SSHConnection, ref string) (string, error) {
 }
 
 func (s *Service) loadReleaseImages(nodes []*v1alpha1.HostConfig) error {
-	pkg, err := s.cnbRelease.Package("images", "all")
+	pkg, err := s.cnbRelease.ResolveLocalPackage(s.releasePackageDir(), "images", "all")
 	if err != nil {
 		return err
 	}
@@ -311,12 +341,14 @@ func (s *Service) loadReleaseImages(nodes []*v1alpha1.HostConfig) error {
 			return fmt.Errorf("publish fixed CNB %s image: %w", ref.Role, err)
 		}
 		// content fetch always resolves the remote tag through containerd's
-		// registry authorizer (including Bearer challenges), preserves every
-		// platform and registers the fetched index without unpacking it.
+		// registry authorizer (including Bearer challenges) and verifies every
+		// platform manifest/blob is reachable from the remote registry.
 		if _, _, err := first.RunCommand(releaseRegistryFetchCommand(ref, target)); err != nil {
 			return fmt.Errorf("verify published CNB %s image: %w", ref.Role, err)
 		}
-		digest, err := imageDigestOnNode(first, ref.Target)
+		// Verify the actual remote manifest bytes directly via fetch-object
+		// rather than reading local `ctr images ls` (which reflects the pre-push tag).
+		digest, err := remoteImageDigestOnNode(first, ref, target)
 		if err != nil || digest != ref.Digest {
 			return fmt.Errorf("published CNB %s index digest mismatch", ref.Role)
 		}
@@ -326,6 +358,23 @@ func (s *Service) loadReleaseImages(nodes []*v1alpha1.HostConfig) error {
 
 func releaseRegistryFetchCommand(ref releaseImageReference, target cnbRegistryTarget) string {
 	return releaseCTR + " content fetch --all-platforms " + ctrRegistryFlags(target) + "--user " + shellQuote(target.Username+":"+target.Password) + " " + shellQuote(ref.Target)
+}
+
+func releaseRegistryDigestCommand(ref releaseImageReference, target cnbRegistryTarget) string {
+	pipeline := releaseCTR + " content fetch-object " + ctrRegistryFlags(target) + "--user " + shellQuote(target.Username+":"+target.Password) + " " + shellQuote(ref.Target) + " | sha256sum | cut -d ' ' -f1"
+	return "bash -o pipefail -c " + shellQuote(pipeline)
+}
+
+func remoteImageDigestOnNode(conn scope.SSHConnection, ref releaseImageReference, target cnbRegistryTarget) (string, error) {
+	stdout, _, err := conn.RunCommand(releaseRegistryDigestCommand(ref, target))
+	if err != nil {
+		return "", err
+	}
+	sum := strings.TrimSpace(stdout)
+	if len(sum) != 64 || strings.Trim(sum, "0123456789abcdef") != "" {
+		return "", fmt.Errorf("invalid remote digest output for %s", ref.Role)
+	}
+	return "sha256:" + sum, nil
 }
 
 func releaseImageAliases(ref releaseImageReference) []string {
