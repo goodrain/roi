@@ -7,7 +7,7 @@ import "strings"
 //
 //	go build -ldflags "-X github.com/rainbond/rainbond-offline-installer/pkg/version.Version=v1.0.0 \
 //	  -X github.com/rainbond/rainbond-offline-installer/pkg/version.RainbondVersion=vX.Y.Z-release \
-//	  -X github.com/rainbond/rainbond-offline-installer/pkg/version.GitCommit=$(git rev-parse --short HEAD) \
+//	  -X github.com/rainbond/rainbond-offline-installer/pkg/version.GitCommit=$(git rev-parse HEAD) \
 //	  -X github.com/rainbond/rainbond-offline-installer/pkg/version.BuildTime=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 var (
 	// Version is the ROI tool version

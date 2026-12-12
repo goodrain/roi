@@ -68,6 +68,8 @@ jobs:
     steps:
       - name: Checkout packaging source
         uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
 
       - name: Validate fixed release
         run: |
