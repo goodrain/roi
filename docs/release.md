@@ -27,10 +27,10 @@ scripts/bump-rainbond-version.sh v6.9.12-release --skip-check
 正常情况下由 goodrain/rainbond 的 `release-publish` 在审批 2 之后自动触发（仓库变量 `RELEASE_ROI=true`），
 并跟踪到结束；需要单独补发时，Actions → `release-from-rainbond` → Run workflow，输入 `tag`（如 `v6.9.12-release`）。
 
-1. 校验 tag → 运行 bump 脚本 → `make check` → 构建 linux amd64/arm64，并校验二进制内嵌版本。
+1. 校验 tag → 在干净的被触发提交（`${{ github.sha }}`）上执行 `make check` → 通过 `RBD_VERSION="$TAG"` 构建 linux amd64/arm64（`CGO_ENABLED=0`、`-trimpath`、完整 40 位 `GitCommit`、`vcs.modified=false`），并校验 `go version -m` buildinfo 与内嵌版本。
 2. 上传前校验：目标 key 在 TOS 上的当前内容必须与对应公开地址返回的内容一致（不存在且公开地址 404 视为新对象）。
 3. 用 tosutil 上传；回读公开地址，校验内容与上传文件一致、内嵌版本等于 tag（amd64 还会执行 `roi version`）。
-4. 校验通过后，用工作流自带的令牌把 `feat: release <tag>` 提交推送到 `main`（基于构建时的提交；若 main 已前进则失败，需重跑）。
+4. 校验通过后，在独立目录检出 `main`，运行 `bump-rainbond-version.sh` 并用工作流自带的令牌将 `feat: release <tag>` 提交推送到 `main`。
 
 以上全部在同一个 job 里完成，二进制不经过 Actions artifact：组织私有仓库的 artifact 存储额度很小，用满后上传会失败。
 

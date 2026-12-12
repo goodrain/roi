@@ -48,18 +48,18 @@ verify-build:
 # Build for both architectures
 build-amd64:
 	@echo "Building for Linux amd64..."
-	GOOS=linux GOARCH=amd64 $(GO) build -trimpath -ldflags "$(LDFLAGS)" -o roi-amd64 .
+	CGO_ENABLED=0 GOOS=linux GOARCH=amd64 $(GO) build -trimpath -ldflags "$(LDFLAGS)" -o roi-amd64 .
 
 build-arm64:
 	@echo "Building for Linux arm64..."
-	GOOS=linux GOARCH=arm64 $(GO) build -trimpath -ldflags "$(LDFLAGS)" -o roi-arm64 .
+	CGO_ENABLED=0 GOOS=linux GOARCH=arm64 $(GO) build -trimpath -ldflags "$(LDFLAGS)" -o roi-arm64 .
 
 # Build for both architectures and push to TOS
 build-all-push:
 	@echo "Building for Linux amd64..."
-	GOOS=linux GOARCH=amd64 $(GO) build -trimpath -ldflags "$(LDFLAGS)" -o roi-amd64 .
+	CGO_ENABLED=0 GOOS=linux GOARCH=amd64 $(GO) build -trimpath -ldflags "$(LDFLAGS)" -o roi-amd64 .
 	@echo "Building for Linux arm64..."
-	GOOS=linux GOARCH=arm64 $(GO) build -trimpath -ldflags "$(LDFLAGS)" -o roi-arm64 .
+	CGO_ENABLED=0 GOOS=linux GOARCH=arm64 $(GO) build -trimpath -ldflags "$(LDFLAGS)" -o roi-arm64 .
 	@echo "Push the built binaries to the TOS..."
 	./tosutil cp roi-amd64 tos://rainbond-script/roi/roi-amd64
 	./tosutil cp roi-arm64 tos://rainbond-script/roi/roi-arm64

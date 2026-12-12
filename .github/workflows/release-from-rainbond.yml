@@ -2,13 +2,14 @@ name: release-from-rainbond
 
 # Publishes new roi binaries after a Rainbond release.
 #
-# Flow: validate tag -> bump version -> make check -> build amd64/arm64
+# Flow: validate tag -> make check on clean tree -> build amd64/arm64 (with RBD_VERSION)
+#       -> verify embedded version & go version -m buildinfo
 #       (normally dispatched by goodrain/rainbond's release-publish after its
 #       second approval; this org's plan has no environment protection for
 #       private repos, so there is no separate approval here)
 #       -> verify the target TOS objects match their public URLs
 #       -> upload with tosutil -> read back the public URLs and verify the
-#          embedded Rainbond version -> push the bump commit to main.
+#          uploaded binaries -> bump and push version commit to main.
 #
 # All infrastructure details (bucket, endpoint, object keys, public URLs,
 # tosutil download URL and checksum) come from repository vars/secrets.
@@ -126,6 +127,8 @@ jobs:
 
       - name: Checkout dispatched release commit
         uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
 
       - name: Verify frozen CNB descriptor before publishing binaries
         if: inputs.cnb_manifest_sha256 != ''
@@ -155,19 +158,29 @@ jobs:
       - name: Verify embedded version and buildinfo
         run: |
           set -euo pipefail
+          expected_sha=$(git rev-parse HEAD)
+          [ "$expected_sha" = "${GITHUB_SHA}" ] || { echo "::error::HEAD ($expected_sha) differs from dispatched GITHUB_SHA (${GITHUB_SHA})"; exit 1; }
+          [[ "$expected_sha" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::expected full 40-char git SHA, got '$expected_sha'"; exit 1; }
           ./roi-amd64 version | tee version.txt
           grep -F "$TAG" version.txt
-          strings roi-arm64 | grep -Fq "$TAG"
-          expected_sha=$(git rev-parse HEAD)
+          grep -F "$expected_sha" version.txt
+          strings roi-arm64 | grep -F -- "$TAG" >/dev/null
+          strings roi-arm64 | grep -F -- "$expected_sha" >/dev/null
+          version_pkg="github.com/rainbond/rainbond-offline-installer/pkg/version"
           for arch in amd64 arm64; do
             info=$(go version -m "roi-${arch}")
-            printf '%s\n' "$info" | grep -Fq $'\tpath\tgithub.com/rainbond/rainbond-offline-installer'
-            printf '%s\n' "$info" | grep -Fq $'\tbuild\t-trimpath=true'
-            printf '%s\n' "$info" | grep -Fq $'\tbuild\tGOOS=linux'
-            printf '%s\n' "$info" | grep -Fq $'\tbuild\tGOARCH='"${arch}"
-            printf '%s\n' "$info" | grep -Fq $'\tbuild\tvcs=git'
-            printf '%s\n' "$info" | grep -Fq $'\tbuild\tvcs.revision='"${expected_sha}"
-            printf '%s\n' "$info" | grep -Fq $'\tbuild\tvcs.modified=false'
+            grep -Fq $'\tpath\tgithub.com/rainbond/rainbond-offline-installer' <<<"$info"
+            grep -Fq $'\tbuild\t-trimpath=true' <<<"$info"
+            grep -Fq $'\tbuild\tCGO_ENABLED=0' <<<"$info"
+            grep -Fq $'\tbuild\tGOOS=linux' <<<"$info"
+            grep -Fq $'\tbuild\tGOARCH='"${arch}" <<<"$info"
+            grep -Fq $'\tbuild\tvcs=git' <<<"$info"
+            grep -Fq $'\tbuild\tvcs.revision='"${expected_sha}" <<<"$info"
+            grep -Fq $'\tbuild\tvcs.modified=false' <<<"$info"
+            if ldflags_line=$(grep -F $'\tbuild\t-ldflags=' <<<"$info"); then
+              grep -Fq "${version_pkg}.RainbondVersion=${TAG}" <<<"$ldflags_line"
+              grep -Fq "${version_pkg}.GitCommit=${expected_sha}" <<<"$ldflags_line"
+            fi
           done
 
       - name: Install and configure tosutil
@@ -228,7 +241,7 @@ jobs:
               echo "::error::$arch: public URL content differs from uploaded binary"
               return 1
             fi
-            strings "published-$arch" | grep -Fq "$TAG" || {
+            strings "published-$arch" | grep -F -- "$TAG" >/dev/null || {
               echo "::error::$arch: published binary does not embed $TAG"
               return 1
             }
