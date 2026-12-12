@@ -7,6 +7,7 @@ A checksum fetched beside a GitHub asset provides transport/content integrity;
 it is not a publisher signature or an independent trust root.
 """
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import http.client
 import io
@@ -42,6 +43,7 @@ OCI_MANIFEST_ACCEPT = ', '.join((
     'application/vnd.docker.distribution.manifest.v2+json',
 ))
 SDK_BINDING_KIND = 'rainbond-cnb-snapshot-sdk-binding'
+CNB_SDK_INDEX_BASE = 'https://buildpack.rainbond.com/cnb/images/sha256'
 SENSITIVE_ENV_VARS = frozenset((
     'GH_TOKEN', 'GITHUB_TOKEN', 'CROSS_REPO_RELEASE_TOKEN', 'E2E_READ_TOKEN',
     'TOS_ACCESS_KEY', 'TOS_SECRET_KEY',
@@ -102,9 +104,9 @@ def copy_https(url, destination):
             shutil.copyfileobj(response, output, length=1024 * 1024)
 
 
-def read_https(url, limit):
+def read_https(url, limit, timeout=30):
     request = Request(checked_url(url), headers={'User-Agent': 'rainbond-cnb-release-downloader/1'})
-    with build_opener(ProxyHandler({}), PublicHTTPSHandler(), HTTPSRedirects()).open(request, timeout=120) as response:
+    with build_opener(ProxyHandler({}), PublicHTTPSHandler(), HTTPSRedirects()).open(request, timeout=timeout) as response:
         data = response.read(limit + 1)
     if len(data) > limit:
         raise ValueError('release metadata exceeds size limit')
@@ -267,6 +269,28 @@ def validate_manifest(manifest, release, architecture):
                 raise ValueError('architecture-pinned image must preserve the frozen repository and tag')
         if not {'builder', 'run'} <= arch_images.keys():
             raise ValueError('architecture images must provide builder and run')
+
+    image_children = manifest.get('image_children')
+    if image_children is not None:
+        if not isinstance(image_children, dict):
+            raise ValueError('image_children must be an object')
+        for role, children in image_children.items():
+            if role not in images or not isinstance(children, dict) or not children:
+                raise ValueError('invalid image_children entry for ' + str(role))
+            for arch, digest in children.items():
+                if arch not in ARCHITECTURES or not isinstance(digest, str) or not DIGEST.fullmatch(digest):
+                    raise ValueError('invalid image_children digest for %s/%s' % (role, arch))
+
+    buildkit_meta = manifest.get('buildkit')
+    if buildkit_meta is not None:
+        if not isinstance(buildkit_meta, dict):
+            raise ValueError('buildkit metadata must be an object')
+        bk_image = buildkit_meta.get('image')
+        if bk_image is not None:
+            if not isinstance(bk_image, str) or not IMAGE.fullmatch(bk_image):
+                raise ValueError('invalid buildkit metadata image reference')
+            if 'buildkit' in images and bk_image != images['buildkit']:
+                raise ValueError('buildkit metadata image differs from images.buildkit')
 
     dependency_mirror = manifest.get('dependency_mirror')
     if dependency_mirror is not None and dependency_mirror != '':
@@ -434,6 +458,50 @@ def check_oci_image_digest(ref):
             raise ValueError('OCI image digest mismatch for ' + ref)
         return actual
     return _check_oci_digest_https(ref)
+
+
+def _read_manifest_from_sdk_index(expected_builder, expected_sha256, read_fn):
+    """Fetch the independently pinned cnb-release.json via immutable TOS sdk.json."""
+    builder_digest = expected_builder.split('@', 1)[1]
+    builder_hex = builder_digest.split(':', 1)[1]
+    sdk_url = CNB_SDK_INDEX_BASE + '/' + builder_hex + '/sdk.json'
+    sdk_raw = read_fn(sdk_url, MAX_MANIFEST_SIZE)
+    sdk_doc = json.loads(sdk_raw)
+    if (not isinstance(sdk_doc, dict) or sdk_doc.get('schema_version') != 1 or
+            sdk_doc.get('kind') != SDK_BINDING_KIND):
+        raise ValueError('invalid sdk.json document')
+    if sdk_doc.get('builder', {}).get('digest') != builder_digest:
+        raise ValueError('sdk.json builder digest differs from expected builder')
+    ref = sdk_doc.get('manifestRef')
+    if not isinstance(ref, dict):
+        raise ValueError('sdk.json missing manifestRef')
+    if ref.get('sha256') != expected_sha256:
+        raise ValueError('sdk.json manifestRef SHA256 differs from pinned manifest SHA256')
+    size = ref.get('size')
+    if type(size) is not int or size <= 0 or size > MAX_MANIFEST_SIZE:
+        raise ValueError('sdk.json manifestRef size invalid')
+    manifest_url = checked_url(ref.get('url'))
+    data = read_fn(manifest_url, MAX_MANIFEST_SIZE)
+    if len(data) != size or hashlib.sha256(data).hexdigest() != expected_sha256:
+        raise ValueError('manifest from sdk.json size or SHA256 mismatch')
+    return data
+
+
+def _fetch_release_manifest(release, manifest_sha256, expected_builder, read_fn):
+    """Fetch cnb-release.json from GitHub Release, or pinned TOS sdk.json if unavailable."""
+    base = 'https://github.com/goodrain/rainbond/releases/download/' + release
+    if not manifest_sha256:
+        expected = parse_checksum(read_fn(base + '/cnb-release.json.sha256', 512))
+        data = read_fn(base + '/cnb-release.json', MAX_MANIFEST_SIZE)
+        return expected, data
+    expected = expected_checksum(manifest_sha256)
+    try:
+        data = read_fn(base + '/cnb-release.json', MAX_MANIFEST_SIZE)
+    except (urllib.error.URLError, OSError):
+        if not expected_builder:
+            raise
+        data = _read_manifest_from_sdk_index(expected_builder, expected, read_fn)
+    return expected, data
 
 
 def resolve_sdk_binding_manifest(manifest, read_url=None):
@@ -615,7 +683,7 @@ def pull_and_pack_oci_images(manifest, destination, *, pull_oci=None):
     return file_sha256(destination)
 
 
-def pack_dependency_artifacts(manifest, arch, destination, *, copy_url=copy_https):
+def pack_dependency_artifacts(manifest, arch, destination, *, copy_url=copy_https, artifact_cache=None):
     """Download verified TOS dependency artifacts for arch and pack cnb-packages-<arch>.tar.gz."""
     mirror = manifest['dependency_mirror'].rstrip('/')
     arch_artifacts = [a for a in manifest['artifacts'] if arch in a['architectures']]
@@ -626,11 +694,19 @@ def pack_dependency_artifacts(manifest, arch, destination, *, copy_url=copy_http
         staged = []
         for idx, artifact in enumerate(arch_artifacts):
             rel = _validate_relative_artifact_path(artifact['path'])
+            cached_file = (artifact_cache / artifact['sha256']) if artifact_cache is not None else None
+            if cached_file is not None and cached_file.is_file() and file_sha256(cached_file) == artifact['sha256']:
+                staged.append((rel, cached_file))
+                continue
             temp_file = work_path / ('artifact-%d' % idx)
             copy_url(mirror + '/' + rel, temp_file)
             if file_sha256(temp_file) != artifact['sha256']:
                 raise ValueError('dependency artifact SHA256 mismatch: ' + rel)
-            staged.append((rel, temp_file))
+            if cached_file is not None:
+                os.replace(temp_file, cached_file)
+                staged.append((rel, cached_file))
+            else:
+                staged.append((rel, temp_file))
         dep_manifest = {
             'schema_version': 1,
             'release': manifest['release'],
@@ -743,9 +819,7 @@ def download_release(release, output_dir, architecture='all', *, manifest_file=N
         data = Path(manifest_file).read_bytes()
         expected = manifest_sha256
     else:
-        base = 'https://github.com/goodrain/rainbond/releases/download/' + release
-        expected = manifest_sha256 or parse_checksum(read_fn(base + '/cnb-release.json.sha256', 512))
-        data = read_fn(base + '/cnb-release.json', MAX_MANIFEST_SIZE)
+        expected, data = _fetch_release_manifest(release, manifest_sha256, expected_builder, read_fn)
     if len(data) > MAX_MANIFEST_SIZE:
         raise ValueError('release metadata exceeds size limit')
     if hashlib.sha256(data).hexdigest() != expected:
@@ -792,6 +866,8 @@ def download_release(release, output_dir, architecture='all', *, manifest_file=N
             if missing_dep_arches:
                 sdk_manifest = resolve_sdk_binding_manifest(manifest, read_url=read_fn) if manifest.get('sdk_binding') else manifest
                 sdk_packages = sdk_manifest.get('packages') if isinstance(sdk_manifest.get('packages'), list) else []
+                artifact_cache = staging / '.artifact-cache'
+                artifact_cache.mkdir(exist_ok=True)
                 for arch in missing_dep_arches:
                     dep_name = 'cnb-packages-' + arch + '.tar.gz'
                     dep_dest = output_dir / dep_name
@@ -818,7 +894,10 @@ def download_release(release, output_dir, architecture='all', *, manifest_file=N
                                 cached_ok = False
                         if not cached_ok:
                             dep_temp = staging / dep_name
-                            dep_sha = pack_dependency_artifacts(sdk_manifest, arch, dep_temp, copy_url=copy_url)
+                            dep_sha = pack_dependency_artifacts(
+                                sdk_manifest, arch, dep_temp,
+                                copy_url=copy_url, artifact_cache=artifact_cache,
+                            )
                             downloaded.append((dep_temp, dep_dest))
                             sidecars.append((dep_sidecar, (dep_sha + '  ' + dep_name + '\n').encode()))
 
@@ -854,9 +933,7 @@ def check_release_availability(release, architecture='all', *, manifest_sha256=N
     validate_publisher_inputs(manifest_sha256, expected_builder, expected_run)
     read_fn = read_url or read_https
     image_checker = check_image or check_oci_image_digest
-    base = 'https://github.com/goodrain/rainbond/releases/download/' + release
-    expected = expected_checksum(manifest_sha256) or parse_checksum(read_fn(base + '/cnb-release.json.sha256', 512))
-    data = read_fn(base + '/cnb-release.json', MAX_MANIFEST_SIZE)
+    expected, data = _fetch_release_manifest(release, manifest_sha256, expected_builder, read_fn)
     if hashlib.sha256(data).hexdigest() != expected:
         raise ValueError('manifest SHA256 mismatch')
     manifest = json.loads(data)
@@ -880,6 +957,7 @@ def check_release_availability(release, architecture='all', *, manifest_sha256=N
             sdk_manifest = resolve_sdk_binding_manifest(manifest, read_url=read_fn) if manifest.get('sdk_binding') else manifest
             sdk_packages = sdk_manifest.get('packages') if isinstance(sdk_manifest.get('packages'), list) else []
             checked_artifacts = set()
+            pending_artifact_urls = []
             for arch in missing_dep_arches:
                 matches = [p for p in sdk_packages if p.get('kind') == 'dependencies' and p.get('architecture') == arch]
                 if len(matches) == 1:
@@ -896,7 +974,16 @@ def check_release_availability(release, architecture='all', *, manifest_sha256=N
                         url = mirror + '/' + artifact['path']
                         if url not in checked_artifacts:
                             checked_artifacts.add(url)
-                            head(url, None)
+                            pending_artifact_urls.append(url)
+            if pending_artifact_urls:
+                if head is check_https_size and len(pending_artifact_urls) > 1:
+                    with ThreadPoolExecutor(max_workers=8) as pool:
+                        futures = [pool.submit(head, url, None) for url in pending_artifact_urls]
+                        for future in futures:
+                            future.result()
+                else:
+                    for url in pending_artifact_urls:
+                        head(url, None)
     return manifest
 
 def main():

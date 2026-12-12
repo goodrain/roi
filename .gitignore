@@ -68,3 +68,8 @@ test-results/
 # Python tooling caches
 __pycache__/
 *.py[cod]
+
+# Built ROI release binaries
+/roi
+/roi-amd64
+/roi-arm64

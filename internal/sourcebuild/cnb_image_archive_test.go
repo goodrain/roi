@@ -571,3 +571,26 @@ func TestCNBImageArchiveSharedNoblePHPAlias(t *testing.T) {
 		})
 	}
 }
+
+func TestVerifyCNBImageArchiveEnforcesImageChildrenDigests(t *testing.T) {
+	f := newImageArchiveFixture(t, "schema3")
+	file := filepath.Join(t.TempDir(), "images.tar.gz")
+	if err := os.WriteFile(file, f.archive(t), 0600); err != nil {
+		t.Fatal(err)
+	}
+	release := &packages.CNBRelease{
+		Images:   f.images,
+		Snapshot: "0123456789abcdef",
+		ImageChildren: map[string]map[string]string{
+			"builder": {"amd64": f.children["amd64"]["builder"], "arm64": f.children["arm64"]["builder"]},
+			"run":     {"amd64": f.children["amd64"]["run"], "arm64": f.children["arm64"]["run"]},
+		},
+	}
+	if err := verifyCNBImageArchive(file, release); err != nil {
+		t.Fatalf("matching image_children rejected: %v", err)
+	}
+	release.ImageChildren["builder"]["arm64"] = "sha256:" + strings.Repeat("0", 64)
+	if err := verifyCNBImageArchive(file, release); err == nil || !strings.Contains(err.Error(), "child digest differs") {
+		t.Fatalf("tampered image_children accepted: %v", err)
+	}
+}

@@ -18,6 +18,7 @@ const maxCNBReleaseManifestSize = 8 * 1024 * 1024
 var cnbReleasePattern = regexp.MustCompile(`^v[0-9]+\.[0-9]+\.[0-9]+-release$`)
 var cnbSnapshotPattern = regexp.MustCompile(`^[0-9a-f]{16}$`)
 var cnbSHA256Pattern = regexp.MustCompile(`^[0-9a-f]{64}$`)
+var cnbDigestPattern = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
 var cnbImagePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9.:-]*/[a-z0-9._/-]+:[A-Za-z0-9_][A-Za-z0-9_.-]*@sha256:[0-9a-f]{64}$`)
 var cnbPackageNamePattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,199}$`)
 
@@ -51,6 +52,7 @@ type CNBRelease struct {
 	Snapshot         string                       `json:"snapshot,omitempty"`
 	Images           map[string]string            `json:"images"`
 	ImagesByArch     map[string]map[string]string `json:"images_by_arch,omitempty"`
+	ImageChildren    map[string]map[string]string `json:"image_children,omitempty"`
 	Packages         []CNBReleasePackage          `json:"packages"`
 	DependencyMirror string                       `json:"dependency_mirror,omitempty"`
 	SDKBinding       *CNBSDKBinding               `json:"sdk_binding,omitempty"`
@@ -140,6 +142,22 @@ func (r *CNBRelease) Validate(expectedRelease string) error {
 		for role, ref := range images {
 			if parent, ok := r.Images[role]; !ok || !cnbImagePattern.MatchString(ref) || strings.SplitN(ref, "@", 2)[0] != strings.SplitN(parent, "@", 2)[0] {
 				return fmt.Errorf("CNB architecture image %s must preserve the frozen repository and tag", role)
+			}
+		}
+	}
+	for role, children := range r.ImageChildren {
+		if _, ok := r.Images[role]; !ok {
+			return fmt.Errorf("unknown CNB image_children role %q", role)
+		}
+		if len(children) == 0 {
+			return fmt.Errorf("CNB image_children for %s must not be empty", role)
+		}
+		for arch, digest := range children {
+			if arch != "amd64" && arch != "arm64" {
+				return fmt.Errorf("unsupported CNB image_children architecture")
+			}
+			if !cnbDigestPattern.MatchString(digest) {
+				return fmt.Errorf("invalid CNB image_children digest for %s/%s", role, arch)
 			}
 		}
 	}

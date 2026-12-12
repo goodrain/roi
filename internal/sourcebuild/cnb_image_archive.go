@@ -204,6 +204,11 @@ func verifyCNBImageArchiveForArchitectures(filename string, release *packages.CN
 					return fmt.Errorf("CNB %s child digest differs for %s", role, arch)
 				}
 			}
+			for arch, childDigest := range release.ImageChildren[role] {
+				if childDigest != "" && arches[arch] != childDigest {
+					return fmt.Errorf("CNB %s child digest differs for %s", role, arch)
+				}
+			}
 		}
 	}
 	if len(remaining) != 0 || len(used) != len(blobs) {
