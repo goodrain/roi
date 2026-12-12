@@ -321,3 +321,40 @@ func TestCNBReleaseDownloadPackagesHandlesOnlineDelivery(t *testing.T) {
 		t.Fatalf("expected actionable error for artifact-only online release, got: %v", err)
 	}
 }
+
+func TestCNBReleaseValidatesImageChildren(t *testing.T) {
+	dir, data := releaseFixture(t)
+	data["packages"] = []map[string]string{}
+	data["dependency_mirror"] = "https://buildpack.rainbond.com/cnb/releases/0123456789abcdef/dependencies"
+	data["artifacts"] = []map[string]interface{}{
+		{"path": "@yarnpkg/cli-dist/-/cli-dist-4.18.1.tgz", "sha256": strings.Repeat("3", 64), "architectures": []string{"amd64", "arm64"}},
+	}
+	data["image_children"] = map[string]map[string]string{
+		"builder": {"amd64": "sha256:" + strings.Repeat("1", 64), "arm64": "sha256:" + strings.Repeat("2", 64)},
+		"run":     {"amd64": "sha256:" + strings.Repeat("3", 64), "arm64": "sha256:" + strings.Repeat("4", 64)},
+	}
+	writeReleaseFixture(t, dir, data)
+	release, err := LoadCNBRelease(dir, "v6.12.0-release")
+	if err != nil {
+		t.Fatalf("valid image_children rejected: %v", err)
+	}
+	if release.ImageChildren["builder"]["amd64"] != "sha256:"+strings.Repeat("1", 64) {
+		t.Fatalf("unexpected parsed image_children: %+v", release.ImageChildren)
+	}
+
+	for name, bad := range map[string]map[string]map[string]string{
+		"unknown-role": {"unknown": {"amd64": "sha256:" + strings.Repeat("1", 64)}},
+		"empty-role":   {"builder": {}},
+		"bad-arch":     {"builder": {"ppc64le": "sha256:" + strings.Repeat("1", 64)}},
+		"bad-digest":   {"builder": {"amd64": "invalid"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			d, fixture := releaseFixture(t)
+			fixture["image_children"] = bad
+			writeReleaseFixture(t, d, fixture)
+			if _, err := LoadCNBRelease(d, "v6.12.0-release"); err == nil {
+				t.Fatalf("invalid image_children %s accepted", name)
+			}
+		})
+	}
+}

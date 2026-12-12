@@ -681,6 +681,156 @@ class DirectFormalOCITests(unittest.TestCase):
         self.assertEqual(got, expected_digest)
         self.assertEqual(calls[2][2], 'Bearer tok-123')
 
+    def test_pinned_availability_falls_back_to_sdk_index_when_github_unavailable(self):
+        art_bytes = b'verified-sdk-tarball-bytes'
+        art_sha = hashlib.sha256(art_bytes).hexdigest()
+        manifest = {
+            'schema_version': 1,
+            'release': 'v6.13.0-release',
+            'snapshot': self.snapshot,
+            'dependency_mirror': self.mirror,
+            'images': dict(self.images),
+            'image_children': {
+                'builder': {'amd64': 'sha256:' + '1' * 64, 'arm64': 'sha256:' + '2' * 64},
+                'run': {'amd64': 'sha256:' + '3' * 64, 'arm64': 'sha256:' + '4' * 64},
+            },
+            'buildkit': {'image': self.images['buildkit'], 'version': '0.25.1'},
+            'packages': [],
+            'artifacts': [
+                {'path': 'dist/runtime.tgz', 'sha256': art_sha, 'architectures': ['amd64', 'arm64']},
+            ],
+        }
+        raw = json.dumps(manifest, sort_keys=True).encode()
+        raw_sha = hashlib.sha256(raw).hexdigest()
+        builder_digest = self.images['builder'].split('@', 1)[1]
+        sdk_url = module.CNB_SDK_INDEX_BASE + '/' + builder_digest[7:] + '/sdk.json'
+        manifest_url = 'https://buildpack.rainbond.com/cnb/releases/%s/manifests/%s/cnb-release.json' % (self.snapshot, raw_sha)
+        sdk_doc = {
+            'schema_version': 1,
+            'kind': module.SDK_BINDING_KIND,
+            'snapshot': self.snapshot,
+            'builder': {'digest': builder_digest, 'roles': ['builder', 'php_builder'], 'architectures': ['amd64', 'arm64']},
+            'manifestRef': {'url': manifest_url, 'sha256': raw_sha, 'size': len(raw)},
+        }
+        sdk_raw = json.dumps(sdk_doc, sort_keys=True).encode()
+
+        def read_with_github_404(url, limit):
+            if url.startswith('https://github.com/'):
+                raise module.urllib.error.HTTPError(url, 404, 'Not Found', {}, None)
+            if url == sdk_url:
+                return sdk_raw
+            if url == manifest_url:
+                return raw
+            raise AssertionError('unexpected URL: ' + url)
+
+        checked_images, checked_heads = [], []
+        got = module.check_release_availability(
+            'v6.13.0-release', 'all',
+            manifest_sha256=raw_sha,
+            expected_builder=self.images['builder'],
+            expected_run=self.images['run'],
+            head=lambda url, size: checked_heads.append((url, size)),
+            check_image=lambda ref: checked_images.append(ref),
+            read_url=read_with_github_404,
+        )
+        self.assertEqual(got['release'], 'v6.13.0-release')
+        self.assertEqual(len(checked_images), 3)
+        self.assertEqual(checked_heads, [(self.mirror + '/dist/runtime.tgz', None)])
+
+        # Unpinned availability must NOT fall back when GitHub fails.
+        with self.assertRaises(module.urllib.error.HTTPError):
+            module.check_release_availability(
+                'v6.13.0-release', 'all',
+                head=lambda *_: None,
+                check_image=lambda *_: None,
+                read_url=read_with_github_404,
+            )
+
+        # Tampered manifestRef SHA256 in sdk.json must fail closed.
+        bad_sdk = copy.deepcopy(sdk_doc)
+        bad_sdk['manifestRef']['sha256'] = '0' * 64
+        bad_sdk_raw = json.dumps(bad_sdk).encode()
+        def read_bad_sdk(url, limit):
+            if url.startswith('https://github.com/'):
+                raise OSError('connection reset')
+            if url == sdk_url:
+                return bad_sdk_raw
+            return raw
+        with self.assertRaisesRegex(ValueError, 'manifestRef SHA256'):
+            module.check_release_availability(
+                'v6.13.0-release', 'all',
+                manifest_sha256=raw_sha,
+                expected_builder=self.images['builder'],
+                expected_run=self.images['run'],
+                head=lambda *_: None,
+                check_image=lambda *_: None,
+                read_url=read_bad_sdk,
+            )
+
+    def test_validates_image_children_and_buildkit_metadata(self):
+        art_sha = hashlib.sha256(b'x').hexdigest()
+        base = {
+            'schema_version': 1,
+            'release': 'v6.13.0-release',
+            'snapshot': self.snapshot,
+            'dependency_mirror': self.mirror,
+            'images': dict(self.images),
+            'packages': [],
+            'artifacts': [{'path': 'dist/runtime.tgz', 'sha256': art_sha, 'architectures': ['amd64', 'arm64']}],
+        }
+        # Invalid image_children role, arch, digest, and drifted buildkit.image must fail.
+        cases = [
+            ('bad-role', {'image_children': {'unknown': {'amd64': 'sha256:' + '1' * 64}}}),
+            ('bad-arch', {'image_children': {'builder': {'ppc64le': 'sha256:' + '1' * 64}}}),
+            ('bad-digest', {'image_children': {'builder': {'amd64': 'not-a-digest'}}}),
+            ('drifted-buildkit', {'buildkit': {'image': 'registry.cn-hangzhou.aliyuncs.com/goodrain/buildkit:v0.99.0@sha256:' + '9' * 64}}),
+        ]
+        for label, extra in cases:
+            with self.subTest(case=label):
+                bad = copy.deepcopy(base)
+                bad.update(extra)
+                with self.assertRaises(ValueError):
+                    module.validate_manifest(bad, 'v6.13.0-release', 'all')
+
+    def test_artifact_cache_deduplicates_shared_arch_downloads(self):
+        art_bytes = b'shared-sdk-bytes'
+        art_sha = hashlib.sha256(art_bytes).hexdigest()
+        manifest = {
+            'schema_version': 1,
+            'release': 'v6.13.0-release',
+            'snapshot': self.snapshot,
+            'dependency_mirror': self.mirror,
+            'images': dict(self.images),
+            'packages': [],
+            'artifacts': [
+                {'path': '@yarnpkg/cli-dist/-/cli-dist-4.18.1.tgz', 'sha256': art_sha, 'architectures': ['amd64', 'arm64']},
+            ],
+            'buildpacks': [
+                {'arch': 'amd64', 'id': 'goodrain/node', 'version': '1.0.0'},
+                {'arch': 'arm64', 'id': 'goodrain/node', 'version': '1.0.0'},
+            ],
+        }
+        raw = json.dumps(manifest).encode()
+        raw_sha = hashlib.sha256(raw).hexdigest()
+        manifest_path = self.root / 'shared-art.json'
+        manifest_path.write_bytes(raw)
+        downloads = []
+        def copy_url(url, dest):
+            downloads.append(url)
+            dest.write_bytes(art_bytes)
+        pulled_refs = []
+        module.download_release(
+            'v6.13.0-release', self.output, 'all',
+            manifest_file=manifest_path,
+            manifest_sha256=raw_sha,
+            copy_url=copy_url,
+            pull_oci=self._fake_pull_oci(pulled_refs),
+        )
+        self.assertEqual(len(downloads), 1, 'shared amd64+arm64 artifact should only be downloaded once')
+        for arch in ('amd64', 'arm64'):
+            with tarfile.open(self.output / ('cnb-packages-%s.tar.gz' % arch), 'r:gz') as tar:
+                self.assertEqual(tar.extractfile('@yarnpkg/cli-dist/-/cli-dist-4.18.1.tgz').read(), art_bytes)
+
 
 if __name__ == '__main__':
     unittest.main()

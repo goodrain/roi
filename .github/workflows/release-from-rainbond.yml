@@ -124,10 +124,8 @@ jobs:
             exit 1
           fi
 
-      - name: Checkout main
+      - name: Checkout dispatched release commit
         uses: actions/checkout@v4
-        with:
-          ref: main
 
       - name: Verify frozen CNB descriptor before publishing binaries
         if: inputs.cnb_manifest_sha256 != ''
@@ -144,19 +142,33 @@ jobs:
         with:
           go-version-file: go.mod
 
-      - name: Bump Rainbond version and run make check
-        run: scripts/bump-rainbond-version.sh "$TAG"
+      - name: Run make check on clean source tree
+        run: |
+          make check
+          test -z "$(git status --porcelain)" || { echo "::error::working tree dirty before release build"; exit 1; }
 
       - name: Build linux binaries
         run: |
           make build-amd64 build-arm64 RBD_VERSION="$TAG"
           sha256sum roi-amd64 roi-arm64 | tee SHA256SUMS
 
-      - name: Verify embedded version (amd64)
+      - name: Verify embedded version and buildinfo
         run: |
+          set -euo pipefail
           ./roi-amd64 version | tee version.txt
           grep -F "$TAG" version.txt
           strings roi-arm64 | grep -Fq "$TAG"
+          expected_sha=$(git rev-parse HEAD)
+          for arch in amd64 arm64; do
+            info=$(go version -m "roi-${arch}")
+            printf '%s\n' "$info" | grep -Fq $'\tpath\tgithub.com/rainbond/rainbond-offline-installer'
+            printf '%s\n' "$info" | grep -Fq $'\tbuild\t-trimpath=true'
+            printf '%s\n' "$info" | grep -Fq $'\tbuild\tGOOS=linux'
+            printf '%s\n' "$info" | grep -Fq $'\tbuild\tGOARCH='"${arch}"
+            printf '%s\n' "$info" | grep -Fq $'\tbuild\tvcs=git'
+            printf '%s\n' "$info" | grep -Fq $'\tbuild\tvcs.revision='"${expected_sha}"
+            printf '%s\n' "$info" | grep -Fq $'\tbuild\tvcs.modified=false'
+          done
 
       - name: Install and configure tosutil
         env:
@@ -229,21 +241,21 @@ jobs:
 
       # Push the version bump only after the binaries are published and
       # verified, with the workflow token (main has no branch protection).
-      - name: Checkout base commit
+      - name: Checkout main for version bump
         uses: actions/checkout@v4
         with:
-          ref: ${{ steps.base.outputs.sha }}
+          ref: main
           path: repo
 
       - name: Commit and push version bump
         working-directory: repo
         run: |
-          scripts/bump-rainbond-version.sh "$TAG" --skip-check
+          scripts/bump-rainbond-version.sh "$TAG"
           if git diff --quiet; then
             echo "version already at $TAG, nothing to commit"
             exit 0
           fi
           git config user.name "roi-release-bot"
           git config user.email "roi-release-bot@users.noreply.github.com"
-          git commit -am "feat: release ${TAG}"
+          git commit -sam "feat: release ${TAG}"
           git push origin HEAD:main

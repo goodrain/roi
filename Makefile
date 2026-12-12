@@ -2,7 +2,7 @@
 VERSION ?= v2.2.1
 # Default Rainbond version: single source is pkg/version/version.go (RainbondVersion).
 RBD_VERSION ?= $(shell sed -n 's/^[[:space:]]*RainbondVersion = "\(.*\)"$$/\1/p' pkg/version/version.go | head -n 1)
-GIT_COMMIT := $(shell git rev-parse --short HEAD 2>/dev/null || echo "unknown")
+GIT_COMMIT := $(shell git rev-parse HEAD 2>/dev/null || echo "unknown")
 BUILD_TIME := $(shell TZ=Asia/Shanghai date +%Y-%m-%dT%H:%M:%S)
 ARCH ?= $(shell go env GOARCH)
 GO ?= go
@@ -48,25 +48,25 @@ verify-build:
 # Build for both architectures
 build-amd64:
 	@echo "Building for Linux amd64..."
-	GOOS=linux GOARCH=amd64 $(GO) build -ldflags "$(LDFLAGS)" -o roi-amd64 main.go
+	GOOS=linux GOARCH=amd64 $(GO) build -trimpath -ldflags "$(LDFLAGS)" -o roi-amd64 .
 
 build-arm64:
 	@echo "Building for Linux arm64..."
-	GOOS=linux GOARCH=arm64 $(GO) build -ldflags "$(LDFLAGS)" -o roi-arm64 main.go
+	GOOS=linux GOARCH=arm64 $(GO) build -trimpath -ldflags "$(LDFLAGS)" -o roi-arm64 .
 
 # Build for both architectures and push to TOS
 build-all-push:
 	@echo "Building for Linux amd64..."
-	GOOS=linux GOARCH=amd64 $(GO) build -ldflags "$(LDFLAGS)" -o roi-amd64 main.go
+	GOOS=linux GOARCH=amd64 $(GO) build -trimpath -ldflags "$(LDFLAGS)" -o roi-amd64 .
 	@echo "Building for Linux arm64..."
-	GOOS=linux GOARCH=arm64 $(GO) build -ldflags "$(LDFLAGS)" -o roi-arm64 main.go
+	GOOS=linux GOARCH=arm64 $(GO) build -trimpath -ldflags "$(LDFLAGS)" -o roi-arm64 .
 	@echo "Push the built binaries to the TOS..."
 	./tosutil cp roi-amd64 tos://rainbond-script/roi/roi-amd64
 	./tosutil cp roi-arm64 tos://rainbond-script/roi/roi-arm64
 
 # Development build (no version injection)
 dev:
-	$(GO) build -ldflags "$(LDFLAGS)" -o roi main.go
+	$(GO) build -trimpath -ldflags "$(LDFLAGS)" -o roi .
 
 clean:
 	rm -f roi roi-*
