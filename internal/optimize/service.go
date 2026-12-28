@@ -45,6 +45,7 @@ type Service struct {
 	sshManager      scope.SSHManager
 	sysctlOptimizer *SysctlOptimizer
 	configs         []HostOptimizeConfig
+	manageAppArmor  bool
 }
 
 // NewService 创建系统优化服务
@@ -64,6 +65,14 @@ func NewService(cluster *v1alpha1.Cluster, sshManager scope.SSHManager) *Service
 		sshManager:      sshManager,
 		sysctlOptimizer: NewSysctlOptimizer(sshManager),
 		configs:         configs,
+		manageAppArmor:  true,
+	}
+}
+
+// SetManageAppArmor toggles whether AppArmor RKE2 compatibility remediation runs.
+func (s *Service) SetManageAppArmor(enabled bool) {
+	if s != nil {
+		s.manageAppArmor = enabled
 	}
 }
 
@@ -89,12 +98,22 @@ func (s *Service) OptimizeAll() error {
 
 // PrepareRemediateAll applies only the remediation steps supported by prepare.
 func (s *Service) PrepareRemediateAll() error {
+	_, err := s.PrepareRemediateAllWithResults()
+	return err
+}
+
+// PrepareRemediateAllWithResults applies prepare remediation steps and returns
+// per-host step results so callers know which steps actually applied vs skipped.
+func (s *Service) PrepareRemediateAllWithResults() ([]*OptimizeResult, error) {
+	results := make([]*OptimizeResult, 0, len(s.configs))
 	for i := range s.configs {
-		if _, err := s.prepareRemediateHost(&s.configs[i]); err != nil {
-			return fmt.Errorf("failed to remediate host %s: %w", s.configs[i].Host.Name, err)
+		result, err := s.prepareRemediateHost(&s.configs[i])
+		results = append(results, result)
+		if err != nil {
+			return results, fmt.Errorf("failed to remediate host %s: %w", s.configs[i].Host.Name, err)
 		}
 	}
-	return nil
+	return results, nil
 }
 
 // OptimizeHost optimizes a single host
@@ -124,6 +143,7 @@ func (s *Service) OptimizeHost(hostConfig *HostOptimizeConfig) (*OptimizeResult,
 		{"Optimize Sysctl", s.sysctlOptimizer.Optimize, true},
 		{"Optimize Limits", s.optimizeLimits, true},
 		{"Configure NetworkManager", s.configureNetworkManagerForRKE2Canal, true},
+		{"Configure AppArmor", s.configureAppArmorForRKE2, true},
 	}
 
 	for _, step := range steps {
@@ -166,6 +186,7 @@ func (s *Service) prepareRemediateHost(hostConfig *HostOptimizeConfig) (*Optimiz
 		{"Optimize Sysctl", s.sysctlOptimizer.Optimize, true},
 		{"Optimize Limits", s.optimizeLimits, true},
 		{"Configure NetworkManager", s.configureNetworkManagerForRKE2Canal, true},
+		{"Configure AppArmor", s.configureAppArmorForRKE2, true},
 	}
 
 	for _, step := range steps {
@@ -260,6 +281,37 @@ func (s *Service) configureNetworkManagerForRKE2Canal(hostConfig *HostOptimizeCo
 
 	result.Success = true
 	result.Message = "NetworkManager configured to ignore RKE2 canal interfaces"
+	return result, nil
+}
+
+func (s *Service) configureAppArmorForRKE2(hostConfig *HostOptimizeConfig) (*StepResult, error) {
+	result := &StepResult{Name: "Configure AppArmor"}
+	if !s.manageAppArmor || !ShouldManageAppArmorForHost(s.cluster, hostConfig.Host.Name) {
+		result.Success = true
+		result.Skipped = true
+		result.Message = "Skipped (not applicable for this host role or stage)"
+		return result, nil
+	}
+
+	conn, err := s.sshManager.Connect(hostConfig.Host)
+	if err != nil {
+		result.Message = fmt.Sprintf("SSH connection failed: %v", err)
+		return result, fmt.Errorf("SSH connection failed for %s: %w", hostConfig.Host.Name, err)
+	}
+
+	targetK8sVersion := ""
+	if s.cluster != nil {
+		targetK8sVersion = s.cluster.Kubernetes.Version
+	}
+	msg, skipped, err := EnsureAppArmorForRKE2Node(conn, hostConfig.Host.Name, targetK8sVersion)
+	if err != nil {
+		result.Message = err.Error()
+		return result, err
+	}
+
+	result.Success = true
+	result.Skipped = skipped
+	result.Message = msg
 	return result, nil
 }
 

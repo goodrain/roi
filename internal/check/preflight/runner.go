@@ -3,6 +3,8 @@ package preflight
 import (
 	"fmt"
 
+	"github.com/rainbond/rainbond-offline-installer/internal/optimize"
+	"github.com/rainbond/rainbond-offline-installer/pkg/options"
 	"github.com/rainbond/rainbond-offline-installer/pkg/scope"
 )
 
@@ -44,14 +46,20 @@ func NewRunner(clusterScope *scope.ClusterScope) *Runner {
 
 	if clusterScope != nil && clusterScope.Cluster != nil {
 		multiArch := clusterScope.Options != nil && clusterScope.Options.MultiArch
+		var phaseControl *options.PhaseControl
+		if clusterScope.Options != nil {
+			phaseControl = clusterScope.Options.PhaseControl
+		}
+		manageAppArmor := optimize.ShouldManageAppArmorForPhaseControl(phaseControl)
+
 		runner.validators = append(runner.validators, NewConfigValidator(clusterScope.Cluster))
 		runner.validators = append(runner.validators, NewHostValidator(clusterScope.Cluster, clusterScope.SSHManager, multiArch))
 		runner.validators = append(runner.validators, NewResourceValidator(clusterScope.Cluster, clusterScope.SSHManager))
 		runner.validators = append(runner.validators, NewStorageValidator(clusterScope.Cluster, clusterScope.SSHManager))
-		runner.validators = append(runner.validators, NewSystemSettingsValidator(clusterScope.Cluster, clusterScope.SSHManager))
+		runner.validators = append(runner.validators, NewSystemSettingsValidator(clusterScope.Cluster, clusterScope.SSHManager).WithManageAppArmor(manageAppArmor))
 		runner.validators = append(runner.validators, NewDiskIOValidator(clusterScope.Cluster, clusterScope.SSHManager))
-		runner.remediators = append(runner.remediators, NewSafeOptimizeRemediator(clusterScope.Cluster, clusterScope.SSHManager))
-		runner.verifiers = append(runner.verifiers, NewPrepareVerifier(clusterScope.Cluster, clusterScope.SSHManager))
+		runner.remediators = append(runner.remediators, NewSafeOptimizeRemediator(clusterScope.Cluster, clusterScope.SSHManager).WithManageAppArmor(manageAppArmor))
+		runner.verifiers = append(runner.verifiers, NewPrepareVerifier(clusterScope.Cluster, clusterScope.SSHManager).WithManageAppArmor(manageAppArmor))
 	}
 
 	return runner

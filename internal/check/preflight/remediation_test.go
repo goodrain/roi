@@ -5,7 +5,10 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/rainbond/rainbond-offline-installer/internal/optimize"
+	"github.com/rainbond/rainbond-offline-installer/pkg/config/v1alpha1"
 	"github.com/rainbond/rainbond-offline-installer/pkg/logger"
+	"github.com/rainbond/rainbond-offline-installer/pkg/options"
 	"github.com/rainbond/rainbond-offline-installer/pkg/scope"
 )
 
@@ -52,6 +55,200 @@ func TestRunnerConfiguresNetworkManagerForRKE2CanalDuringPrepare(t *testing.T) {
 	}
 	if len(report.VerificationFailures) != 0 {
 		t.Fatalf("expected NetworkManager remediation to verify cleanly, got %#v", report.VerificationFailures)
+	}
+}
+
+func TestRunnerConfiguresAppArmorUnconfinedDuringPrepare(t *testing.T) {
+	logger.InitForTest()
+
+	cluster := validPreflightCluster()
+	manager := &fakeSSHManager{
+		connections: map[string]*fakeSSHConnection{
+			"node1": {
+				alive: true,
+				results: withCommandOverrides(healthyPrepareCommands(), map[string]fakeCommandResult{
+					optimize.InspectAppArmorCommand: {
+						stdout: "knob=1\napparmor_enabled=Y\ncontainerd_version=absent\nmanaged_file=absent\nboot_persisted=none\nboot_source=\nboot_conflict=\nrun_conflict=\nprocps_conflict=\n",
+					},
+					rke2InstalledCommand: {stdout: "installed\n"},
+				}),
+			},
+		},
+	}
+
+	report, err := withHealthyDiskIO(t, NewRunner(&scope.ClusterScope{Cluster: cluster, SSHManager: manager})).Run()
+	if err != nil {
+		t.Fatalf("Run() error = %v, report = %#v", err, report)
+	}
+	if !hasFindingCode(report.AutoRemediated, "host.apparmor.unprivileged_unconfined.restricted") {
+		t.Fatalf("expected AppArmor auto-remediation, got %#v", report.AutoRemediated)
+	}
+	if !hasFindingCode(report.Warnings, "host.apparmor.pods_restart_required") {
+		t.Fatalf("expected pod restart warning on already-installed RKE2 node, got %#v", report.Warnings)
+	}
+	if len(report.VerificationFailures) != 0 {
+		t.Fatalf("expected clean verification, got %#v", report.VerificationFailures)
+	}
+}
+
+func TestSystemSettingsValidatorSkipsAppArmorOnPureNFSNodeAndNFSStage(t *testing.T) {
+	cluster := validPreflightCluster()
+	cluster.Hosts = append(cluster.Hosts, v1alpha1.HostConfig{
+		Name:            "nfs1",
+		Address:         "10.0.0.2",
+		InternalAddress: "10.0.0.2",
+		User:            "root",
+		Password:        "secret",
+	})
+	cluster.RoleGroups.NFSServer = []string{"nfs1"}
+
+	// Note: nfs1 intentionally omits InspectAppArmorCommand; calling it would fail the test.
+	nfsCommands := healthyPrepareCommands()
+	delete(nfsCommands, optimize.InspectAppArmorCommand)
+
+	manager := &fakeSSHManager{
+		connections: map[string]*fakeSSHConnection{
+			"node1": {alive: true, results: healthyPrepareCommands()},
+			"nfs1":  {alive: true, results: nfsCommands},
+		},
+	}
+
+	report := NewReport()
+	if err := NewSystemSettingsValidator(cluster, manager).Validate(report); err != nil {
+		t.Fatalf("Validate() error = %v (expected pure NFS node to skip AppArmor check)", err)
+	}
+
+	// Stage nfs only should also skip AppArmor on node1 even if knob=1.
+	node1NoAppArmor := healthyPrepareCommands()
+	delete(node1NoAppArmor, optimize.InspectAppArmorCommand)
+	manager2 := &fakeSSHManager{
+		connections: map[string]*fakeSSHConnection{
+			"node1": {alive: true, results: node1NoAppArmor},
+		},
+	}
+	runner := NewRunner(&scope.ClusterScope{
+		Cluster:    validPreflightCluster(),
+		SSHManager: manager2,
+		Options:    &options.InstallOptions{PhaseControl: &options.PhaseControl{Enabled: []string{"prepare", "nfs"}}},
+	})
+	rep2 := NewReport()
+	if err := runner.Validate(rep2); err != nil {
+		t.Fatalf("Validate() on --stage nfs failed: %v", err)
+	}
+}
+
+func TestSystemSettingsValidatorBlocksOnAppArmorOverrideConflict(t *testing.T) {
+	cluster := validPreflightCluster()
+	manager := &fakeSSHManager{
+		connections: map[string]*fakeSSHConnection{
+			"node1": {
+				alive: true,
+				results: withCommandOverrides(healthyPrepareCommands(), map[string]fakeCommandResult{
+					optimize.InspectAppArmorCommand: {
+						stdout: "knob=1\napparmor_enabled=Y\ncontainerd_version=absent\nmanaged_file=absent\nboot_persisted=1\nboot_source=/etc/sysctl.d/99-z-hardening.conf\nboot_conflict=/etc/sysctl.d/99-z-hardening.conf:1\nrun_conflict=\nprocps_conflict=\n",
+					},
+				}),
+			},
+		},
+	}
+
+	report := NewReport()
+	if err := NewSystemSettingsValidator(cluster, manager).Validate(report); err != nil {
+		t.Fatalf("Validate() error = %v", err)
+	}
+	if !hasFindingCode(report.Blockers, "host.apparmor.unprivileged_unconfined.override_conflict") {
+		t.Fatalf("expected hard blocker for override conflict, got blockers=%#v", report.Blockers)
+	}
+}
+
+func TestSystemSettingsValidatorWarnsWhenAppArmorZeroNotPersisted(t *testing.T) {
+	cluster := validPreflightCluster()
+	manager := &fakeSSHManager{
+		connections: map[string]*fakeSSHConnection{
+			"node1": {
+				alive: true,
+				results: withCommandOverrides(healthyPrepareCommands(), map[string]fakeCommandResult{
+					optimize.InspectAppArmorCommand: {
+						stdout: "knob=0\napparmor_enabled=Y\ncontainerd_version=absent\nmanaged_file=absent\nboot_persisted=none\nboot_source=\nboot_conflict=\nrun_conflict=\nprocps_conflict=\n",
+					},
+				}),
+			},
+		},
+	}
+
+	report := NewReport()
+	if err := NewSystemSettingsValidator(cluster, manager).Validate(report); err != nil {
+		t.Fatalf("Validate() error = %v", err)
+	}
+	if len(report.Blockers) != 0 || len(report.RemediableBlockers) != 0 {
+		t.Fatalf("expected warning only when knob=0 not persisted, got blockers=%#v remediable=%#v", report.Blockers, report.RemediableBlockers)
+	}
+	if !hasFindingCode(report.Warnings, "host.apparmor.unprivileged_unconfined.not_persisted") {
+		t.Fatalf("expected not_persisted warning, got warnings=%#v", report.Warnings)
+	}
+}
+
+func TestPrepareVerifierStripsAutoRemediatedWhenAppArmorVerificationFails(t *testing.T) {
+	cluster := validPreflightCluster()
+	manager := &fakeSSHManager{
+		connections: map[string]*fakeSSHConnection{
+			"node1": {
+				alive: true,
+				results: withCommandOverrides(healthyPrepareCommands(), map[string]fakeCommandResult{
+					optimize.InspectAppArmorCommand: {
+						stdout: "knob=1\napparmor_enabled=Y\ncontainerd_version=absent\nmanaged_file=absent\nboot_persisted=none\nboot_source=\nboot_conflict=\nrun_conflict=\nprocps_conflict=\n",
+					},
+				}),
+			},
+		},
+	}
+
+	report := NewReport()
+	report.AddAutoRemediated("host.apparmor.unprivileged_unconfined.restricted", "node1", "pending verify")
+	if err := NewPrepareVerifier(cluster, manager).Verify(report); err != nil {
+		t.Fatalf("Verify() error = %v", err)
+	}
+	if !hasFindingCode(report.VerificationFailures, "verify.apparmor.unprivileged_unconfined.restricted") {
+		t.Fatalf("expected verification failure, got %#v", report.VerificationFailures)
+	}
+	if hasFindingCode(report.AutoRemediated, "host.apparmor.unprivileged_unconfined.restricted") {
+		t.Fatalf("failed AppArmor remediation should not remain in AutoRemediated: %#v", report.AutoRemediated)
+	}
+}
+
+func TestRunnerSucceedsFirstTimeWhenSysctlPAlreadyResolvesAdminPersistedZero(t *testing.T) {
+	logger.InitForTest()
+
+	cluster := validPreflightCluster()
+	conn := &fakeSSHConnection{
+		alive: true,
+		results: withCommandOverrides(healthyPrepareCommands(), map[string]fakeCommandResult{
+			optimize.InspectAppArmorCommand: {
+				stdout: "knob=1\napparmor_enabled=Y\ncontainerd_version=absent\nmanaged_file=absent\nboot_persisted=0\nboot_source=/etc/sysctl.d/99-sysctl.conf\nboot_conflict=\nrun_conflict=\nprocps_conflict=\n",
+			},
+			"grep -q 'Rainbond System Optimization' /etc/sysctl.conf": {err: errMissingForTest},
+			sysctlConfiguredCommand:                                   {stdout: "missing\n"},
+		}),
+		onSysctlP: func(c *fakeSSHConnection) {
+			// Generic sysctl -p applies admin's existing 99-sysctl.conf = 0 before AppArmor step runs.
+			c.results[optimize.InspectAppArmorCommand] = fakeCommandResult{
+				stdout: "knob=0\napparmor_enabled=Y\ncontainerd_version=absent\nmanaged_file=absent\nboot_persisted=0\nboot_source=/etc/sysctl.d/99-sysctl.conf\nboot_conflict=\nrun_conflict=\nprocps_conflict=\n",
+			}
+		},
+	}
+	manager := &fakeSSHManager{
+		connections: map[string]*fakeSSHConnection{"node1": conn},
+	}
+
+	report, err := withHealthyDiskIO(t, NewRunner(&scope.ClusterScope{Cluster: cluster, SSHManager: manager})).Run()
+	if err != nil {
+		t.Fatalf("Run() error = %v, want first-run success when sysctl -p resolved admin's persisted 0 (report=%#v)", err, report)
+	}
+	if len(report.VerificationFailures) != 0 {
+		t.Fatalf("unexpected verification failures: %#v", report.VerificationFailures)
+	}
+	if !hasFindingCode(report.Infos, "host.apparmor.unprivileged_unconfined.already_resolved") {
+		t.Fatalf("expected already_resolved info finding, got infos=%#v auto=%#v", report.Infos, report.AutoRemediated)
 	}
 }
 

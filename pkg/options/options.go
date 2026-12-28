@@ -51,4 +51,7 @@ type PhaseControl struct {
 
 	// Phases to disable
 	Disabled []string
+
+	// ExplicitPrepare is true when the user explicitly requested "roi up --prepare".
+	ExplicitPrepare bool
 }

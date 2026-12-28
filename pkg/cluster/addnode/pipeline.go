@@ -1,16 +1,22 @@
 package addnode
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 
 	"github.com/rainbond/rainbond-offline-installer/internal/check/architecture"
+	"github.com/rainbond/rainbond-offline-installer/internal/optimize"
 	"github.com/rainbond/rainbond-offline-installer/internal/rke2"
 	"github.com/rainbond/rainbond-offline-installer/pkg/cluster/status"
 	"github.com/rainbond/rainbond-offline-installer/pkg/config/v1alpha1"
 	"github.com/rainbond/rainbond-offline-installer/pkg/logger"
 	"github.com/rainbond/rainbond-offline-installer/pkg/scope"
 )
+
+// ErrOperationCancelled is returned when a user cancels an interactive
+// confirmation prompt (or stdin reaches EOF / read error).
+var ErrOperationCancelled = errors.New("operation cancelled by user")
 
 type ExecutionOptions struct {
 	SkipConfirm bool
@@ -27,6 +33,7 @@ var (
 	validateAddNodeArchitectureStep = validateAddNodeArchitecture
 	validateAddNodeClockSkewStep    = validateAddNodeClockSkew
 	validateAddNodeDiskIOStep       = validateAddNodeDiskIO
+	inspectAddNodeAppArmorStep      = inspectAddNodeAppArmor
 	validateCalicoVersionStep       = func(cs *scope.ClusterScope) error {
 		return rke2.ResolveCalicoVersion(cs.Cluster, cs.SSHManager, true)
 	}
@@ -110,6 +117,13 @@ func AddNodes(clusterScope *scope.ClusterScope, nodes []*v1alpha1.HostConfig, cl
 	if err := validateAddNodeDiskIOStep(clusterScope, nodes); err != nil {
 		return fmt.Errorf("failed to validate node disk IO: %w", err)
 	}
+	affectedAppArmorNodes, err := inspectAddNodeAppArmorStep(clusterScope, nodes)
+	if err != nil {
+		return fmt.Errorf("failed to inspect AppArmor compatibility on new nodes: %w", err)
+	}
+	if len(affectedAppArmorNodes) > 0 {
+		fmt.Print(optimize.FormatAppArmorPlanNotice(affectedAppArmorNodes))
+	}
 
 	// Step 2.5: Confirmation prompt
 	if !opts.SkipConfirm {
@@ -117,12 +131,15 @@ func AddNodes(clusterScope *scope.ClusterScope, nodes []*v1alpha1.HostConfig, cl
 		fmt.Print("Continue with addition? [y/N]: ")
 
 		var response string
-		fmt.Scanln(&response)
+		if _, err := fmt.Scanln(&response); err != nil {
+			logger.Log.Info("Operation cancelled")
+			return ErrOperationCancelled
+		}
 
 		response = strings.ToLower(strings.TrimSpace(response))
-		if response != "y" {
+		if response != "y" && response != "yes" {
 			logger.Log.Info("Operation cancelled")
-			return nil
+			return ErrOperationCancelled
 		}
 	}
 

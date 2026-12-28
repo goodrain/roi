@@ -2,12 +2,13 @@ package preflight
 
 import (
 	"fmt"
-	"github.com/rainbond/rainbond-offline-installer/pkg/version"
 	"io"
 	"strings"
 
+	"github.com/rainbond/rainbond-offline-installer/internal/optimize"
 	"github.com/rainbond/rainbond-offline-installer/pkg/config/v1alpha1"
 	"github.com/rainbond/rainbond-offline-installer/pkg/scope"
+	"github.com/rainbond/rainbond-offline-installer/pkg/version"
 )
 
 type fakeSSHManager struct {
@@ -43,6 +44,8 @@ type fakeSSHConnection struct {
 	disableSysctlMutate   bool
 	disableModulesMutate  bool
 	disableLimitsMutate   bool
+	disableAppArmorMutate bool
+	onSysctlP             func(*fakeSSHConnection)
 }
 
 func (c *fakeSSHConnection) RunCommand(cmd string) (stdout, stderr string, err error) {
@@ -66,6 +69,9 @@ func (c *fakeSSHConnection) RunCommand(cmd string) (stdout, stderr string, err e
 	case "sysctl -p":
 		if c.results != nil && !c.disableSysctlMutate {
 			c.results[sysctlConfiguredCommand] = fakeCommandResult{stdout: "configured\n"}
+		}
+		if c.onSysctlP != nil {
+			c.onSysctlP(c)
 		}
 	}
 	result, ok := c.results[cmd]
@@ -95,6 +101,12 @@ func (c *fakeSSHConnection) RunScript(script string) (stdout, stderr string, err
 			if c.results != nil {
 				c.results[networkManagerCanalConfiguredCommandForTest] = fakeCommandResult{stdout: "configured\n"}
 				c.results[nmCloudSetupUnitsCommandForTest] = fakeCommandResult{stdout: ""}
+			}
+		case strings.Contains(script, optimize.AppArmorSysctlFilePath):
+			if c.results != nil && !c.disableAppArmorMutate {
+				c.results[optimize.InspectAppArmorCommand] = fakeCommandResult{
+					stdout: "knob=0\napparmor_enabled=Y\ncontainerd_version=absent\nmanaged_file=present_managed\nboot_persisted=0\nboot_source=/etc/sysctl.d/99-rainbond-apparmor.conf\nboot_conflict=\nrun_conflict=\nprocps_conflict=\n",
+				}
 			}
 		case strings.Contains(script, "/etc/sysctl.conf"):
 			if c.results != nil && !c.disableSysctlMutate {
@@ -160,6 +172,7 @@ func healthyPrepareCommands() map[string]fakeCommandResult {
 		modulesConfiguredCommand:                                              {stdout: "exists\n"},
 		limitsConfiguredCommand:                                               {stdout: "exists\n"},
 		networkManagerPresentCommandForTest:                                   {stdout: "missing\n"},
+		optimize.InspectAppArmorCommand:                                       {stdout: "knob=absent\napparmor_enabled=absent\ncontainerd_version=absent\nmanaged_file=absent\nboot_persisted=none\nboot_source=\nboot_conflict=\nrun_conflict=\nprocps_conflict=\n"},
 		rke2InstalledCommand:                                                  {stdout: "missing\n"},
 		rke2VersionCommand:                                                    {stdout: ""},
 		kubeletStatusCommand:                                                  {stdout: "inactive\n"},

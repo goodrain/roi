@@ -90,6 +90,8 @@ func autoRemediatedMessage(finding Finding) string {
 		return "NetworkManager RKE2 canal configuration was missing and has been configured"
 	case "host.networkmanager.nm_cloud_setup.enabled":
 		return "NetworkManager nm-cloud-setup units were enabled or active and have been disabled"
+	case "host.apparmor.unprivileged_unconfined.restricted":
+		return "kernel.apparmor_restrict_unprivileged_unconfined was enabled (1) and has been set to 0 and persisted in /etc/sysctl.d/99-rainbond-apparmor.conf"
 	default:
 		if finding.Code != "" {
 			return fmt.Sprintf("resolved finding %s", finding.Code)

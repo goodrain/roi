@@ -2,7 +2,9 @@ package node
 
 import (
 	"fmt"
+	"strings"
 
+	"github.com/rainbond/rainbond-offline-installer/internal/optimize"
 	"github.com/rainbond/rainbond-offline-installer/pkg/logger"
 	"github.com/rainbond/rainbond-offline-installer/pkg/scope"
 )
@@ -62,6 +64,22 @@ func UninstallRKE2(conn scope.SSHConnection, nodeName, nodeType string) error {
 		if err != nil {
 			return commandError("failed to restore RKE2 service state", stderr, err)
 		}
+	}
+
+	// Clean up ROI-managed AppArmor sysctl drop-in only if unmodified by the admin.
+	// Propagate actual deletion errors so callers (such as DeleteNode) do not
+	// silently continue with stale sysctl files left behind.
+	stdout, stderr, err = conn.RunCommand(optimize.CleanupAppArmorCommand)
+	if err != nil {
+		return commandError("failed to clean up ROI-managed AppArmor sysctl configuration", stderr, err)
+	}
+	if strings.Contains(stdout, "STATUS=removed") {
+		logger.Log.Infof(
+			"[%s] removed ROI-managed %s (runtime %s stays at its current value until reboot or 'sudo sysctl -w %s=1')",
+			nodeName, optimize.AppArmorSysctlFilePath, optimize.AppArmorSysctlKey, optimize.AppArmorSysctlKey,
+		)
+	} else if strings.Contains(stdout, "STATUS=customized_preserved") || strings.Contains(stdout, "STATUS=symlink_preserved") || strings.Contains(stdout, "STATUS=unmanaged_preserved") {
+		logger.Log.Infof("[%s] preserved administrator-managed %s (%s)", nodeName, optimize.AppArmorSysctlFilePath, strings.TrimSpace(stdout))
 	}
 
 	// Note: We don't delete NFS data directory (/nfs-data/k8s) to preserve data
