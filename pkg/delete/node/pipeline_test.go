@@ -315,6 +315,9 @@ func TestUninstallRKE2AllowsAlreadyUninstalledNodeAndVerifiesService(t *testing.
 	if got := countCommandPart(conn.commands, "systemctl is-active"); got == 0 {
 		t.Fatalf("commands=%v, want post-uninstall service verification", conn.commands)
 	}
+	if !containsCommandPart(conn.commands, "99-rainbond-apparmor.conf") {
+		t.Fatalf("commands=%v, want ROI-managed AppArmor sysctl cleanup during uninstall", conn.commands)
+	}
 }
 
 func TestUninstallRKE2UnmasksServerServiceForAgent(t *testing.T) {
@@ -382,6 +385,27 @@ func TestUninstallRKE2FailsWhenServiceRemainsActive(t *testing.T) {
 		if !strings.Contains(err.Error(), want) {
 			t.Fatalf("UninstallRKE2() error = %v, want substring %q", err, want)
 		}
+	}
+}
+
+func TestUninstallRKE2PropagatesAppArmorCleanupFailure(t *testing.T) {
+	logger.InitForTest()
+
+	conn := &fakeSSHConnection{
+		runCommand: func(cmd string) (string, string, error) {
+			if strings.Contains(cmd, "99-rainbond-apparmor.conf") {
+				return "", "failed to remove /etc/sysctl.d/99-rainbond-apparmor.conf", fmt.Errorf("exit status 1")
+			}
+			return "", "", nil
+		},
+	}
+
+	err := UninstallRKE2(conn, "worker1", "agent")
+	if err == nil {
+		t.Fatal("UninstallRKE2() error = nil, want cleanup error propagated")
+	}
+	if !strings.Contains(err.Error(), "failed to clean up ROI-managed AppArmor sysctl configuration") {
+		t.Fatalf("UninstallRKE2() error = %v, want AppArmor cleanup error", err)
 	}
 }
 

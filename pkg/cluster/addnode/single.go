@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/rainbond/rainbond-offline-installer/internal/optimize"
 	"github.com/rainbond/rainbond-offline-installer/pkg/config/v1alpha1"
 	"github.com/rainbond/rainbond-offline-installer/pkg/logger"
 	"github.com/rainbond/rainbond-offline-installer/pkg/scope"
@@ -62,6 +63,13 @@ func AddSingleNode(clusterScope *scope.ClusterScope, nodeName string, skipConfir
 	if err := validateAddNodeDiskIOStep(clusterScope, []*v1alpha1.HostConfig{nodeHost}); err != nil {
 		return fmt.Errorf("failed to validate node disk IO: %w", err)
 	}
+	affectedAppArmorNodes, err := inspectAddNodeAppArmorStep(clusterScope, []*v1alpha1.HostConfig{nodeHost})
+	if err != nil {
+		return fmt.Errorf("failed to inspect AppArmor compatibility on node %s: %w", nodeName, err)
+	}
+	if len(affectedAppArmorNodes) > 0 {
+		fmt.Print(optimize.FormatAppArmorPlanNotice(affectedAppArmorNodes))
+	}
 
 	// Step 4: Confirmation prompt
 	if !skipConfirm {
@@ -69,12 +77,15 @@ func AddSingleNode(clusterScope *scope.ClusterScope, nodeName string, skipConfir
 		fmt.Print("Continue with addition? [y/N]: ")
 
 		var response string
-		fmt.Scanln(&response)
+		if _, err := fmt.Scanln(&response); err != nil {
+			logger.Log.Info("Operation cancelled")
+			return ErrOperationCancelled
+		}
 
 		response = strings.ToLower(strings.TrimSpace(response))
-		if response != "y" {
+		if response != "y" && response != "yes" {
 			logger.Log.Info("Operation cancelled")
-			return nil
+			return ErrOperationCancelled
 		}
 	}
 

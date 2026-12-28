@@ -3,6 +3,7 @@ package addnode
 import (
 	"fmt"
 
+	"github.com/rainbond/rainbond-offline-installer/internal/optimize"
 	"github.com/rainbond/rainbond-offline-installer/internal/storage/nfs"
 	"github.com/rainbond/rainbond-offline-installer/pkg/config/v1alpha1"
 	"github.com/rainbond/rainbond-offline-installer/pkg/logger"
@@ -88,9 +89,57 @@ func PrepareNodeSystem(clusterScope *scope.ClusterScope, host *v1alpha1.HostConf
 	conn.RunCommand("swapoff -a")
 	conn.RunCommand("sed -i '/swap/d' /etc/fstab")
 
-	// 4. Configure kernel modules and sysctl (if needed)
-	// This is typically done by RKE2 installer, but we can pre-configure
+	// 4. Configure AppArmor unconfined restriction for bundled RKE2 on high Ubuntu kernels.
+	// Uses the same strict inspect/apply/verify pipeline as initial prepare; failure blocks node join.
+	if clusterScope.Cluster == nil || optimize.ShouldManageAppArmorForHost(clusterScope.Cluster, host.Name) {
+		targetK8s := ""
+		if clusterScope.Cluster != nil {
+			targetK8s = clusterScope.Cluster.Kubernetes.Version
+		}
+		msg, skipped, err := optimize.EnsureAppArmorForRKE2Node(conn, host.Name, targetK8s)
+		if err != nil {
+			return fmt.Errorf("AppArmor compatibility check failed on %s: %w", host.Name, err)
+		}
+		if skipped {
+			logger.Log.Debugf("  AppArmor check on %s: %s", host.Name, msg)
+		} else {
+			logger.Log.Infof("  ✓ AppArmor compatibility on %s: %s", host.Name, msg)
+		}
+	}
 
 	logger.Log.Infof("✓ Node %s system prepared", host.Name)
 	return nil
+}
+
+// inspectAddNodeAppArmor probes new Kubernetes-managed nodes before confirmation
+// so administrators are informed of any host AppArmor sysctl changes upfront.
+func inspectAddNodeAppArmor(clusterScope *scope.ClusterScope, nodes []*v1alpha1.HostConfig) ([]string, error) {
+	if clusterScope == nil || clusterScope.SSHManager == nil {
+		return nil, nil
+	}
+	targetK8s := ""
+	if clusterScope.Cluster != nil {
+		targetK8s = clusterScope.Cluster.Kubernetes.Version
+	}
+	var affected []string
+	for _, host := range nodes {
+		if host == nil {
+			continue
+		}
+		if clusterScope.Cluster != nil && !optimize.ShouldManageAppArmorForHost(clusterScope.Cluster, host.Name) {
+			continue
+		}
+		conn, err := clusterScope.SSHManager.Connect(host)
+		if err != nil {
+			return nil, fmt.Errorf("failed to connect to %s for AppArmor compatibility inspection: %w", host.Name, err)
+		}
+		status, err := optimize.InspectAppArmorHost(conn)
+		if err != nil {
+			return nil, fmt.Errorf("failed to inspect AppArmor state on %s: %w", host.Name, err)
+		}
+		if status.ApplicableForInitialCheck(targetK8s) && status.Knob == "1" {
+			affected = append(affected, host.Name)
+		}
+	}
+	return affected, nil
 }

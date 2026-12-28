@@ -15,6 +15,7 @@ type Report struct {
 	Infos                []Finding
 	AutoRemediated       []Finding
 	VerificationFailures []Finding
+	appArmorAppliedHosts map[string]bool
 }
 
 // NewReport creates an empty preflight report.
@@ -26,7 +27,25 @@ func NewReport() *Report {
 		Infos:                make([]Finding, 0),
 		AutoRemediated:       make([]Finding, 0),
 		VerificationFailures: make([]Finding, 0),
+		appArmorAppliedHosts: make(map[string]bool),
 	}
+}
+
+func (r *Report) markAppArmorApplied(host string) {
+	if r == nil {
+		return
+	}
+	if r.appArmorAppliedHosts == nil {
+		r.appArmorAppliedHosts = make(map[string]bool)
+	}
+	r.appArmorAppliedHosts[host] = true
+}
+
+func (r *Report) wasAppArmorApplied(host string) bool {
+	if r == nil || r.appArmorAppliedHosts == nil {
+		return false
+	}
+	return r.appArmorAppliedHosts[host]
 }
 
 // AddBlocker appends a non-remediable blocking finding.

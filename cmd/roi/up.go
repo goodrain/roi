@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/rainbond/rainbond-offline-installer/internal/optimize"
 	"github.com/rainbond/rainbond-offline-installer/pkg/cluster/addnode"
 	clusterstatus "github.com/rainbond/rainbond-offline-installer/pkg/cluster/status"
 	"github.com/rainbond/rainbond-offline-installer/pkg/config/v1alpha1"
@@ -305,7 +306,13 @@ func executeNodeLifecyclePlan(clusterScope *scope.ClusterScope, plan *install.Ex
 		if err != nil {
 			return err
 		}
-		return executeAddNodeTargets(clusterScope, targets, clusterStatus, packageMode)
+		if err := executeAddNodeTargets(clusterScope, targets, clusterStatus, packageMode); err != nil {
+			if errors.Is(err, addnode.ErrOperationCancelled) {
+				return nil
+			}
+			return err
+		}
+		return nil
 	case install.PlanPrune:
 		targets, err := addnode.SelectPruneTargets(clusterScope.Cluster, clusterStatus.Snapshot(), planActionNodes(plan, "prune"))
 		if err != nil {
@@ -318,6 +325,10 @@ func executeNodeLifecyclePlan(clusterScope *scope.ClusterScope, plan *install.Ex
 			return err
 		}
 		if err := executeAddNodeTargets(clusterScope, addTargets, clusterStatus, packageMode); err != nil {
+			if errors.Is(err, addnode.ErrOperationCancelled) {
+				fmt.Println("Mixed lifecycle plan cancelled because node addition was cancelled; skipping node pruning.")
+				return nil
+			}
 			return err
 		}
 
@@ -406,6 +417,8 @@ func runUp(cmd *cobra.Command, args []string) error {
 		return err
 	}
 
+	var appArmorAffectedHosts []string
+	var appArmorProbeWarnings []string
 	if !upSingleMode {
 		clusterScope, err := newUpClusterScope(cluster, mode, packageMode)
 		if err != nil {
@@ -415,6 +428,9 @@ func runUp(cmd *cobra.Command, args []string) error {
 
 		clusterStatus, err := detectLiveClusterStatus(clusterScope)
 		if err != nil {
+			if affected, _ := detectAffectedAppArmorHosts(cluster, clusterScope.SSHManager); len(affected) > 0 {
+				return fmt.Errorf("failed to detect cluster status: %w\n\n%s", err, optimize.AppArmorManualRecoveryHint(affected))
+			}
 			return fmt.Errorf("failed to detect cluster status: %w", err)
 		}
 
@@ -433,6 +449,9 @@ func runUp(cmd *cobra.Command, args []string) error {
 		if plan.Mode == install.PlanExpand || plan.Mode == install.PlanPrune || plan.Mode == install.PlanMixed {
 			return executeNodeLifecyclePlan(clusterScope, plan, clusterStatus, diff, packageMode, upConfig)
 		}
+		appArmorAffectedHosts, appArmorProbeWarnings = detectAffectedAppArmorHosts(cluster, clusterScope.SSHManager)
+	} else {
+		appArmorAffectedHosts = detectLocalAffectedAppArmorHosts(cluster)
 	}
 
 	// Determine which phases to execute
@@ -444,8 +463,24 @@ func runUp(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("no phases to execute")
 	}
 
+	phaseControl := &options.PhaseControl{
+		Enabled:         phases,
+		ExplicitPrepare: upPhasePrepare,
+	}
+
 	// Display installation plan
 	displayInstallationPlan(cluster, mode, phases, bootstrapNode)
+	if optimize.ShouldManageAppArmorForPhaseControl(phaseControl) {
+		if len(appArmorAffectedHosts) > 0 {
+			fmt.Print(optimize.FormatAppArmorPlanNotice(appArmorAffectedHosts))
+		}
+		for _, warn := range appArmorProbeWarnings {
+			fmt.Printf("⚠️  AppArmor pre-plan check notice: %s\n", warn)
+		}
+		if len(appArmorProbeWarnings) > 0 {
+			fmt.Println()
+		}
+	}
 
 	// Confirm installation
 	if !confirmInstallation() {
@@ -463,6 +498,7 @@ func runUp(cmd *cobra.Command, args []string) error {
 	fmt.Println()
 
 	opts := buildUpInstallOptions(mode, packageMode)
+	opts.PhaseControl = phaseControl
 
 	executor, err := install.NewExecutor(cluster, opts)
 	if err != nil {
@@ -845,6 +881,10 @@ func determinePhases(mode install.InstallMode, cluster *v1alpha1.Cluster) ([]str
 		}
 	}
 
+	if len(phases) == 1 {
+		return nil, fmt.Errorf("no enabled stages matched --stage %q", stageValue)
+	}
+
 	return phases, nil
 }
 
@@ -920,6 +960,65 @@ func displayInstallationPlan(cluster *v1alpha1.Cluster, mode install.InstallMode
 
 	fmt.Printf("    - Rainbond: %s\n", cluster.Rainbond.Version)
 	fmt.Println()
+}
+
+func detectAffectedAppArmorHosts(cluster *v1alpha1.Cluster, sshManager scope.SSHManager) ([]string, []string) {
+	if cluster == nil || sshManager == nil {
+		return nil, nil
+	}
+	var affected []string
+	var warnings []string
+	for i := range cluster.Hosts {
+		host := &cluster.Hosts[i]
+		if !optimize.ShouldManageAppArmorForHost(cluster, host.Name) {
+			continue
+		}
+		conn, err := sshManager.Connect(host)
+		if err != nil {
+			warnings = append(warnings, fmt.Sprintf("could not inspect %s before confirmation (%v); prepare will re-check", host.Name, err))
+			continue
+		}
+		status, err := optimize.InspectAppArmorHost(conn)
+		if err != nil {
+			warnings = append(warnings, fmt.Sprintf("could not inspect %s before confirmation (%v); prepare will re-check", host.Name, err))
+			continue
+		}
+		if !status.ApplicableForInitialCheck(cluster.Kubernetes.Version) {
+			continue
+		}
+		if status.Knob == "1" {
+			affected = append(affected, host.Name)
+		}
+	}
+	return affected, warnings
+}
+
+func detectLocalAffectedAppArmorHosts(cluster *v1alpha1.Cluster) []string {
+	if cluster == nil || len(cluster.Hosts) == 0 {
+		return nil
+	}
+	if optimize.IsRKE2VersionKnownPatched(cluster.Kubernetes.Version) {
+		return nil
+	}
+	data, err := os.ReadFile(optimize.AppArmorProcPath)
+	if err != nil || strings.TrimSpace(string(data)) != "1" {
+		return nil
+	}
+	if modData, err := os.ReadFile(optimize.AppArmorModuleEnabledPath); err == nil && strings.EqualFold(strings.TrimSpace(string(modData)), "N") {
+		return nil
+	}
+	var affected []string
+	for i := range cluster.Hosts {
+		host := &cluster.Hosts[i]
+		if optimize.ShouldManageAppArmorForHost(cluster, host.Name) {
+			affected = append(affected, host.Name)
+		}
+	}
+	return affected
+}
+
+func formatAppArmorPlanNotice(affectedHosts []string) string {
+	return optimize.FormatAppArmorPlanNotice(affectedHosts)
 }
 
 func validateBootstrapExecution(cluster *v1alpha1.Cluster) (*v1alpha1.HostConfig, error) {
