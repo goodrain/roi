@@ -11,21 +11,39 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/rainbond/rainbond-offline-installer/pkg/version"
 )
 
-// FetchCNBRelease gets a fixed GitHub release attachment, never latest/main.
+const prebuiltCNBBaseURL = "https://pkg.rainbond.com/roi"
+
+// FetchCNBRelease gets a fixed GitHub release attachment, never latest/main,
+// falling back to the versioned mirror on pkg.rainbond.com/roi when GitHub is unreachable.
 func FetchCNBRelease(release string) (*CNBRelease, error) {
 	if !cnbReleasePattern.MatchString(release) {
 		return nil, fmt.Errorf("CNB download requires a fixed vX.Y.Z-release tag")
 	}
 	client := newCNBHTTPClient(2 * time.Minute)
 	base := "https://github.com/goodrain/rainbond/releases/download/" + release
-	return fetchCNBRelease(client, base, release)
+	r, err := fetchCNBRelease(client, base, release)
+	if err == nil {
+		return r, nil
+	}
+	short := version.NormalizeRainbondArtifactVersion(release)
+	mirror, mirrorErr := fetchNamedCNBRelease(client, prebuiltCNBBaseURL, "cnb-release-"+short+".json", release)
+	if mirrorErr == nil {
+		return mirror, nil
+	}
+	return nil, err
 }
 
 func fetchCNBRelease(client *http.Client, base, release string) (*CNBRelease, error) {
+	return fetchNamedCNBRelease(client, base, "cnb-release.json", release)
+}
+
+func fetchNamedCNBRelease(client *http.Client, base, filename, release string) (*CNBRelease, error) {
 	read := func(name string, limit int64) ([]byte, error) {
-		resp, err := client.Get(base + "/" + name)
+		resp, err := client.Get(strings.TrimRight(base, "/") + "/" + name)
 		if err != nil {
 			return nil, err
 		}
@@ -42,15 +60,16 @@ func fetchCNBRelease(client *http.Client, base, release string) (*CNBRelease, er
 		}
 		return data, nil
 	}
-	checksum, err := read("cnb-release.json.sha256", 512)
+	checksum, err := read(filename+".sha256", 512)
 	if err != nil {
 		return nil, err
 	}
 	parts := strings.Fields(string(checksum))
-	if len(parts) < 1 || len(parts) > 2 || !cnbSHA256Pattern.MatchString(parts[0]) || (len(parts) == 2 && strings.TrimPrefix(parts[1], "*") != "cnb-release.json") {
+	validName := len(parts) == 1 || (len(parts) == 2 && (strings.TrimPrefix(parts[1], "*") == filename || strings.TrimPrefix(parts[1], "*") == "cnb-release.json"))
+	if len(parts) < 1 || len(parts) > 2 || !cnbSHA256Pattern.MatchString(parts[0]) || !validName {
 		return nil, fmt.Errorf("invalid CNB release checksum")
 	}
-	data, err := read("cnb-release.json", maxCNBReleaseManifestSize)
+	data, err := read(filename, maxCNBReleaseManifestSize)
 	if err != nil {
 		return nil, err
 	}
@@ -108,6 +127,114 @@ func (r *CNBRelease) DownloadPackages(arch string) ([]Package, error) {
 		packages = append(packages, Package{Name: p.Name, Component: "sourcebuild", Version: r.Release, Arch: p.Architecture, URLs: []string{p.URL}, SHA256: p.SHA256, LocalPath: p.Name, Required: true})
 	}
 	return packages, nil
+}
+
+// FetchPrebuiltPackages resolves versioned pre-packed CNB archives uploaded by
+// roi-package.yaml on https://pkg.rainbond.com/roi/ when an online-delivery
+// manifest declares direct OCI/TOS sources without embedded package URLs.
+func (r *CNBRelease) FetchPrebuiltPackages(requestedRelease, arch string) ([]Package, error) {
+	client := newCNBHTTPClient(2 * time.Minute)
+	return r.resolvePrebuiltPackages(client, prebuiltCNBBaseURL, requestedRelease, arch)
+}
+
+func (r *CNBRelease) resolvePrebuiltPackages(client *http.Client, baseURL, requestedRelease, arch string) ([]Package, error) {
+	if arch != "amd64" && arch != "arm64" && arch != "all" {
+		return nil, fmt.Errorf("invalid CNB download architecture")
+	}
+	if !r.IsOnlineDelivery() {
+		return r.DownloadPackages(arch)
+	}
+	candidates := []string{}
+	if cnbReleasePattern.MatchString(requestedRelease) {
+		candidates = append(candidates, version.NormalizeRainbondArtifactVersion(requestedRelease))
+	}
+	if cnbReleasePattern.MatchString(r.Release) {
+		manifestShort := version.NormalizeRainbondArtifactVersion(r.Release)
+		if len(candidates) == 0 || candidates[0] != manifestShort {
+			candidates = append(candidates, manifestShort)
+		}
+	}
+	if len(candidates) == 0 {
+		return nil, fmt.Errorf("cannot resolve prebuilt CNB version for %q", requestedRelease)
+	}
+
+	fetchSidecar := func(remoteName string) (string, error) {
+		resp, err := client.Get(strings.TrimRight(baseURL, "/") + "/" + remoteName + ".sha256")
+		if err != nil {
+			return "", err
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			return "", fmt.Errorf("prebuilt CNB checksum %s.sha256 returned HTTP %d", remoteName, resp.StatusCode)
+		}
+		raw, err := io.ReadAll(io.LimitReader(resp.Body, 512))
+		if err != nil {
+			return "", err
+		}
+		parts := strings.Fields(string(raw))
+		if len(parts) < 1 || len(parts) > 2 || !cnbSHA256Pattern.MatchString(parts[0]) || (len(parts) == 2 && strings.TrimPrefix(parts[1], "*") != remoteName) {
+			return "", fmt.Errorf("invalid prebuilt CNB checksum for %s", remoteName)
+		}
+		return parts[0], nil
+	}
+
+	resolveRemote := func(kind, targetArch, localName string, remoteNameFor func(short string) string) (Package, error) {
+		if existing, err := r.Package(kind, targetArch); err == nil {
+			return Package{
+				Name:      existing.Name,
+				Component: "sourcebuild",
+				Version:   r.Release,
+				Arch:      existing.Architecture,
+				URLs:      []string{existing.URL},
+				SHA256:    existing.SHA256,
+				LocalPath: existing.Name,
+				Required:  true,
+			}, nil
+		}
+		var lastErr error
+		for _, short := range candidates {
+			remoteName := remoteNameFor(short)
+			sum, err := fetchSidecar(remoteName)
+			if err != nil {
+				lastErr = err
+				continue
+			}
+			return Package{
+				Name:      localName,
+				Component: "sourcebuild",
+				Version:   requestedRelease,
+				Arch:      targetArch,
+				URLs:      []string{strings.TrimRight(baseURL, "/") + "/" + remoteName},
+				SHA256:    sum,
+				LocalPath: localName,
+				Required:  true,
+			}, nil
+		}
+		return Package{}, lastErr
+	}
+
+	imgPkg, err := resolveRemote("images", "all", "cnb-images-all.tar.gz", func(short string) string {
+		return "cnb-images-" + short + "-all.tar.gz"
+	})
+	if err != nil {
+		return nil, err
+	}
+	result := []Package{imgPkg}
+	arches := []string{arch}
+	if arch == "all" {
+		arches = []string{"amd64", "arm64"}
+	}
+	for _, a := range arches {
+		depLocal := "cnb-packages-" + a + ".tar.gz"
+		depPkg, err := resolveRemote("dependencies", a, depLocal, func(short string) string {
+			return "cnb-packages-" + short + "-" + a + ".tar.gz"
+		})
+		if err != nil {
+			return nil, err
+		}
+		result = append(result, depPkg)
+	}
+	return result, nil
 }
 
 // CheckDestination prevents mixing releases in one offline directory.

@@ -75,8 +75,20 @@ jobs:
         run: |
           [[ "$VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+-release$ ]] || exit 1
 
-      - name: Install zstd
-        run: sudo apt-get update && sudo apt-get -y install zstd
+      - name: Install zstd and checksum-verified crane
+        run: |
+          set -euo pipefail
+          sudo apt-get update && sudo apt-get -y install zstd
+          CRANE_VERSION="v0.22.1"
+          CRANE_TARBALL="go-containerregistry_Linux_x86_64.tar.gz"
+          CRANE_SHA256="0ab7a1d6932a213aed964ce97666c3077fe691c8606413674a8b3e0b9ec4cda0"
+          curl --proto '=https' --proto-redir '=https' --fail --silent --show-error --location \
+            "https://github.com/google/go-containerregistry/releases/download/${CRANE_VERSION}/${CRANE_TARBALL}" \
+            -o "/tmp/${CRANE_TARBALL}"
+          printf '%s  /tmp/%s\n' "$CRANE_SHA256" "$CRANE_TARBALL" | sha256sum -c -
+          sudo tar -xzf "/tmp/${CRANE_TARBALL}" -C /usr/local/bin crane
+          rm -f "/tmp/${CRANE_TARBALL}"
+          crane version
 
       - name: Free unused preinstalled SDK disk on the disposable runner
         if: runner.environment == 'github-hosted'
@@ -117,13 +129,23 @@ jobs:
         # The former root ./release.sh does not exist. Use the real entry point.
         run: bash package-scripts/release.sh
 
+      - name: Build and publish versioned CNB offline packages
+        env:
+          TOS_ACCESS_KEY: ${{ secrets.TOS_ACCESS_KEY }}
+          TOS_SECRET_KEY: ${{ secrets.TOS_SECRET_KEY }}
+        run: |
+          df -h
+          bash package-scripts/upload-cnb-release.sh
+          df -h
+
       - name: Record verified CNB snapshot
         run: |
           python3 - <<'PY_SUMMARY'
           import json, os
           from pathlib import Path
           release = json.loads((Path(os.environ['RUNNER_TEMP']) / 'cnb-availability.json').read_text())
+          short = os.environ['VERSION'].removeprefix('v').removesuffix('-release')
           with open(os.environ['GITHUB_STEP_SUMMARY'], 'a') as output:
-              output.write('CNB release availability checked: `' + release['release'] + '`\n\n')
-              output.write('The immutable CNB packages remain at the URLs in the platform release manifest. `roi download` verifies these same packages; this workflow does not overwrite legacy TOS paths or duplicate large packages in Actions artifact storage.\n')
+              output.write('\nCNB release snapshot verified & published: `' + release['release'] + '` (platform `' + os.environ['VERSION'] + '`, snapshot `' + release.get('snapshot', '') + '`)\n\n')
+              output.write('Versioned CNB offline archives published under `https://pkg.rainbond.com/roi/` (`cnb-images-' + short + '-all.tar.gz`, `cnb-packages-' + short + '-' + os.environ['ARCH'] + '.tar.gz`, `cnb-release-' + short + '.json`). Legacy unversioned 6.12.x archives were not modified.\n')
           PY_SUMMARY

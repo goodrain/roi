@@ -10,12 +10,13 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 )
 
 const maxCNBReleaseManifestSize = 8 * 1024 * 1024
 
-var cnbReleasePattern = regexp.MustCompile(`^v[0-9]+\.[0-9]+\.[0-9]+-release$`)
+var cnbReleasePattern = regexp.MustCompile(`^v([0-9]+)\.([0-9]+)\.([0-9]+)-release$`)
 var cnbSnapshotPattern = regexp.MustCompile(`^[0-9a-f]{16}$`)
 var cnbSHA256Pattern = regexp.MustCompile(`^[0-9a-f]{64}$`)
 var cnbDigestPattern = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
@@ -104,8 +105,33 @@ func LoadCNBRelease(dir, expectedRelease string) (*CNBRelease, error) {
 	return &release, nil
 }
 
+func parseCNBReleaseVersion(release string) (int, int, int, bool) {
+	matches := cnbReleasePattern.FindStringSubmatch(release)
+	if len(matches) != 4 {
+		return 0, 0, 0, false
+	}
+	major, err1 := strconv.Atoi(matches[1])
+	minor, err2 := strconv.Atoi(matches[2])
+	patch, err3 := strconv.Atoi(matches[3])
+	if err1 != nil || err2 != nil || err3 != nil {
+		return 0, 0, 0, false
+	}
+	return major, minor, patch, true
+}
+
+// isCompatibleCNBRelease allows patch releases (e.g. v6.13.1-release) to reuse
+// an earlier patch's frozen CNB manifest within the same major.minor series.
+func isCompatibleCNBRelease(manifestRelease, expectedRelease string) bool {
+	mMaj, mMin, mPatch, ok1 := parseCNBReleaseVersion(manifestRelease)
+	eMaj, eMin, ePatch, ok2 := parseCNBReleaseVersion(expectedRelease)
+	if !ok1 || !ok2 {
+		return false
+	}
+	return mMaj == eMaj && mMin == eMin && mPatch <= ePatch
+}
+
 func (r *CNBRelease) Validate(expectedRelease string) error {
-	if r.SchemaVersion != 1 || !cnbReleasePattern.MatchString(r.Release) || r.Release != expectedRelease {
+	if r.SchemaVersion != 1 || !isCompatibleCNBRelease(r.Release, expectedRelease) {
 		return fmt.Errorf("CNB release does not match expected schema/release %s", expectedRelease)
 	}
 	if r.Snapshot != "" && !cnbSnapshotPattern.MatchString(r.Snapshot) {

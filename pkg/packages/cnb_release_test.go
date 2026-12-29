@@ -358,3 +358,30 @@ func TestCNBReleaseValidatesImageChildren(t *testing.T) {
 		})
 	}
 }
+
+func TestLoadCNBReleaseAllowsPatchReleaseReuseWithinSameMinor(t *testing.T) {
+	dir, data := releaseFixture(t)
+	data["release"] = "v6.13.0-release"
+	writeReleaseFixture(t, dir, data)
+
+	// Patch release v6.13.1-release may reuse frozen v6.13.0-release CNB manifest.
+	rel, err := LoadCNBRelease(dir, "v6.13.1-release")
+	if err != nil {
+		t.Fatalf("expected patch release reuse to succeed: %v", err)
+	}
+	if rel.Release != "v6.13.0-release" {
+		t.Fatalf("unexpected release: %s", rel.Release)
+	}
+
+	// Cross-minor reuse must remain rejected.
+	if _, err := LoadCNBRelease(dir, "v6.14.0-release"); err == nil {
+		t.Fatal("cross-minor CNB release reuse accepted")
+	}
+
+	// Newer patch manifest for an older requested patch must be rejected.
+	data["release"] = "v6.13.2-release"
+	writeReleaseFixture(t, dir, data)
+	if _, err := LoadCNBRelease(dir, "v6.13.1-release"); err == nil {
+		t.Fatal("future patch CNB manifest accepted for older release")
+	}
+}

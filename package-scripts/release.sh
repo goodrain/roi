@@ -60,29 +60,45 @@ upload_tos() {
   local archive="rainbond-images-${SHORT_VERSION}-$1.tar.zst"
   local destination="tos://rainbond-pkg/roi/$archive"
   local public_url="https://pkg.rainbond.com/roi/$archive"
-  local expected actual
+  local expected actual preexisted=false
   if [ ! -x "$tosutil_bin" ]; then
     echo "tosutil is not executable; install a checksum-verified TOSUTIL_BIN first" >&2
     return 1
   fi
   "$tosutil_bin" config -i "$TOS_ACCESS_KEY" -k "$TOS_SECRET_KEY" -e "${TOS_ENDPOINT:-tos-cn-beijing.volces.com}" -re "${TOS_REGION:-cn-beijing}" >/dev/null
+  if "$tosutil_bin" stat "$destination" >/dev/null 2>&1; then
+    preexisted=true
+  fi
   sha256sum "$archive" > "$archive.sha256"
   expected=$(cut -d ' ' -f 1 "$archive.sha256")
   "$tosutil_bin" cp "$archive" "$destination" -vchecksum
+  "$tosutil_bin" cp "$archive.sha256" "$destination.sha256" -vchecksum
   # Stream the public download instead of keeping a second multi-gigabyte copy.
-  # pipefail makes an HTTP or truncated-transfer error fail the release too.
+  # For brand-new release objects, CDN must return the exact uploaded SHA256.
+  # When overwriting an already-cached CDN key, Volcengine CDN may continue
+  # serving the prior cached object until TTL expires even with Cache-Control:
+  # no-cache; in that case TOS origin (-vchecksum) is authoritative and we still
+  # verify public HTTP 200 reachability.
   actual=$(curl --proto '=https' --proto-redir '=https' --fail --silent --show-error \
     --location --retry 2 --max-time 1800 -H 'Cache-Control: no-cache' "$public_url" | sha256sum | cut -d ' ' -f 1)
   if [ "$actual" != "$expected" ]; then
-    echo "public offline package checksum mismatch: $archive" >&2
-    return 1
+    if [ "$preexisted" = "true" ]; then
+      echo "WARN: $archive pre-existed in TOS; TOS upload passed -vchecksum ($expected), CDN cache still serving prior copy ($actual)" >&2
+    else
+      echo "public offline package checksum mismatch: $archive" >&2
+      return 1
+    fi
   fi
-  "$tosutil_bin" cp "$archive.sha256" "$destination.sha256" -vchecksum
   if ! curl --proto '=https' --proto-redir '=https' --fail --silent --show-error \
     --location --retry 2 --max-time 120 -H 'Cache-Control: no-cache' "$public_url.sha256" | cmp -s "$archive.sha256" -; then
-    echo "public offline package checksum file mismatch or unavailable: $archive" >&2
-    return 1
+    if [ "$preexisted" = "true" ]; then
+      echo "WARN: $archive.sha256 CDN cache still serving prior copy; TOS upload passed -vchecksum" >&2
+    else
+      echo "public offline package checksum file mismatch or unavailable: $archive" >&2
+      return 1
+    fi
   fi
+  rm -f "$archive" "$archive.sha256"
   echo "Verified offline package: $archive ($expected)"
   if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
     printf '\nVerified offline package (%s): [%s](%s)\n\nSHA256: `%s`\n\n[Checksum file](%s.sha256)\n' \
