@@ -64,6 +64,16 @@ func TestReleaseRejectsBadPublicReadback(t *testing.T) {
 	}
 }
 
+func TestReleaseToleratesStaleCDNReadbackOnlyWhenObjectPreexisted(t *testing.T) {
+	_, output, err := runReleaseScript(t, "ARCH=arm64", "TOS_PREEXISTED=true", "READBACK_FAILURE=archive-mismatch")
+	if err != nil {
+		t.Fatalf("pre-existing object overwrite failed on stale CDN cache: %v\n%s", err, output)
+	}
+	if !strings.Contains(output, "WARN:") || !strings.Contains(output, "Verified offline package:") {
+		t.Fatalf("expected stale-CDN warning and verified output, got:\n%s", output)
+	}
+}
+
 func TestReleaseRejectsFailedUploads(t *testing.T) {
 	for _, failure := range []string{"archive", "checksum"} {
 		t.Run(failure, func(t *testing.T) {
@@ -157,6 +167,12 @@ cat > "$out"
 `)
 	writeExecutable(t, filepath.Join(tmp, "tosutil"), `#!/usr/bin/env bash
 set -euo pipefail
+if [ "$1" = stat ]; then
+  if [ "${TOS_PREEXISTED:-}" = "true" ]; then
+    exit 0
+  fi
+  exit 1
+fi
 if [ "$1" = cp ]; then
   printf 'tos %s\n' "$*" >> "$DOCKER_LOG"
   case "${UPLOAD_FAILURE:-}:$2" in
