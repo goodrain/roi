@@ -8,6 +8,7 @@ it is not a publisher signature or an independent trust root.
 """
 import argparse
 from concurrent.futures import ThreadPoolExecutor
+import gzip
 import hashlib
 import http.client
 import io
@@ -22,11 +23,12 @@ import shutil
 import subprocess
 import tarfile
 import tempfile
+import time
 import urllib.error
 from urllib.parse import urlencode, urlsplit, urlunsplit
 from urllib.request import HTTPRedirectHandler, HTTPSHandler, ProxyHandler, Request, build_opener
 
-RELEASE = re.compile(r'v[0-9]+\.[0-9]+\.[0-9]+-release\Z')
+RELEASE = re.compile(r'v([0-9]+)\.([0-9]+)\.([0-9]+)-release\Z')
 SHA256 = re.compile(r'[0-9a-f]{64}\Z')
 DIGEST = re.compile(r'sha256:[0-9a-f]{64}\Z')
 SNAPSHOT = re.compile(r'[0-9a-f]{16}\Z')
@@ -97,11 +99,31 @@ class HTTPSRedirects(HTTPRedirectHandler):
         return super().redirect_request(request, fp, code, msg, headers, newurl)
 
 
-def copy_https(url, destination):
-    request = Request(checked_url(url), headers={'User-Agent': 'rainbond-cnb-release-downloader/1'})
-    with build_opener(ProxyHandler({}), PublicHTTPSHandler(), HTTPSRedirects()).open(request, timeout=120) as response:
-        with destination.open('wb') as output:
-            shutil.copyfileobj(response, output, length=1024 * 1024)
+def copy_https(url, destination, *, attempts=3):
+    checked = checked_url(url)
+    last_error = None
+    for attempt in range(attempts):
+        request = Request(checked, headers={'User-Agent': 'rainbond-cnb-release-downloader/1'})
+        try:
+            with build_opener(ProxyHandler({}), PublicHTTPSHandler(), HTTPSRedirects()).open(request, timeout=120) as response:
+                with destination.open('wb') as output:
+                    shutil.copyfileobj(response, output, length=1024 * 1024)
+            return
+        except urllib.error.HTTPError as error:
+            if destination.exists():
+                destination.unlink()
+            if 400 <= error.code < 500 or attempt + 1 >= attempts:
+                raise
+            last_error = error
+        except (urllib.error.URLError, OSError, http.client.HTTPException) as error:
+            if destination.exists():
+                destination.unlink()
+            if attempt + 1 >= attempts:
+                raise
+            last_error = error
+        time.sleep(min(2 ** attempt, 4))
+    if last_error is not None:
+        raise last_error
 
 
 def read_https(url, limit, timeout=30):
@@ -239,10 +261,29 @@ def _validate_packages_list(packages):
     return selectors
 
 
+def parse_release_version(value):
+    if not isinstance(value, str):
+        return None
+    match = RELEASE.fullmatch(value)
+    if not match:
+        return None
+    return tuple(int(part) for part in match.groups())
+
+
+def is_compatible_release(manifest_release, expected_release):
+    """Allow patch releases (e.g. v6.13.1-release) to reuse an earlier patch's
+    frozen CNB manifest within the same major.minor series (e.g. v6.13.0-release)."""
+    actual = parse_release_version(manifest_release)
+    expected = parse_release_version(expected_release)
+    if actual is None or expected is None:
+        return False
+    return actual[0] == expected[0] and actual[1] == expected[1] and actual[2] <= expected[2]
+
+
 def validate_manifest(manifest, release, architecture):
     if not isinstance(manifest, dict) or manifest.get('schema_version') != 1:
         raise ValueError('unsupported CNB release schema_version')
-    if manifest.get('release') != release:
+    if not is_compatible_release(manifest.get('release'), release):
         raise ValueError('manifest release does not match requested release')
     snapshot = manifest.get('snapshot', '')
     if not isinstance(snapshot, str) or (snapshot and not SNAPSHOT.fullmatch(snapshot)):
@@ -636,6 +677,23 @@ def _cached_oci_archive_matches(archive_path, sidecar_path, manifest):
     return actual_pairs == expected_pairs
 
 
+def _normalize_tarinfo(tarinfo):
+    tarinfo.uid = 0
+    tarinfo.gid = 0
+    tarinfo.uname = ''
+    tarinfo.gname = ''
+    tarinfo.mtime = 0
+    tarinfo.mode = 0o644
+    return tarinfo
+
+
+def _open_deterministic_targz(destination):
+    raw_out = destination.open('wb')
+    gz = gzip.GzipFile(filename='', mode='wb', fileobj=raw_out, mtime=0)
+    tar = tarfile.open(fileobj=gz, mode='w')
+    return raw_out, gz, tar
+
+
 def pull_and_pack_oci_images(manifest, destination, *, pull_oci=None):
     """Pull every unique digest-pinned image via OCI layout and pack cnb-images-all.tar.gz."""
     pull_oci = pull_oci or pull_oci_image_crane
@@ -671,15 +729,19 @@ def pull_and_pack_oci_images(manifest, destination, *, pull_oci=None):
 
         oci_layout_bytes = b'{"imageLayoutVersion":"1.0.0"}'
         index_bytes = json.dumps({'schemaVersion': 2, 'manifests': combined_manifests}, separators=(',', ':')).encode()
-        with tarfile.open(destination, 'w:gz') as tar:
+        raw_out, gz, tar = _open_deterministic_targz(destination)
+        try:
             for name, payload in (('oci-layout', oci_layout_bytes), ('index.json', index_bytes)):
-                info = tarfile.TarInfo(name)
+                info = _normalize_tarinfo(tarfile.TarInfo(name))
                 info.size = len(payload)
-                info.mode = 0o644
                 tar.addfile(info, io.BytesIO(payload))
             for hex_digest in sorted(collected_blobs):
                 blob_path = collected_blobs[hex_digest]
-                tar.add(blob_path, arcname='blobs/sha256/' + hex_digest, recursive=False)
+                tar.add(blob_path, arcname='blobs/sha256/' + hex_digest, recursive=False, filter=_normalize_tarinfo)
+        finally:
+            tar.close()
+            gz.close()
+            raw_out.close()
     return file_sha256(destination)
 
 
@@ -691,22 +753,28 @@ def pack_dependency_artifacts(manifest, arch, destination, *, copy_url=copy_http
         raise ValueError('no dependency artifacts declared for ' + arch)
     with tempfile.TemporaryDirectory(prefix='.cnb-deps-', dir=destination.parent) as work:
         work_path = Path(work)
-        staged = []
-        for idx, artifact in enumerate(arch_artifacts):
+
+        def fetch_one(item):
+            idx, artifact = item
             rel = _validate_relative_artifact_path(artifact['path'])
             cached_file = (artifact_cache / artifact['sha256']) if artifact_cache is not None else None
             if cached_file is not None and cached_file.is_file() and file_sha256(cached_file) == artifact['sha256']:
-                staged.append((rel, cached_file))
-                continue
+                return rel, cached_file
             temp_file = work_path / ('artifact-%d' % idx)
             copy_url(mirror + '/' + rel, temp_file)
             if file_sha256(temp_file) != artifact['sha256']:
                 raise ValueError('dependency artifact SHA256 mismatch: ' + rel)
             if cached_file is not None:
                 os.replace(temp_file, cached_file)
-                staged.append((rel, cached_file))
-            else:
-                staged.append((rel, temp_file))
+                return rel, cached_file
+            return rel, temp_file
+
+        indexed = list(enumerate(arch_artifacts))
+        if copy_url is copy_https and len(indexed) > 1:
+            with ThreadPoolExecutor(max_workers=8) as pool:
+                staged = list(pool.map(fetch_one, indexed))
+        else:
+            staged = [fetch_one(item) for item in indexed]
         dep_manifest = {
             'schema_version': 1,
             'release': manifest['release'],
@@ -722,13 +790,17 @@ def pack_dependency_artifacts(manifest, arch, destination, *, copy_url=copy_http
             ],
         }
         manifest_bytes = json.dumps(dep_manifest, sort_keys=True, separators=(',', ':')).encode()
-        with tarfile.open(destination, 'w:gz') as tar:
-            info = tarfile.TarInfo('manifest.json')
+        raw_out, gz, tar = _open_deterministic_targz(destination)
+        try:
+            info = _normalize_tarinfo(tarfile.TarInfo('manifest.json'))
             info.size = len(manifest_bytes)
-            info.mode = 0o644
             tar.addfile(info, io.BytesIO(manifest_bytes))
             for rel, temp_file in sorted(staged, key=lambda pair: pair[0]):
-                tar.add(temp_file, arcname=rel, recursive=False)
+                tar.add(temp_file, arcname=rel, recursive=False, filter=_normalize_tarinfo)
+        finally:
+            tar.close()
+            gz.close()
+            raw_out.close()
     validate_dependency_archive(destination)
     return file_sha256(destination)
 
@@ -806,7 +878,7 @@ def _download_verified_package(package, output_dir, staging, copy_url, *, write_
 
 def download_release(release, output_dir, architecture='all', *, manifest_file=None,
                      manifest_sha256=None, expected_builder=None, expected_run=None,
-                     copy_url=copy_https, pull_oci=None, read_url=None):
+                     copy_url=copy_https, pull_oci=None, read_url=None, include_images=True):
     if not RELEASE.fullmatch(release):
         raise ValueError('expected a fixed release tag vX.Y.Z-release')
     if architecture not in (*ARCHITECTURES, 'all'):
@@ -843,22 +915,25 @@ def download_release(release, output_dir, architecture='all', *, manifest_file=N
         downloaded = []
         sidecars = []
         for package in selected:
+            if not include_images and package['kind'] == 'images':
+                continue
             result = _download_verified_package(package, output_dir, staging, copy_url)
             if result is not None:
                 downloaded.append((result[0], result[1]))
 
         if not has_images_archive:
-            # Path A: pack direct formal OCI images into cnb-images-all.tar.gz.
-            images_name = 'cnb-images-all.tar.gz'
-            images_dest = output_dir / images_name
-            images_sidecar = output_dir / (images_name + '.sha256')
-            if images_dest.is_symlink() or images_sidecar.is_symlink():
-                raise ValueError('package destination cannot be a symlink')
-            if not _cached_oci_archive_matches(images_dest, images_sidecar, manifest):
-                images_temp = staging / images_name
-                images_sha = pull_and_pack_oci_images(manifest, images_temp, pull_oci=pull_oci)
-                downloaded.append((images_temp, images_dest))
-                sidecars.append((images_sidecar, (images_sha + '  ' + images_name + '\n').encode()))
+            if include_images:
+                # Path A: pack direct formal OCI images into cnb-images-all.tar.gz.
+                images_name = 'cnb-images-all.tar.gz'
+                images_dest = output_dir / images_name
+                images_sidecar = output_dir / (images_name + '.sha256')
+                if images_dest.is_symlink() or images_sidecar.is_symlink():
+                    raise ValueError('package destination cannot be a symlink')
+                if not _cached_oci_archive_matches(images_dest, images_sidecar, manifest):
+                    images_temp = staging / images_name
+                    images_sha = pull_and_pack_oci_images(manifest, images_temp, pull_oci=pull_oci)
+                    downloaded.append((images_temp, images_dest))
+                    sidecars.append((images_sidecar, (images_sha + '  ' + images_name + '\n').encode()))
 
             # Resolve any architecture whose dependency archive was not directly in manifest['packages'].
             selected_dep_arches = {p['architecture'] for p in selected if p['kind'] == 'dependencies'}
@@ -866,8 +941,10 @@ def download_release(release, output_dir, architecture='all', *, manifest_file=N
             if missing_dep_arches:
                 sdk_manifest = resolve_sdk_binding_manifest(manifest, read_url=read_fn) if manifest.get('sdk_binding') else manifest
                 sdk_packages = sdk_manifest.get('packages') if isinstance(sdk_manifest.get('packages'), list) else []
-                artifact_cache = staging / '.artifact-cache'
-                artifact_cache.mkdir(exist_ok=True)
+                artifact_cache = None
+                if len(missing_dep_arches) > 1:
+                    artifact_cache = staging / '.artifact-cache'
+                    artifact_cache.mkdir(exist_ok=True)
                 for arch in missing_dep_arches:
                     dep_name = 'cnb-packages-' + arch + '.tar.gz'
                     dep_dest = output_dir / dep_name
@@ -997,6 +1074,7 @@ def main():
     parser.add_argument('--expected-run', help='Exact paired Run tag@digest frozen into platform code')
     parser.add_argument('--metadata-output', type=Path, help='Optional metadata-only JSON output for a CI availability summary')
     parser.add_argument('--check-availability', action='store_true', help='Verify fixed release metadata and package HTTP sizes without downloading full archives')
+    parser.add_argument('--skip-images', action='store_true', help='Skip pulling and packing cnb-images-all.tar.gz (only pack dependency archives and manifest)')
     args = parser.parse_args()
     try:
         if args.check_availability:
@@ -1011,7 +1089,8 @@ def main():
                 raise ValueError('--metadata-output is only supported with --check-availability')
             manifest = download_release(args.release, args.output_dir, args.architecture,
                                         manifest_file=args.manifest_file, manifest_sha256=args.manifest_sha256,
-                                        expected_builder=args.expected_builder, expected_run=args.expected_run)
+                                        expected_builder=args.expected_builder, expected_run=args.expected_run,
+                                        include_images=not args.skip_images)
     except (OSError, ValueError, tarfile.TarError) as error:
         parser.exit(1, 'CNB release download failed: %s\n' % error)
     action = 'CNB package availability checked' if args.check_availability else 'Verified CNB release'

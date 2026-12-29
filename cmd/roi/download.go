@@ -218,8 +218,17 @@ func runDownload(outputDir string, components []string, dryRun, autoConfirm bool
 
 	if cnbRelease != nil {
 		if !cnbRelease.HasImagesArchive() {
+			for _, pkg := range manifest.Packages {
+				if pkg.Component == "sourcebuild" && pkg.SHA256 != "" && strings.HasSuffix(pkg.LocalPath, ".tar.gz") {
+					sidecarPath := filepath.Join(outputDir, pkg.LocalPath+".sha256")
+					sidecarData := []byte(pkg.SHA256 + "  " + pkg.LocalPath + "\n")
+					if err := os.WriteFile(sidecarPath, sidecarData, 0644); err != nil {
+						return fmt.Errorf("write CNB package checksum %s: %w", sidecarPath, err)
+					}
+				}
+			}
 			if _, err := cnbRelease.ResolveLocalPackage(outputDir, "images", "all"); err != nil {
-				return fmt.Errorf("CNB release %s uses direct OCI images without a pre-built images archive; run scripts/download-cnb-release.py --release %s --output-dir %s to pack cnb-images-all.tar.gz: %w", cnbRelease.Release, cnbRelease.Release, outputDir, err)
+				return fmt.Errorf("CNB release %s uses direct OCI images without a pre-built images archive; run scripts/download-cnb-release.py --release %s --output-dir %s to pack cnb-images-all.tar.gz: %w", cnbRelease.Release, cluster.Rainbond.Version, outputDir, err)
 			}
 		}
 		if err := cnbRelease.Save(outputDir); err != nil {
@@ -271,6 +280,12 @@ func resolveDownloadCNB(manifest *packages.PackageManifest, release, arch, outpu
 			selectedArch = runtime.GOARCH
 		}
 		fixed, err := cnbRelease.DownloadPackages(selectedArch)
+		if cnbRelease.IsOnlineDelivery() && (err != nil || !cnbRelease.HasImagesArchive()) {
+			if prebuilt, prebuiltErr := cnbRelease.FetchPrebuiltPackages(release, selectedArch); prebuiltErr == nil {
+				fixed = prebuilt
+				err = nil
+			}
+		}
 		if err != nil {
 			return nil, err
 		}

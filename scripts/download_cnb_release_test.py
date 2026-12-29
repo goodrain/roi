@@ -5,6 +5,7 @@ import io
 import json
 import os
 import subprocess
+import sys
 from pathlib import Path
 import tarfile
 import tempfile
@@ -830,6 +831,152 @@ class DirectFormalOCITests(unittest.TestCase):
         for arch in ('amd64', 'arm64'):
             with tarfile.open(self.output / ('cnb-packages-%s.tar.gz' % arch), 'r:gz') as tar:
                 self.assertEqual(tar.extractfile('@yarnpkg/cli-dist/-/cli-dist-4.18.1.tgz').read(), art_bytes)
+
+    def test_patch_release_reuses_earlier_minor_cnb_manifest(self):
+        art_bytes = b'python-3.14.11-bytes'
+        art_sha = hashlib.sha256(art_bytes).hexdigest()
+        manifest = {
+            'schema_version': 1,
+            'release': 'v6.13.0-release',
+            'snapshot': self.snapshot,
+            'dependency_mirror': self.mirror,
+            'images': dict(self.images),
+            'packages': [],
+            'artifacts': [
+                {'path': 'ftp/python/3.14.11/Python-3.14.11.tgz', 'sha256': art_sha, 'architectures': ['amd64', 'arm64']},
+            ],
+        }
+        # Patch release v6.13.1-release accepts frozen v6.13.0-release CNB manifest.
+        module.validate_manifest(manifest, 'v6.13.1-release', 'amd64')
+        # Future patch manifest for older release must be rejected.
+        future = copy.deepcopy(manifest)
+        future['release'] = 'v6.13.2-release'
+        with self.assertRaisesRegex(ValueError, 'manifest release'):
+            module.validate_manifest(future, 'v6.13.1-release', 'amd64')
+        # Different minor series must be rejected.
+        with self.assertRaisesRegex(ValueError, 'manifest release'):
+            module.validate_manifest(manifest, 'v6.14.0-release', 'amd64')
+
+    def test_deterministic_packing_and_skip_images(self):
+        art_bytes = b'deterministic-sdk-bytes'
+        art_sha = hashlib.sha256(art_bytes).hexdigest()
+        manifest = {
+            'schema_version': 1,
+            'release': 'v6.13.0-release',
+            'snapshot': self.snapshot,
+            'dependency_mirror': self.mirror,
+            'images': dict(self.images),
+            'packages': [],
+            'artifacts': [
+                {'path': 'ftp/python/3.14.11/Python-3.14.11.tgz', 'sha256': art_sha, 'architectures': ['amd64', 'arm64']},
+            ],
+        }
+        raw = json.dumps(manifest).encode()
+        raw_sha = hashlib.sha256(raw).hexdigest()
+        manifest_path = self.root / 'det.json'
+        manifest_path.write_bytes(raw)
+
+        out1 = self.root / 'out1'
+        out2 = self.root / 'out2'
+        out3 = self.root / 'out3'
+        for out in (out1, out2):
+            module.download_release(
+                'v6.13.1-release', out, 'amd64',
+                manifest_file=manifest_path, manifest_sha256=raw_sha,
+                copy_url=lambda _u, d: d.write_bytes(art_bytes),
+                pull_oci=self._fake_pull_oci([]),
+            )
+        self.assertEqual(module.file_sha256(out1 / 'cnb-images-all.tar.gz'), module.file_sha256(out2 / 'cnb-images-all.tar.gz'))
+        self.assertEqual(module.file_sha256(out1 / 'cnb-packages-amd64.tar.gz'), module.file_sha256(out2 / 'cnb-packages-amd64.tar.gz'))
+
+        pulled_skip = []
+        module.download_release(
+            'v6.13.1-release', out3, 'arm64',
+            manifest_file=manifest_path, manifest_sha256=raw_sha,
+            copy_url=lambda _u, d: d.write_bytes(art_bytes),
+            pull_oci=self._fake_pull_oci(pulled_skip),
+            include_images=False,
+        )
+        self.assertEqual(pulled_skip, [])
+        self.assertFalse((out3 / 'cnb-images-all.tar.gz').exists())
+        self.assertTrue((out3 / 'cnb-packages-arm64.tar.gz').is_file())
+        self.assertTrue((out3 / 'cnb-release.json').is_file())
+
+    def test_upload_cnb_release_script_uploads_versioned_artifacts(self):
+        script = Path(__file__).parents[1] / 'package-scripts/upload-cnb-release.sh'
+        for arch, expected_uploads in (
+            ('amd64', ['cnb-packages-6.13.1-amd64.tar.gz', 'cnb-packages-6.13.1-amd64.tar.gz.sha256',
+                       'cnb-images-6.13.1-all.tar.gz', 'cnb-images-6.13.1-all.tar.gz.sha256',
+                       'cnb-release-6.13.1.json', 'cnb-release-6.13.1.json.sha256']),
+            ('arm64', ['cnb-packages-6.13.1-arm64.tar.gz', 'cnb-packages-6.13.1-arm64.tar.gz.sha256']),
+        ):
+            with self.subTest(arch=arch):
+                case_dir = self.root / ('upload-' + arch)
+                bin_dir = case_dir / 'bin'
+                store_dir = case_dir / 'tos'
+                bin_dir.mkdir(parents=True)
+                store_dir.mkdir(parents=True)
+                fake_py = bin_dir / 'python3'
+                fake_py.write_text('#!' + sys.executable + '\n' + '''import sys
+from pathlib import Path
+args = sys.argv[1:]
+out = Path(args[args.index('--output-dir') + 1])
+arch = args[args.index('--architecture') + 1]
+skip_images = '--skip-images' in args
+(out / ('cnb-packages-' + arch + '.tar.gz')).write_bytes(b'dep-' + arch.encode())
+if not skip_images:
+    (out / 'cnb-images-all.tar.gz').write_bytes(b'img-all')
+(out / 'cnb-release.json').write_bytes(b'{"release":"v6.13.0-release"}')
+''')
+                fake_py.chmod(0o755)
+                fake_tosutil = bin_dir / 'tosutil'
+                fake_tosutil.write_text('#!' + sys.executable + '\n' + '''import os, shutil, sys
+from pathlib import Path
+store = Path(os.environ['FAKE_TOS_STORE'])
+cmd = sys.argv[1]
+if cmd == 'config':
+    sys.exit(0)
+if cmd == 'stat':
+    name = sys.argv[2].rsplit('/', 1)[-1]
+    sys.exit(0 if (store / name).exists() else 1)
+if cmd == 'cp':
+    src, dst = sys.argv[2], sys.argv[3]
+    name = dst.rsplit('/', 1)[-1]
+    shutil.copyfile(src, store / name)
+    sys.exit(0)
+sys.exit(2)
+''')
+                fake_tosutil.chmod(0o755)
+                fake_curl = bin_dir / 'curl'
+                fake_curl.write_text('#!' + sys.executable + '\n' + '''import os, sys
+from pathlib import Path
+store = Path(os.environ['FAKE_TOS_STORE'])
+url = sys.argv[-1]
+name = url.rsplit('/', 1)[-1]
+target = store / name
+if not target.exists():
+    sys.exit(22)
+sys.stdout.buffer.write(target.read_bytes())
+''')
+                fake_curl.chmod(0o755)
+                env = dict(
+                    os.environ,
+                    PATH=str(bin_dir) + os.pathsep + os.environ['PATH'],
+                    FAKE_TOS_STORE=str(store_dir),
+                    TOSUTIL_BIN=str(fake_tosutil),
+                    TOS_ACCESS_KEY='ak',
+                    TOS_SECRET_KEY='sk',
+                    VERSION='v6.13.1-release',
+                    ARCH=arch,
+                    CNB_OUTPUT_DIR=str(case_dir / 'work'),
+                )
+                result = subprocess.run(['bash', str(script)], env=env, capture_output=True, text=True)
+                self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+                actual_files = sorted(p.name for p in store_dir.iterdir())
+                self.assertEqual(actual_files, sorted(expected_uploads))
+                # Legacy unversioned files must never be touched.
+                for legacy in ('cnb-images-amd64.tar.zst', 'cnb-packages-amd64.tar.zst'):
+                    self.assertFalse((store_dir / legacy).exists())
 
 
 if __name__ == '__main__':
