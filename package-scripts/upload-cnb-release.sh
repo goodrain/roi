@@ -54,19 +54,20 @@ upload_verified_file() {
   local destination="${TOS_BASE}/${remote_name}"
   local public_url="${PUBLIC_BASE}/${remote_name}"
   local sidecar="${local_file}.upload.sha256"
-  local expected remote_sha actual preexisted=false
+  local expected remote_sha actual file_size upload_out uploaded_crc64 head_headers remote_size remote_crc64 preexisted=false
 
   if [ ! -f "$local_file" ]; then
     echo "missing local CNB artifact: $local_file" >&2
     return 1
   fi
 
+  file_size=$(wc -c < "$local_file" | tr -d ' ')
   expected=$(sha256sum "$local_file" | cut -d ' ' -f 1)
   printf '%s  %s\n' "$expected" "$remote_name" > "$sidecar"
 
   if "$TOSUTIL_BIN" stat "$destination" >/dev/null 2>&1; then
     preexisted=true
-    remote_sha=$(curl --proto '=https' --proto-redir '=https' --fail --silent \
+    remote_sha=$(curl --http1.1 --proto '=https' --proto-redir '=https' --fail --silent \
       --location --max-time 60 -H 'Cache-Control: no-cache' "${public_url}.sha256" 2>/dev/null \
       | awk '{print $1}' || true)
     if [ "$remote_sha" = "$expected" ]; then
@@ -80,22 +81,39 @@ upload_verified_file() {
     fi
   fi
 
-  "$TOSUTIL_BIN" cp "$local_file" "$destination" -vchecksum
+  upload_out=$("$TOSUTIL_BIN" cp "$local_file" "$destination" -vchecksum 2>&1)
+  printf '%s\n' "$upload_out"
+  uploaded_crc64=$(printf '%s\n' "$upload_out" | sed -n 's/.*Upload successfully, [^,]*, \([0-9][0-9]*\),.*/\1/p' | tail -n 1 || true)
   "$TOSUTIL_BIN" cp "$sidecar" "${destination}.sha256" -vchecksum
 
-  actual=$(curl --proto '=https' --proto-redir '=https' --fail --silent --show-error \
-    --location --retry 2 --max-time 1800 -H 'Cache-Control: no-cache' "$public_url" \
-    | sha256sum | cut -d ' ' -f 1)
-  if [ "$actual" != "$expected" ]; then
-    if [ "$preexisted" = "true" ]; then
-      echo "WARN: $remote_name pre-existed in TOS; TOS upload passed -vchecksum ($expected), CDN cache still serving prior copy ($actual)" >&2
-    else
-      echo "public CNB package checksum mismatch: $remote_name (got $actual, expected $expected)" >&2
-      return 1
+  if [ "$file_size" -ge 10485760 ]; then
+    head_headers=$(curl --http1.1 --proto '=https' --proto-redir '=https' --fail --silent --show-error \
+      --location --retry 3 --max-time 60 -I -H 'Cache-Control: no-cache' "$public_url" | tr -d '\r')
+    remote_size=$(printf '%s\n' "$head_headers" | awk 'tolower($1)=="content-length:" {val=$2} END{print val}')
+    remote_crc64=$(printf '%s\n' "$head_headers" | awk 'tolower($1)=="x-tos-hash-crc64ecma:" {val=$2} END{print val}')
+    if [ "$remote_size" != "$file_size" ] || { [ -n "$uploaded_crc64" ] && [ -n "$remote_crc64" ] && [ "$remote_crc64" != "$uploaded_crc64" ]; }; then
+      if [ "$preexisted" = "true" ]; then
+        echo "WARN: $remote_name pre-existed in TOS; TOS upload passed -vchecksum (size=$file_size crc64=$uploaded_crc64), CDN cache still serving prior copy (size=$remote_size crc64=$remote_crc64)" >&2
+      else
+        echo "public CNB package metadata mismatch: $remote_name (size=$remote_size/$file_size crc64=$remote_crc64/$uploaded_crc64)" >&2
+        return 1
+      fi
+    fi
+  else
+    actual=$(curl --http1.1 --proto '=https' --proto-redir '=https' --fail --silent --show-error \
+      --location --retry 2 --max-time 1800 -H 'Cache-Control: no-cache' "$public_url" \
+      | sha256sum | cut -d ' ' -f 1)
+    if [ "$actual" != "$expected" ]; then
+      if [ "$preexisted" = "true" ]; then
+        echo "WARN: $remote_name pre-existed in TOS; TOS upload passed -vchecksum ($expected), CDN cache still serving prior copy ($actual)" >&2
+      else
+        echo "public CNB package checksum mismatch: $remote_name (got $actual, expected $expected)" >&2
+        return 1
+      fi
     fi
   fi
 
-  if ! curl --proto '=https' --proto-redir '=https' --fail --silent --show-error \
+  if ! curl --http1.1 --proto '=https' --proto-redir '=https' --fail --silent --show-error \
     --location --retry 2 --max-time 120 -H 'Cache-Control: no-cache' "${public_url}.sha256" \
     | cmp -s "$sidecar" -; then
     if [ "$preexisted" = "true" ]; then

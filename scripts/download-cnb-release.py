@@ -582,18 +582,27 @@ def resolve_sdk_binding_manifest(manifest, read_url=None):
     return sdk_manifest
 
 
-def pull_oci_image_crane(ref, layout_dir):
+def pull_oci_image_crane(ref, layout_dir, *, attempts=3):
     crane = shutil.which('crane')
     if not crane:
         raise ValueError('crane is required in PATH to pull direct formal OCI images')
-    result = subprocess.run(
-        [crane, 'pull', '--format=oci', ref, str(layout_dir)],
-        env=_safe_subprocess_env(),
-        capture_output=True,
-        timeout=3600,
-    )
-    if result.returncode != 0:
-        raise ValueError('crane pull failed for ' + ref)
+    last_stderr = ''
+    for attempt in range(attempts):
+        if attempt > 0 and layout_dir.exists():
+            shutil.rmtree(layout_dir)
+            layout_dir.mkdir(parents=True, exist_ok=True)
+        result = subprocess.run(
+            [crane, 'pull', '--format=oci', ref, str(layout_dir)],
+            env=_safe_subprocess_env(),
+            capture_output=True,
+            timeout=3600,
+        )
+        if result.returncode == 0:
+            return
+        last_stderr = result.stderr.decode('utf-8', errors='replace').strip()
+        if attempt + 1 < attempts:
+            time.sleep((attempt + 1) * 5)
+    raise ValueError('crane pull failed for %s: %s' % (ref, last_stderr))
 
 
 def _walk_oci_descriptor(desc, blobs_dir, collected, depth=0):
